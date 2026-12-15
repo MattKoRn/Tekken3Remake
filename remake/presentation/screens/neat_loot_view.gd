@@ -8,6 +8,8 @@ var showing_menu := false
 var opponent_page := false
 var detail_page := false
 var selected_slot := 0
+var report_close_at := 0
+const REPORT_DISPLAY_MS := 15000
 const RARITY_COLORS: Array[Color] = [Color.WHITE, Color.GREEN, Color.DODGER_BLUE, Color.MEDIUM_PURPLE, Color.ORANGE, Color.HOT_PINK, Color.GOLD]
 
 func setup(hud_data: HudData, backdrop: Texture2D, model: Loot) -> void:
@@ -15,6 +17,15 @@ func setup(hud_data: HudData, backdrop: Texture2D, model: Loot) -> void:
 	picture = backdrop
 	loot = model
 	visible = not loot.pending.is_empty()
+	if visible:
+		report_close_at = Time.get_ticks_msec() + REPORT_DISPLAY_MS
+		Log.info("NEAT offline rewards: " + str(loot.pending))
+
+func _process(_delta: float) -> void:
+	if loot != null and report_close_at > 0 and Time.get_ticks_msec() >= report_close_at:
+		report_close_at = 0
+		if not loot.pending.is_empty():
+			close_report()
 
 func toggle() -> void:
 	if not loot.pending.is_empty():
@@ -26,6 +37,7 @@ func toggle() -> void:
 	redraw()
 
 func close_report() -> void:
+	report_close_at = 0
 	loot.acknowledge()
 	visible = showing_menu
 	redraw()
@@ -141,7 +153,7 @@ func _draw_equipment() -> void:
 	var counts := Loot.set_counts(sets)
 	centred("IRON %d FURY %d SPIRIT %d" % [counts[0], counts[1], counts[2]], 0, 6, 184, 376)
 	_pair("MATERIALS", str(loot.materials), 391)
-	centred("P PRIORITY " + ("POWER" if loot.priority < 0 else Loot.AFFINITIES[loot.priority]), 0, 6, 184, 403)
+	centred("P PRIORITY " + ("AUTO" if loot.priority < 0 else Loot.AFFINITIES[loot.priority]), 0, 6, 184, 403)
 	centred("C CRAFT %d" % loot.craft_cost(selected_slot) if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
 	if not opponent_page:
 		text("UP DOWN SLOT", 0, 6, 205, 420)
@@ -153,8 +165,8 @@ func _draw_history() -> void:
 	_bar(51)
 	centred("LOOT HISTORY", 1, 6, 184, 54)
 	_pair("EQUIPPED / SALVAGED", "%d / %d" % [loot.equipped, loot.discarded], 83)
-	_pair("CRAFTS / BOSS WINS", "%d / %d" % [loot.crafted, loot.boss_wins], 100)
-	_pair("STEALS / PITY", "%d / %d" % [loot.stolen, loot.dry_wins], 117)
+	_pair("CRAFTS / FUSIONS", "%d / %d" % [loot.crafted, loot.fused], 100)
+	_pair("BOSS WINS / PITY", "%d / %d" % [loot.boss_wins, loot.dry_wins], 117)
 	_pair("EXPERIENCE", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 134)
 	for i in Loot.RARITIES.size():
 		fill(27, 155 + 16 * i, 5, 12, RARITY_COLORS[i])
@@ -188,4 +200,4 @@ func _draw_report() -> void:
 		centred("NO EQUIPMENT FOUND", 0, 6, 184, 365)
 	_bar(408)
 	centred("CONTINUE", 1, 6, 184, 411)
-	centred("PRESS ENTER", 0, 7, 184, 438)
+	centred("ENTER OR AUTO CONTINUE", 0, 7, 184, 438)

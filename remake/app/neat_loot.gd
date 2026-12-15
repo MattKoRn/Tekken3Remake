@@ -20,6 +20,14 @@ const MATERIAL_LIMIT := 9000000000000000
 const HISTORY_LIMIT := 12
 const OFFLINE_EFFICIENCY := 0.25
 const HEARTBEAT_MS := 30000
+const AUTO_ACTION_LIMIT := 64
+const OFFLINE_BOSS_RATE := 0.0015
+const OFFLINE_PITY_WINS := 200
+var fused := 0
+var auto_crafted := 0
+var recent_win_rate := 0.5
+var offline_boss_wins := 0
+var offline_pity_rewards := 0
 var gear := PackedFloat64Array()
 var enemy := PackedFloat64Array()
 var gear_affix := PackedInt32Array()
@@ -97,10 +105,26 @@ func _init(seed_value: int, directory: String = "") -> void:
 				save_error = true
 				Log.warning("NEAT loot: legacy backup failed; persistence disabled")
 				return
+	# Preserve the last pre-automation RPG document once, before spending materials.
+	if exists and Value.integer(data.get("version", 0), 0) == 2 and not data.has("automation"):
+		var auto_backup := path + ".pre-auto.bak"
+		if not FileAccess.file_exists(auto_backup):
+			var source := path
+			if FileAccess.file_exists(path + ".tmp"):
+				var temp_doc: Variant = JSON.parse_string(FileAccess.get_file_as_string(path + ".tmp"))
+				if temp_doc is Dictionary and temp_doc == data:
+					source = path + ".tmp"
+			if not SaveStore.write_text(auto_backup, FileAccess.get_file_as_string(source)):
+				path = ""
+				save_error = true
+				Log.warning("NEAT loot: automation backup failed; persistence disabled")
+				return
 	var now := int(Time.get_unix_time_from_system())
 	var before := _snapshot()
 	if last_seen > 0 and now > last_seen:
 		merge_report(offline(now - last_seen))
+	else:
+		automate()
 	last_seen = maxi(now, last_seen)
 	if not save():
 		_restore(before)
@@ -246,9 +270,10 @@ func roll_set(tier: int) -> int:
 
 func new_enemy() -> void:
 	var average := mean_power(gear)
-	boss = rng.randf() < 0.05
+	boss = rng.randf() < boss_chance()
 	for i in SLOTS.size():
 		var factor := rng.randf_range(1.5, 2.5) if boss else rng.randf_range(0.75, 1.25)
+		factor *= clampf(0.85 + recent_win_rate * 0.30, 0.85, 1.15) if not boss else clampf(0.75 + recent_win_rate * 0.50, 0.75, 1.25)
 		enemy[i] = average + log10(factor)
 		enemy_affix[i] = rng.randi_range(0, AFFINITIES.size() - 1)
 		enemy_rarity[i] = maxi(3, roll_rarity()) if boss else roll_rarity()
@@ -291,14 +316,41 @@ func cycle_priority() -> void:
 		priority = -1
 	heartbeat(true)
 
-func item_score(slot: int, power: float, affinity: int, tier: int, mask: int, set_id: int) -> float:
-	var result := score(power, affinity) + float(tier) * 0.008 + float(_bit_count(mask)) * 0.012
-	if set_id >= 0:
-		var counts := set_counts(gear_set)
-		if gear_set[slot] == set_id:
-			counts[set_id] -= 1
-		result += 0.008 * float(counts[set_id])
+## Compare a candidate against the entire equipped combat profile, including set
+## thresholds. No speculative inventory is needed; reject non-improving items.
+func build_delta(candidate: PackedFloat64Array, baseline: PackedFloat64Array) -> float:
+	var pressure := 1.0 - recent_win_rate
+	var weights := PackedFloat64Array([0.8 + pressure * 0.4, 1.0 + recent_win_rate * 0.4,
+		0.8 + pressure * 0.4, 0.25 + pressure * 0.35, 0.45 + recent_win_rate * 0.35,
+		0.7, 0.8 + pressure * 0.5])
+	var result := 0.0
+	for i in weights.size():
+		result += (candidate[i] - baseline[i]) * weights[i]
 	return result
+
+func item_score(slot: int, power: float, affinity: int, tier: int, mask: int, set_id: int) -> float:
+	var items := gear.duplicate()
+	var affinities := gear_affix.duplicate()
+	var bonuses := gear_bonus.duplicate()
+	var sets := gear_set.duplicate()
+	items[slot] = power
+	affinities[slot] = affinity
+	bonuses[slot] = mask
+	sets[slot] = set_id
+	var result := build_delta(profile(items, affinities, bonuses, sets),
+		profile(gear, gear_affix, gear_bonus, gear_set))
+	# Preserve an explicit manual stat preference; neutral uses adaptive weights.
+	if priority >= 0:
+		result += log10(1.15) * (float(int(affinity == priority)) - float(int(gear_affix[slot] == priority)))
+	# Small tie-break preference for rarity without swamping actual combat gains.
+	return result + float(tier - gear_rarity[slot]) * 0.0001
+
+func boss_chance() -> float:
+	return clampf(0.025 + recent_win_rate * 0.05, 0.025, 0.075)
+
+func live_drop_chance() -> float:
+	# Bounded assistance for losing runs and prolonged upgrade droughts.
+	return clampf(LIVE_DROP_CHANCE + (0.5 - recent_win_rate) * 0.10 + float(dry_wins) * 0.003, 0.08, 0.22)
 
 func add_materials(amount: int) -> void:
 	materials += mini(maxi(0, amount), MATERIAL_LIMIT - materials)
@@ -335,7 +387,7 @@ func craft_cost(slot: int) -> int:
 		return MATERIAL_LIMIT
 	return 12 + 8 * gear_rarity[slot]
 
-func craft(slot: int) -> bool:
+func craft(slot: int, persist: bool = true) -> bool:
 	if slot < 0 or slot >= SLOTS.size():
 		return false
 	var cost := craft_cost(slot)
@@ -346,8 +398,87 @@ func craft(slot: int) -> bool:
 	gear[slot] = improved
 	crafted += 1
 	remember("CRAFT " + SLOTS[slot])
-	heartbeat(true)
+	if persist:
+		heartbeat(true)
 	return true
+
+## Fusion consumes salvage materials, never destroys equipped gear, and preserves
+## all existing affixes and sets. A higher tier adds a roll and a power increase.
+func fusion_cost(slot: int) -> int:
+	if slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
+		return MATERIAL_LIMIT
+	return 48 + 32 * gear_rarity[slot]
+
+func fuse(slot: int) -> bool:
+	if slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
+		return false
+	var cost := fusion_cost(slot)
+	var tier := gear_rarity[slot] + 1
+	var power := gear[slot] + log10(RARITY_FACTORS[tier] / RARITY_FACTORS[tier - 1])
+	if materials < cost or not is_finite(power) or power <= gear[slot]:
+		return false
+	materials -= cost
+	gear[slot] = power
+	gear_rarity[slot] = tier
+	gear_bonus[slot] |= roll_bonus(tier)
+	if gear_set[slot] < 0:
+		gear_set[slot] = roll_set(tier)
+	fused += 1
+	remember("FUSION " + SLOTS[slot] + " " + RARITIES[tier])
+	return true
+
+func best_craft_slot() -> int:
+	var best := -1
+	var best_value := 0.0
+	for slot in SLOTS.size():
+		var power := gear[slot] + log10(1.15)
+		if materials < craft_cost(slot) or not is_finite(power) or power <= gear[slot]:
+			continue
+		var value := item_score(slot, power, gear_affix[slot], gear_rarity[slot],
+			gear_bonus[slot], gear_set[slot]) / float(craft_cost(slot))
+		# Prefer lagging slots when marginal gains are nearly identical.
+		if value > best_value + 0.00000001 or (best >= 0 and absf(value - best_value) <= 0.00000001 and gear[slot] < gear[best]):
+			best = slot
+			best_value = value
+	return best
+
+func best_fusion_slot() -> int:
+	var best := -1
+	var best_value := 0.0
+	for slot in SLOTS.size():
+		var tier := gear_rarity[slot] + 1
+		if tier >= RARITIES.size() or materials < fusion_cost(slot):
+			continue
+		var power := gear[slot] + log10(RARITY_FACTORS[tier] / RARITY_FACTORS[tier - 1])
+		if not is_finite(power) or power <= gear[slot]:
+			continue
+		var value := item_score(slot, power, gear_affix[slot], tier,
+			gear_bonus[slot], gear_set[slot]) / float(fusion_cost(slot))
+		if value > best_value:
+			best = slot
+			best_value = value
+	return best
+
+## Work is bounded per transaction. Any unspent materials remain for later
+## matches; never loop proportional to offline duration or banked materials.
+func automate() -> void:
+	if save_error:
+		return
+	for action in AUTO_ACTION_LIMIT:
+		var fusion := best_fusion_slot()
+		if fusion >= 0 and fuse(fusion):
+			continue
+		var can_fuse := false
+		for slot in SLOTS.size():
+			if gear_rarity[slot] < RARITIES.size() - 1 and gear[slot] + log10(1.1) > gear[slot]:
+				can_fuse = true
+		# After two automatic crafts, accumulate toward the next promotion.
+		if can_fuse and auto_crafted >= fused * 2 + 2:
+			break
+		var slot := best_craft_slot()
+		if slot < 0 or not craft(slot, false):
+			break
+		auto_crafted += 1
 
 func weakest_slot() -> int:
 	var slot := 0
@@ -380,6 +511,7 @@ func record_result(won: bool) -> void:
 	var elapsed := float(Time.get_ticks_msec() - last_match_tick) / 1000.0
 	match_seconds = lerpf(match_seconds, clampf(elapsed, 10.0, 1800.0), 0.15)
 	live_matches += 1
+	recent_win_rate = lerpf(recent_win_rate, 1.0 if won else 0.0, 0.05)
 	if won:
 		live_wins += 1
 		dry_wins += 1
@@ -389,7 +521,7 @@ func record_result(won: bool) -> void:
 		if boss:
 			boss_wins += 1
 			improved = roll_drop(average, 3)
-		elif rng.randf() < LIVE_DROP_CHANCE:
+		elif rng.randf() < live_drop_chance():
 			improved = roll_drop(average)
 		if rng.randf() < (0.20 if boss else STEAL_CHANCE):
 			var slot := rng.randi_range(0, SLOTS.size() - 1)
@@ -401,6 +533,7 @@ func record_result(won: bool) -> void:
 			improved = roll_drop(average, 2, true)
 		if improved:
 			dry_wins = 0
+	automate()
 	heartbeat(true)
 
 ## Exact small samples, efficient Poisson/normal approximation for huge absences.
@@ -431,13 +564,19 @@ func offline(seconds: int) -> Dictionary:
 	var average := mean_power(gear)
 	var win_rate := (float(live_wins) + 1.0) / (float(live_matches) + 2.0)
 	var wins := floori(float(maxi(0, seconds)) / match_seconds * OFFLINE_EFFICIENCY * win_rate)
-	var drops := binomial(wins, OFFLINE_DROP_CHANCE)
+	var normal_drops := binomial(wins, OFFLINE_DROP_CHANCE)
+	var boss_drops := binomial(wins, OFFLINE_BOSS_RATE)
+	var drops := normal_drops + boss_drops
+	offline_boss_wins += boss_drops
+	var crafted_before := crafted
+	var fused_before := fused
 	var xp := -1.0
 	if wins > 0:
 		xp = average + 2.0 + log10(float(wins))
 		add_experience(xp)
 	var materials_before := materials
-	var remaining := drops
+	var remaining := normal_drops
+	var remaining_boss := boss_drops
 	var upgrades := 0
 	var rare_drops := 0
 	var best := -1.0
@@ -446,18 +585,30 @@ func offline(seconds: int) -> Dictionary:
 	# Bounded work: split by slot and rarity, sample one maximum per group.
 	# Affix and set on the representative are random, not exhaustive optimizers.
 	for slot in SLOTS.size():
-		var count := remaining if slot == SLOTS.size() - 1 else binomial(remaining, 1.0 / float(SLOTS.size() - slot))
-		remaining -= count
+		var share := 1.0 / float(SLOTS.size() - slot)
+		var ordinary := remaining if slot == SLOTS.size() - 1 else binomial(remaining, share)
+		var bosses := remaining_boss if slot == SLOTS.size() - 1 else binomial(remaining_boss, share)
+		remaining -= ordinary
+		remaining_boss -= bosses
+		var count := ordinary + bosses
 		if count == 0:
 			continue
-		var left := count
+		var left := ordinary
+		var boss_left := bosses
 		var weight_left := 1.0
 		var salvage := 0
 		var chosen: Dictionary = {}
 		var chosen_score := -INF
 		for tier in RARITIES.size():
-			var number := left if tier == RARITIES.size() - 1 else binomial(left, clampf(RARITY_WEIGHTS[tier] / weight_left, 0.0, 1.0))
+			var probability := clampf(RARITY_WEIGHTS[tier] / weight_left, 0.0, 1.0)
+			var number := left if tier == RARITIES.size() - 1 else binomial(left, probability)
 			left -= number
+			# Boss rarity floors all common through epic rolls at epic.
+			if tier >= 3:
+				var boss_probability := (1.0 - 0.009 - 0.0009 - 0.0001) if tier == 3 else probability
+				var boss_number := boss_left if tier == RARITIES.size() - 1 else binomial(boss_left, boss_probability)
+				boss_left -= boss_number
+				number += boss_number
 			weight_left -= RARITY_WEIGHTS[tier]
 			if number == 0:
 				continue
@@ -484,7 +635,22 @@ func offline(seconds: int) -> Dictionary:
 				upgrades += 1
 			discarded += count - 1
 			add_materials(salvage - (1 + tier))
+	var pity := 0
+	if wins >= OFFLINE_PITY_WINS and upgrades == 0:
+		var slot := weakest_slot()
+		if roll_drop(average, 2, true):
+			pity = 1
+			offline_pity_rewards += 1
+			if best_slot < 0 or gear[slot] > best:
+				best = gear[slot]
+				best_slot = slot
+				best_tier = gear_rarity[slot]
+			drops += 1
+			upgrades += 1
+			rare_drops += 1
+	automate()
 	return {"seconds": seconds, "wins": wins, "drops": drops, "upgrades": upgrades,
+		"boss_drops": boss_drops, "pity_rewards": pity, "crafts": crafted - crafted_before, "fusions": fused - fused_before,
 		"discarded": drops - upgrades, "xp": xp, "best": best, "slot": best_slot,
 		"before": average, "after": mean_power(gear), "materials": materials - materials_before,
 		"rare_drops": rare_drops, "best_tier": best_tier}
@@ -493,7 +659,7 @@ func merge_report(report: Dictionary) -> void:
 	if pending.is_empty():
 		pending = report
 		return
-	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "materials", "rare_drops"]:
+	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions"]:
 		pending[key] = Value.integer(pending.get(key, 0), 0) + Value.integer(report.get(key, 0), 0)
 	var xp := Value.number(report.get("xp", -1.0), -1.0)
 	var old_xp := Value.number(pending.get("xp", -1.0), -1.0)
@@ -521,7 +687,8 @@ func heartbeat(force: bool = false) -> void:
 		save_error = true
 
 func _snapshot() -> Dictionary:
-	return {"version": 2, "rarities": Array(gear_rarity), "bonuses": Array(gear_bonus), "sets": Array(gear_set),
+	return {"version": 2, "automation": {"fused": fused, "auto_crafted": auto_crafted,
+		"recent_win_rate": recent_win_rate, "offline_boss_wins": offline_boss_wins, "offline_pity_rewards": offline_pity_rewards}, "rarities": Array(gear_rarity), "bonuses": Array(gear_bonus), "sets": Array(gear_set),
 		"materials": materials, "crafted": crafted, "boss_wins": boss_wins, "dry_wins": dry_wins,
 		"history": history.duplicate(), "rarity_drops": Array(rarity_drops), "gear": Array(gear), "affixes": Array(gear_affix), "priority": priority, "experience": experience, "live_matches": live_matches,
 		"live_wins": live_wins, "match_seconds": match_seconds, "equipped": equipped, "discarded": discarded,
@@ -626,6 +793,22 @@ func _restore(data: Dictionary) -> bool:
 		restored_dry = _exact_integer(data.get("dry_wins"), -1)
 		if restored_materials < 0 or restored_materials > MATERIAL_LIMIT or restored_crafted < 0 or restored_boss_wins < 0 or restored_dry < 0:
 			return false
+	var auto_data: Variant = data.get("automation", {}) if version == 2 else {}
+	if not auto_data is Dictionary:
+		return false
+	var auto := auto_data as Dictionary
+	var restored_fused := _exact_integer(auto.get("fused", 0), -1)
+	var restored_auto_crafts := _exact_integer(auto.get("auto_crafted", 0), -1)
+	var restored_rate := Value.number(auto.get("recent_win_rate", 0.5), NAN)
+	var restored_offline_boss := _exact_integer(auto.get("offline_boss_wins", 0), -1)
+	var restored_offline_pity := _exact_integer(auto.get("offline_pity_rewards", 0), -1)
+	if restored_fused < 0 or restored_auto_crafts < 0 or restored_auto_crafts > restored_crafted or not is_finite(restored_rate) or restored_rate < 0.0 or restored_rate > 1.0 or restored_offline_boss < 0 or restored_offline_pity < 0:
+		return false
+	fused = restored_fused
+	auto_crafted = restored_auto_crafts
+	recent_win_rate = restored_rate
+	offline_boss_wins = restored_offline_boss
+	offline_pity_rewards = restored_offline_pity
 	gear = values
 	gear_affix = restored_affixes
 	gear_rarity = tiers

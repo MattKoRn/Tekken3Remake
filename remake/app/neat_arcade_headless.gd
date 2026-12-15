@@ -19,7 +19,7 @@ func _run() -> void:
 	var assets := root.get_node_or_null(^"Assets") as AssetCatalog
 	if assets == null or not assets.is_available() or assets.arcade_only():
 		printerr("NEAT Arcade: converted PlayStation assets required")
-		quit(1)
+		quit(2)
 		return
 	var seed_text := _option(args, "--seed", "")
 	var seed_value := Time.get_ticks_usec() & 0x7FFFFFFF if seed_text.is_empty() else seed_text.to_int() & 0x7FFFFFFF
@@ -41,7 +41,11 @@ func _run() -> void:
 	var arcade := Arcade.new(seed_value, not ("--neat-fresh" in args))
 	if not arcade.agent.persistent and not ("--neat-fresh" in args):
 		printerr("NEAT Arcade: cannot persist neural checkpoints")
-		quit(1)
+		quit(2)
+		return
+	if arcade.loot.save_error:
+		printerr("NEAT Arcade: loot persistence unsafe; stopping")
+		quit(2)
 		return
 	if not arcade.loot.pending.is_empty():
 		print("NEAT offline rewards (saved for manual dismissal in graphical mode): ", arcade.loot.pending)
@@ -59,6 +63,10 @@ func _run() -> void:
 		var pads := arcade.pads(flow, physical)
 		flow.step(pads)
 		arcade.after_step(flow, prior_sub, prior_state)
+		if arcade.loot.save_error or (not arcade.agent.persistent and not ("--neat-fresh" in args)):
+			printerr("NEAT Arcade: persistence unsafe; stopping")
+			quit(2)
+			return
 		idle_steps += 1
 		if arcade.agent.arcade_matches != last:
 			last = arcade.agent.arcade_matches

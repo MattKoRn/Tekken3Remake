@@ -1,59 +1,90 @@
 # NEAT Arcade loot and offline rewards
 
-Run the existing Setup.bat and NEAT Arcade shortcut. U opens/closes equipment;
-Tab/Left/Right switches player/opponent; Up/Down selects a slot; C crafts the
-selected player item; P cycles stat priority; H shows lifetime loot and recent
-history. Mouse clicks select rows or the craft area. Enter/Space or Continue
-dismisses the offline report. These screens pause the fight. Headless sessions
-log the offline report and retain it for the next graphical launch.
+Run Setup.bat to refresh the three desktop shortcuts. Arcade Auto-Play and
+Headless Auto-Play share the same equipment and checkpoint with the existing
+training modes. Headless Auto-Play restarts failed Arcade runs with bounded
+backoff; Competitive Training does not use the loot RPG.
 
-## Loot RPG
-Eight global slots automatically keep the highest-scoring item. Scores include
-base power, the existing 15% affinity preference, small rarity/affix bonuses,
-and matching-set preference. Common, Uncommon, Rare, Epic, Legendary, Mythic,
-and Divine normal-drop probabilities are 55%, 28%, 12%, 4%, 0.9%, 0.09%, and
-0.01%; rarity power multipliers are 1, 1.10, 1.25, 1.5, 1.9, 2.5, and 4.
-Uncommon and above roll up to four distinct bonus affixes: HP, ATK, DEF, REGEN,
-CRIT (each +8% stat), critical chance (+2.5 percentage points), or lifesteal
-(2.5% of damage dealt). Critical chance tops out at 35% total and lifesteal at
-25%. These affect NEAT combat only, including copied fight states.
-Rare and better have a 45% chance of a set: Iron (HP/DEF), Fury (ATK/CRIT),
-Spirit (REGEN/lifesteal). Matching 2/4/8 pieces grant cumulative 10/25/50%
-multipliers; Spirit also adds a small lifesteal bonus. Set pieces must be equipped.
-Salvaging rejected and displaced items awards 1 + rarity index materials.
-Crafting costs 12 + 8 per rarity index and increases the selected item's power
-by 15% without rerolling its attributes. Materials have a numeric safety limit;
-gear power remains log-scaled without a designed tier ceiling.
+## Automated loot RPG
 
-Normal live wins have a 12% drop and independent 2% steal chance. A 5% boss
-encounter chance creates stronger opponents (150–250% mean gear power), Epic
-or better enemy metadata, a guaranteed Epic-or-better drop on victory and 20%
-steal chance. Other enemies use 75–125% mean power. After 20 live wins without
-an equipment improvement, a pity roll targets the weakest slot. Bosses are
-enhanced existing opponents, not new fighter models.
+Eight global slots retain one equipped item each. A candidate is evaluated
+against the full equipped combat profile, including health, attack, defence,
+regeneration, critical power, critical chance, lifesteal and active set
+thresholds. The neutral AUTO priority adjusts stat weights using an exponentially
+weighted recent win rate (5% per match); explicit manual stat priority remains
+available. This is a heuristic, not a learned build policy or global inventory
+search. Rejected and displaced gear is immediately salvaged.
 
-Offline estimates use previous win rate at 25% efficiency and 0.75% drop
-chance per estimated victory. Rarity counts and salvage are aggregated by slot
-and rarity, with one representative maximum roll per group; affixes and sets
-are sampled, not exhaustively optimized. No neural matches, generations or
-brain saves are simulated offline. Reports include rare-or-better drops,
-materials, and power changes. Offline time has no designed duration cap.
+Common, Uncommon, Rare, Epic, Legendary, Mythic and Divine normal-drop
+probabilities are 55%, 28%, 12%, 4%, 0.9%, 0.09% and 0.01%; power multipliers
+are 1, 1.10, 1.25, 1.5, 1.9, 2.5 and 4. Uncommon and above roll up to four
+distinct bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
+(+2.5 percentage points) or lifesteal (2.5% of damage dealt). Critical chance
+tops out at 35% total and lifesteal at 25%. Rare and better have a 45% set
+chance: Iron (HP/DEF), Fury (ATK/CRIT), Spirit (REGEN/lifesteal). Equipped
+2/4/8-piece thresholds grant cumulative 10/25/50% multipliers; Spirit also
+adds a small lifesteal bonus.
 
-## Persistence
-The existing Documents/Tekken3/neat_loot_v1.json (or configured NEAT save
-directory) retains its filename. Version 1 power, affinity, XP, counters and
-pending report migrate to version 2 with neutral metadata. Before migration,
-the original document is copied to neat_loot_v1.json.pre-rpg.bak, which is
-never intentionally replaced. Unknown or invalid saves disable loot writes;
-the user can recover manually. Atomic writes use SaveStore and full float
-precision. Use one persistent instance at a time. --neat-fresh does not read
-or write loot saves. Brain checkpoints and original game memory cards are
-unchanged. Older game versions cannot read the version 2 file; the migration
-backup remains available.
+Normal live wins have an adaptive 8–22% drop chance (12% baseline), independent
+2% steal chance, and drought assistance. Boss encounter chance ranges from
+2.5–7.5% according to recent results; enemy power scales with mean equipment
+and bounded performance adjustments. Boss victories guarantee Epic-or-better
+drops and have 20% steal chance. After 20 live wins without a drop improvement
+a pity roll targets the weakest slot. Bosses are enhanced existing opponents.
+
+Salvage yields 1 + rarity index materials. Auto-crafting spends 12 + 8 per
+rarity index for +15% power, choosing marginal whole-build gain per material.
+Fusion spends 48 + 32 per current rarity index to promote equipped gear by
+one tier, retaining all its affixes and set and adding a bonus roll and power.
+Divine remains the top rarity but power has no designed tier ceiling. Fusion
+gets first priority when affordable; after two automatic crafts per promotion,
+the system reserves materials for the next fusion. Up to 64 actions run per
+match or offline claim; surplus remains saved for subsequent matches.
+
+## Offline rewards
+
+Offline wins are estimated from previous win rate at 25% efficiency, normal
+drops at 0.75% and separate Epic-or-better boss rewards at 0.15% per estimated
+win. Rarity counts/salvage are aggregated by slot and rarity with representative
+maximum rolls; affixes/sets are sampled, not exhaustively optimized. A long
+absence with at least 200 estimated wins and no upgrade gets one pity reward.
+Crafting and fusion run on the resulting materials. This is a bounded
+approximation, not a frame-by-frame replay; no offline duration cap and no
+offline neural matches, generations or checkpoint writes. Offline boss and pity
+counts are separate from actual live victories. Reports include craft/fusion
+counts and net material change in the log; the graphical report automatically
+continues after 15 seconds (Enter/Space also dismisses). Headless retains the
+report for the next graphical launch.
+
+U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
+a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
+Manually opened menus still pause gameplay.
+
+## Persistence and supervision
+
+The existing Documents/Tekken3/neat_loot_v1.json (or configured save directory)
+retains its filename and version-2 schema, with optional automation counters.
+Version-1 migration retains the existing .pre-rpg.bak; first upgrade of a v2
+document creates .pre-auto.bak without replacing an existing backup. Unknown or
+invalid loot saves disable writes. Atomic writes use SaveStore and full float
+precision. --neat-fresh does not read or write loot saves. No changes to brain
+serialization or checkpoint migration. Ordinary live training still uses
+the existing checkpoint-saving code.
+
+All refreshed Windows shortcuts use one exclusive launcher lock in the save
+directory. Existing directly launched Godot sessions using the same explicit
+save directory are checked when possible; use only the supplied shortcuts.
+Headless Arcade restarts after abnormal runtime exits, with backoff and a stop
+after five consecutive short failures. Exit 2 (assets or persistence unsafe)
+stops immediately. Normal exits stop; Ctrl+C ends supervision. Logs are under
+neat_logs. The launcher does not delete, restore or rewrite brain files.
 
 ## Smoke test
+
 ```
 godot --headless --path remake --script res://tests/neat_loot_smoke.gd
 ```
-Windows Setup runs this and the existing NEAT smoke test before creating
-shortcuts. The loot test does not construct a neural agent or open brain files.
+
+Setup runs this and the existing NEAT smoke test before refreshing shortcuts.
+The loot smoke test only uses in-memory gear and does not construct a neural
+agent or open brain files. Close other game/training instances before updating.
