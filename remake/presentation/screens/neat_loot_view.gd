@@ -2,25 +2,30 @@ extends ScreenCanvas
 ## NEAT overlay with bounded, resolution-scaled text and independent layout regions.
 const Value = preload("res://core/ai/neat_value.gd")
 const Loot = preload("res://app/neat_loot.gd")
+const Native = preload("res://presentation/screens/neat_native_theme.gd")
 var loot: Loot
 var picture: Texture2D
 var showing_menu := false
 var opponent_page := false
 var detail_page := false
 var selected_slot := 0
-var notice: Label
-var combat_panel: ColorRect
-var combat_labels: Array[Label] = []
+var live_canvas: Control
+var live_frame := Rect2()
+var live_active := false
+var live_lines: Array[String] = []
+var notice_alpha := 0.0
+var notice_text := ""
+var notice_tier := 0
 var notice_serial := 0
 var notice_start := 0
 const NOTICE_MS := 3200
-const PANEL := Color(0.045, 0.060, 0.095, 0.98)
-const CARD := Color(0.085, 0.110, 0.155)
-const ROW := Color(0.105, 0.135, 0.180)
-const INK := Color(0.92, 0.95, 1.0)
-const MUTED := Color(0.65, 0.72, 0.81)
-const ACCENT := Color(0.36, 0.77, 1.0)
-const GOLD := Color(1.0, 0.79, 0.39)
+const PANEL := Native.PANEL
+const CARD := Native.CARD
+const ROW := Native.ROW
+const INK := Native.INK
+const MUTED := Native.MUTED
+const ACCENT := Native.ACCENT
+const GOLD := Native.GOLD
 const REPORT_BUTTON := Rect2(24, 418, 320, 34)
 const SLOT_ROWS := Rect2(24, 104, 320, 152)
 const CRAFT_BUTTON := Rect2(24, 407, 156, 27)
@@ -31,96 +36,89 @@ func setup(hud_data: HudData, backdrop: Texture2D, model: Loot) -> void:
 	setup_canvas(hud_data)
 	picture = backdrop
 	loot = model
-	# Sibling overlay, not the pausing equipment view.
-	notice = Label.new()
-	notice.name = "LootRewardNotice"
-	notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	notice.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	notice.add_theme_font_size_override("font_size", 18)
-	notice.add_theme_color_override("font_outline_color", Color.BLACK)
-	notice.add_theme_constant_override("outline_size", 6)
-	get_parent().add_child(notice)
-	notice.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	notice.offset_left = -240.0
-	notice.offset_right = 240.0
-	notice.offset_top = 12.0
-	notice.offset_bottom = 52.0
-	notice.z_index = 20
-	notice.hide()
-	combat_panel = ColorRect.new()
-	combat_panel.name = "NEATCombatNumbers"
-	combat_panel.color = Color(0.025, 0.045, 0.075, 0.82)
-	combat_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	combat_panel.z_index = 19
-	get_parent().add_child(combat_panel)
-	for side in 2:
-		var item := Label.new()
-		item.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		item.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		item.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		item.clip_text = true
-		item.add_theme_color_override("font_color", ACCENT if side == 0 else GOLD)
-		combat_panel.add_child(item)
-		combat_labels.append(item)
-	combat_panel.hide()
+	# Sibling overlay uses the same native glyphs as the menus, but does
+	# not participate in the pausing menu's visibility or mouse capture.
+	live_canvas = Control.new()
+	live_canvas.name = "NEATNativeCombatOverlay"
+	live_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	live_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	live_canvas.z_index = 19
+	get_parent().add_child(live_canvas)
+	live_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	live_canvas.draw.connect(_draw_live)
 	notice_serial = loot.notification_serial
 	visible = not loot.pending.is_empty()
 	if visible:
 		Log.info("NEAT offline rewards: " + str(loot.pending))
 
 func _process(_delta: float) -> void:
-	if loot == null or not is_instance_valid(notice):
+	if loot == null or not is_instance_valid(live_canvas):
 		return
 	var now := Time.get_ticks_msec()
 	if notice_serial != loot.notification_serial:
 		notice_serial = loot.notification_serial
 		notice_start = now
-		notice.text = loot.notification_text
-		notice.add_theme_color_override("font_color", RARITY_COLORS[clampi(loot.notification_tier, 0, RARITY_COLORS.size() - 1)])
+		notice_text = loot.notification_text
+		notice_tier = clampi(loot.notification_tier, 0, RARITY_COLORS.size() - 1)
 	var elapsed := now - notice_start
-	if notice_start == 0 or elapsed >= NOTICE_MS or visible:
-		if notice.visible:
-			notice.hide()
-		return
-	var fade := clampf(minf(float(elapsed) / 220.0, float(NOTICE_MS - elapsed) / 450.0), 0.0, 1.0)
-	var pulse := 0.92 + 0.08 * sin(float(elapsed) * 0.012) if loot.notification_tier >= 4 else 1.0
-	notice.modulate = Color(pulse, pulse, pulse, fade)
-	notice.offset_top = 12.0 - 16.0 * (1.0 - fade)
-	notice.offset_bottom = notice.offset_top + 40.0
-	notice.show()
+	var previous := notice_alpha
+	notice_alpha = 0.0 if notice_start == 0 or elapsed >= NOTICE_MS or visible else clampf(minf(float(elapsed) / 160.0, float(NOTICE_MS - elapsed) / 250.0), 0.0, 1.0)
+	if previous != notice_alpha or notice_alpha > 0.0:
+		live_canvas.queue_redraw()
 
 ## Actual fixed-point HP converted to the game's ordinary damage units.
 static func hp_text(amount: int) -> String:
 	return "%.1f" % (float(amount) / 65536.0)
 
 func update_combat(f: FightState, active: bool, frame: Rect2) -> void:
-	if not is_instance_valid(combat_panel):
+	if not is_instance_valid(live_canvas):
 		return
-	if not active or visible or not frame.has_area() or f == null or f.loot_attack.size() != 2 or f.fighters.size() < 2:
-		combat_panel.hide()
+	live_active = active and not visible and frame.has_area() and f != null and f.loot_attack.size() == 2 and f.fighters.size() >= 2
+	live_frame = frame
+	live_lines.clear()
+	if live_active:
+		for i in 2:
+			var fighter := f.fighters[i]
+			var hit := "HIT: --"
+			if f.loot_hit_count[i] > 0:
+				hit = ("CRITICAL -" if f.loot_last_critical[i] != 0 else "HIT: -") + hp_text(f.loot_last_hit[i])
+			live_lines.append(("%s HP %s / %s" % ["NEAT" if i == 0 else "COM", hp_text(fighter.health), hp_text(fighter.health_max)]))
+			live_lines.append(hit)
+			live_lines.append("DMG %s / HEAL +%s" % [hp_text(f.loot_damage_total[i]), hp_text(f.loot_heal_total[i])])
+			live_lines.append("CRITICAL HITS: %d" % f.loot_critical_hits[i])
+	live_canvas.queue_redraw()
+
+func _overlay_rect(frame: Rect2, logical: Rect2) -> Rect2:
+	var pixel := frame.size / Vector2(SCREEN)
+	return Rect2(frame.position + logical.position * pixel, logical.size * pixel)
+
+func _overlay_text(frame: Rect2, value: String, logical: Rect2, tint: Color = INK, palette: int = 6) -> void:
+	Native.draw_cell(live_canvas, hud, value, _overlay_rect(frame, logical), frame.size / Vector2(SCREEN), 0, palette, tint, HORIZONTAL_ALIGNMENT_CENTER)
+
+func _draw_live() -> void:
+	if hud == null or visible or not is_instance_valid(live_canvas):
 		return
-	var font_size := clampi(roundi(frame.size.y * 0.021), 10, 20)
-	var panel_height := float(font_size * 5 + 8)
-	var panel_width := minf(frame.size.x * 0.90, 950.0)
-	combat_panel.position = Vector2(frame.position.x + (frame.size.x - panel_width) * 0.5, frame.end.y - panel_height - 8.0)
-	combat_panel.size = Vector2(panel_width, panel_height)
-	for i in 2:
-		var fighter := f.fighters[i]
-		var hit := "Last hit: --"
-		if f.loot_hit_count[i] > 0:
-			hit = ("CRITICAL  -" if f.loot_last_critical[i] != 0 else "Last hit: -") + hp_text(f.loot_last_hit[i])
-		var item := combat_labels[i]
-		item.text = "%s  HP %s / %s\n%s\nTaken %s  |  Healed +%s\nCritical hits dealt: %d" % ["NEAT" if i == 0 else "COM", hp_text(fighter.health), hp_text(fighter.health_max), hit, hp_text(f.loot_damage_total[i]), hp_text(f.loot_heal_total[i]), f.loot_critical_hits[i]]
-		item.position = Vector2(float(i) * panel_width * 0.5 + 4.0, 0.0)
-		item.size = Vector2(maxf(1.0, panel_width * 0.5 - 8.0), panel_height)
-		var fit := font_size
-		var font: Font = ThemeDB.fallback_font
-		for line_text: String in item.text.split("\n"):
-			while fit > 1 and font.get_string_size(line_text, HORIZONTAL_ALIGNMENT_LEFT, -1, fit).x > item.size.x:
-				fit -= 1
-		item.add_theme_font_size_override("font_size", fit)
-	combat_panel.show()
+	var frame := live_frame if live_active else layout_box()
+	if not frame.has_area():
+		return
+	var pixel := frame.size / Vector2(SCREEN)
+	var edge := maxf(1.0, minf(pixel.x, pixel.y))
+	if live_active and live_lines.size() == 8:
+		# Below the original fight HUD, divided into two independent columns.
+		for i in 2:
+			var left := 14.0 + float(i) * 174.0
+			var panel := _overlay_rect(frame, Rect2(left, 400, 166, 62))
+			Native.bevel(live_canvas, panel, PANEL, edge)
+			for j in 4:
+				var value := live_lines[i * 4 + j]
+				var tint := GOLD if value.begins_with("CRITICAL -") else (MUTED if j >= 2 else INK)
+				_overlay_text(frame, value, Rect2(left + 4, 403 + 14 * j, 158, 13), tint)
+	if notice_alpha > 0.0:
+		var top := 366.0 if live_active else 408.0
+		var area := _overlay_rect(frame, Rect2(24, top, 320, 28))
+		var colour := RARITY_COLORS[notice_tier]
+		Native.bevel(live_canvas, area, Color(PANEL, PANEL.a * notice_alpha), edge, Color(colour, notice_alpha))
+		_overlay_text(frame, notice_text, Rect2(30, top + 3, 308, 22), Color(colour, notice_alpha))
 
 func toggle() -> void:
 	if not loot.pending.is_empty():
@@ -193,28 +191,33 @@ func _hit(area: Rect2, position_value: Vector2) -> bool:
 	return r(area.position.x, area.position.y, area.size.x, area.size.y).has_point(position_value)
 
 func _label(value: String, x: float, y: float, w: float, h: float, nominal: int = 12, colour: Color = INK, align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	var area := r(x, y, w, h)
-	if area.size.x < 1.0 or area.size.y < 1.0:
-		return
-	var font: Font = ThemeDB.fallback_font
-	var scale_value := minf(box.size.x / float(SCREEN.x), box.size.y / float(SCREEN.y))
-	var font_size := maxi(1, roundi(float(nominal) * scale_value))
-	while font_size > 1 and (font.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > area.size.x or font.get_height(font_size) > area.size.y):
-		font_size -= 1
-	var baseline := area.position.y + (area.size.y - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
-	target.draw_string(font, Vector2(area.position.x, baseline), value, align, area.size.x, font_size, colour)
+	var palette := 10 if colour == MUTED else 6
+	var cell := r(x, y, w, h)
+	var pixel := pt(1, 1) - pt(0, 0)
+	Native.draw_cell(target, hud, value, cell, pixel, 1 if nominal >= 18 else 0, palette, colour, align)
+
+func _bevel(x: float, y: float, w: float, h: float, colour: Color, edge: Color = Native.EDGE) -> void:
+	Native.bevel(target, r(x, y, w, h), colour, maxf(1.0, pt(1, 0).x - pt(0, 0).x), edge)
+
+## Runtime-only layout probe exercised by the deferred smoke test.
+func native_layout_ok() -> bool:
+	var cell := Rect2(10, 15, 92, 12)
+	var long_text := Native.safe_text("999999999999999999999999999999999999")
+	var bounds := Native.fit_cell(long_text.length(), 9, Vector2(10, 16), cell, Vector2.ONE, HORIZONTAL_ALIGNMENT_RIGHT)
+	return cell.encloses(bounds) and bounds.has_area() and Native.safe_text("Hp +25%") == "HP +25%"
 
 func _header(kicker: String, heading: String, subtitle: String) -> void:
 	_label(kicker, 24, 20, 320, 13, 10, ACCENT)
-	_label(heading, 24, 34, 320, 27, 22)
-	_label(subtitle, 24, 62, 320, 17, 11, MUTED)
-	fill(24, 83, 320, 1, ACCENT)
+	gradient(24, 34, 320, 27, Native.SELECT, ROW, ROW, Native.SELECT)
+	_label(heading, 30, 34, 308, 27, 22, INK, HORIZONTAL_ALIGNMENT_CENTER)
+	_label(subtitle, 24, 62, 320, 17, 11, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	fill(24, 83, 320, 1, Native.EDGE)
 
 func _section(heading: String, y: float) -> void:
 	_label(heading, 24, y, 320, 15, 10, ACCENT)
 
 func _metric(name: String, value: String, x: float, y: float, w: float, colour: Color = INK) -> void:
-	fill(x, y, w, 36, CARD)
+	_bevel(x, y, w, 36, CARD)
 	_label(name, x + 7, y + 2, w - 14, 13, 10, MUTED)
 	_label(value, x + 7, y + 15, w - 14, 19, 15, colour)
 
@@ -223,7 +226,7 @@ func _pair(name: String, value: String, y: float, x: float = 24.0, w: float = 32
 	_label(value, x + w * 0.46, y, w * 0.54 - 6, 17, 12, INK, HORIZONTAL_ALIGNMENT_RIGHT)
 
 func _button(area: Rect2, caption: String, enabled: bool = true) -> void:
-	fill(area.position.x, area.position.y, area.size.x, area.size.y, Color(0.10, 0.31, 0.43) if enabled else CARD)
+	_bevel(area.position.x, area.position.y, area.size.x, area.size.y, Native.SELECT if enabled else CARD)
 	_label(caption, area.position.x + 6, area.position.y, area.size.x - 12, area.size.y, 12, INK if enabled else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 
 func _draw() -> void:
@@ -231,8 +234,8 @@ func _draw() -> void:
 		return
 	begin()
 	black()
-	image(picture, 0, 0, SCREEN.x, SCREEN.y, Color(0.35, 0.35, 0.45))
-	fill(12, 12, 344, 456, PANEL)
+	image(picture, 0, 0, SCREEN.x, SCREEN.y)
+	_bevel(12, 12, 344, 456, PANEL)
 	if not loot.pending.is_empty():
 		_draw_report()
 	elif detail_page:
@@ -252,7 +255,7 @@ func _draw_equipment() -> void:
 	for i in Loot.SLOTS.size():
 		var y := 104 + 19 * i
 		var tint := RARITY_COLORS[tiers[i]]
-		fill(24, y, 320, 18, Color(0.16, 0.23, 0.32) if i == selected_slot else CARD)
+		fill(24, y, 320, 18, Native.SELECT if i == selected_slot else CARD)
 		fill(24, y, 3, 18, tint)
 		var slot_name := Loot.SLOTS[i] + " / " + Loot.AFFINITIES[affinities[i]]
 		if not opponent_page and i == loot.weakest_slot():
@@ -270,7 +273,7 @@ func _draw_equipment() -> void:
 			comparison = "%+.1f%% VS" % ((pow(10.0, difference) - 1.0) * 100.0)
 		else:
 			comparison = ("+" if difference > 0.0 else "-") + Loot.format_power(absf(difference)) + "X VS"
-	fill(24, 262, 320, 42, ROW)
+	_bevel(24, 262, 320, 42, ROW)
 	_label(detail, 31, 264, 172, 16, 12, RARITY_COLORS[tiers[selected_slot]])
 	_label(comparison, 209, 264, 127, 16, 11, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	var names: Array[String] = []
@@ -285,11 +288,11 @@ func _draw_equipment() -> void:
 	var opposing := loot.effective_profile(not opponent_page)
 	var attack_ratio := Combat.loot_ratio(stat[1], opposing[2])
 	var critical_ratio := Combat.loot_ratio(stat[1], opposing[2], Combat.loot_critical_bonus(stat[4]))
-	_pair("MAX HP", "%.2fx" % stat[0], 308, 24, 156)
-	_pair("ATK VS", "%.2fx" % pow(10.0, attack_ratio), 308, 188, 156)
-	_pair("ARMOUR", "%+.1f%%" % ((1.0 - pow(10.0, -stat[2])) * 100.0), 326, 24, 156)
+	_pair("MAX HP" if loot.combat_base_health.size() == 2 else "HP POT.", Loot.format_power(Loot.log10(stat[0])) + "X", 308, 24, 156)
+	_pair("ATK VS", Loot.format_power(attack_ratio) + "X", 308, 188, 156)
+	_pair("ARMOUR", "%+.1f%%" % ((1.0 - pow(10.0, Combat.loot_ratio(0.0, stat[2]))) * 100.0), 326, 24, 156)
 	_pair("REGEN/S", "%.2f%%" % (Loot.regen_fraction(stat[3]) * 6000.0), 326, 188, 156)
-	_pair("CRIT HIT", "%.2fx" % pow(10.0, critical_ratio - attack_ratio), 344, 24, 156)
+	_pair("CRIT HIT", Loot.format_power(critical_ratio - attack_ratio) + "X", 344, 24, 156)
 	_pair("CRIT / DRAIN", "%d%% / %d%%" % [roundi((0.05 + stat[5]) * 100), roundi(stat[6] * 100)], 344, 188, 156)
 	var counts := Loot.set_counts(sets)
 	_label("SETS: IRON %s   FURY %s   SPIRIT %s" % [_set_progress(counts[0]), _set_progress(counts[1]), _set_progress(counts[2])], 24, 362, 320, 15, 10, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
@@ -370,7 +373,7 @@ func _draw_report() -> void:
 		_label("Legacy report: gross materials unavailable", 24, 333, 320, 17, 10, MUTED)
 	_section("BEST EQUIPMENT", 354)
 	var slot := Value.integer(d.get("slot", -1), -1)
-	fill(24, 372, 320, 38, CARD)
+	_bevel(24, 372, 320, 38, CARD)
 	if slot >= 0 and slot < Loot.SLOTS.size():
 		var tier := clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)
 		fill(24, 372, 3, 38, RARITY_COLORS[tier])
