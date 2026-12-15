@@ -344,7 +344,7 @@ func build_delta(candidate: PackedFloat64Array, baseline: PackedFloat64Array) ->
 		result += (candidate[i] - baseline[i]) * weights[i]
 	return result
 
-func item_score(slot: int, power: float, affinity: int, tier: int, mask: int, set_id: int) -> float:
+func item_score(slot: int, power: float, affinity: int, _tier: int, mask: int, set_id: int) -> float:
 	var items := gear.duplicate()
 	var affinities := gear_affix.duplicate()
 	var bonuses := gear_bonus.duplicate()
@@ -406,11 +406,14 @@ func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int
 		gear_set[slot] = set_id
 		equipped = count_add(equipped, 1)
 		remember(source + " " + SLOTS[slot] + " " + RARITIES[tier])
+		if track and (tier >= 4 or source == "PITY" or source == "BOSS"):
+			Log.info("NEAT loot: EQUIPPED " + history[0])
 		return true
 	discarded = count_add(discarded, 1)
 	add_materials(1 + tier)
 	if track and tier >= 4:
 		remember("SALVAGED " + RARITIES[tier] + " " + SLOTS[slot])
+		Log.info("NEAT loot: " + history[0])
 	return false
 
 func craft_cost(slot: int) -> int:
@@ -713,7 +716,7 @@ func merge_report(report: Dictionary) -> void:
 		var old_value := Value.integer(pending.get(key, 0), 0)
 		var new_value := Value.integer(report.get(key, 0), 0)
 		if key == "materials":
-			pending[key] = old_value + clampi(new_value, -COUNTER_LIMIT, COUNTER_LIMIT) if absf(float(old_value)) <= float(COUNTER_LIMIT) else old_value
+			pending[key] = clampi(old_value + clampi(new_value, -COUNTER_LIMIT, COUNTER_LIMIT), -COUNTER_LIMIT, COUNTER_LIMIT) if absf(float(old_value)) <= float(COUNTER_LIMIT) else old_value
 		else:
 			pending[key] = count_add(old_value, new_value)
 	var xp := Value.number(report.get("xp", -1.0), -1.0)
@@ -785,12 +788,22 @@ func _restore(data: Dictionary) -> bool:
 	if not report is Dictionary:
 		return false
 	# Reject corrupt report fields before mutating any restored state.
+	var restored_report := report as Dictionary
 	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions"]:
-		if report.has(key) and _exact_integer(report[key], -1) < 0:
+		if restored_report.has(key) and _exact_integer(restored_report[key], -1) < 0:
 			return false
 	for key: String in ["xp", "best", "before", "after"]:
-		if report.has(key) and not is_finite(Value.number(report[key], NAN)):
+		if restored_report.has(key) and not is_finite(Value.number(restored_report[key], NAN)):
 			return false
+	var report_slot := _exact_integer(restored_report.get("slot", -1), -2)
+	var report_tier := _exact_integer(restored_report.get("best_tier", 0), -1)
+	if report_slot < -1 or report_slot >= SLOTS.size() or report_tier < 0 or report_tier >= RARITIES.size():
+		return false
+	for key: String in ["live_matches", "live_wins", "equipped", "discarded", "stolen", "last_seen"]:
+		if _exact_integer(data.get(key, 0), -1) < 0:
+			return false
+	if _exact_integer(data.get("live_wins", 0), 0) > _exact_integer(data.get("live_matches", 0), 0):
+		return false
 	var affinities: Variant = data.get("affixes", Array(gear_affix))
 	if not affinities is Array:
 		return false

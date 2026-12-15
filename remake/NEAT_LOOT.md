@@ -94,5 +94,6 @@ godot --headless --path remake --script res://tests/neat_loot_smoke.gd
 
 Setup runs this and the existing NEAT smoke test before refreshing shortcuts.
 The loot smoke test includes seeded rarity sampling, extreme pity, strict restore
-and counter regression checks. It only uses in-memory gear and does not construct a neural
-agent or open brain files. Close other game/training instances before updating.
+and counter regression checks. It uses in-memory gear and a unique temporary
+loot-only save directory to exercise interrupted-write recovery and reopening.
+It does not construct a neural agent or open brain files. Close other game/training instances before updating.

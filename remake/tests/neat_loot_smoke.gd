@@ -134,6 +134,30 @@ func _initialize() -> void:
 	for tier in Loot.RARITIES.size():
 		var expected := 100000.0 * Loot.RARITY_WEIGHTS[tier]
 		check(absf(float(counts[tier]) - expected) < maxf(10.0, 7.0 * sqrt(expected)), "rarity distribution " + Loot.RARITIES[tier])
+	# Exercise interrupted-save recovery using a unique test-only directory.
+	var test_dir := "user://loot-smoke-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	check(DirAccess.make_dir_absolute(test_dir) == OK, "create isolated loot fixture")
+	var test_path := test_dir.path_join(Loot.SAVE_NAME)
+	var fixture := Loot.new(46)
+	fixture.last_seen = int(Time.get_unix_time_from_system()) + 3600
+	check(SaveStore.write_text(test_path, JSON.stringify(fixture._snapshot(), "", true, true)), "write old synthetic save")
+	fixture.gear[0] = 2.0
+	fixture.pending = {"wins": 10, "drops": 1, "upgrades": 1, "discarded": 0, "after": 2.0}
+	var temp := FileAccess.open(test_path + ".tmp", FileAccess.WRITE)
+	if temp != null:
+		check(temp.store_string(JSON.stringify(fixture._snapshot(), "", true, true)), "write interrupted synthetic save")
+		temp.close()
+	else:
+		check(false, "open interrupted save fixture")
+	var recovered := Loot.new(47, test_dir)
+	check(not recovered.save_error and recovered.gear[0] == 2.0 and recovered.pending == fixture.pending, "recover complete newer transaction")
+	check(not FileAccess.file_exists(test_path + ".tmp"), "temporary transaction finalized")
+	var reopened := Loot.new(48, test_dir)
+	check(not reopened.save_error and reopened.pending == recovered.pending and reopened.gear == recovered.gear, "reopen does not duplicate pending rewards")
+	# Remove only these explicitly named synthetic loot fixtures.
+	DirAccess.remove_absolute(test_path + ".tmp")
+	DirAccess.remove_absolute(test_path)
+	DirAccess.remove_absolute(test_dir)
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

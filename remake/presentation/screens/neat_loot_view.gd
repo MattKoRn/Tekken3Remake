@@ -137,7 +137,13 @@ func _draw_equipment() -> void:
 	var detail := Loot.RARITIES[tiers[selected_slot]]
 	if sets[selected_slot] >= 0:
 		detail += " " + Loot.SETS[sets[selected_slot]]
-	centred(detail, 0, 7, 184, 254)
+	text(detail, 0, 7, 27, 254)
+	var other := loot.gear if opponent_page else loot.enemy
+	var difference := items[selected_slot] - other[selected_slot]
+	var comparison := "VS EVEN"
+	if absf(difference) > 0.00001:
+		comparison = "VS " + ("+" if difference > 0.0 else "-") + (Loot.format_power(absf(difference)) + "X" if absf(difference) < 12.0 else "HUGE")
+	text(comparison, 0, 6, 341 - text_width(comparison, 0), 254)
 	var names: Array[String] = []
 	for bit in Loot.BONUS_NAMES.size():
 		if masks[selected_slot] & (1 << bit):
