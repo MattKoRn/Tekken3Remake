@@ -326,6 +326,65 @@ function Write-SetupKey([string]$Path, [string]$Key) {
     Set-Content -LiteralPath $Path -Value $Key -Encoding Ascii
 }
 
+
+# Launch the actual engine rather than relying on the console wrapper's exit
+# status. Use a project-local working directory, explicit compatibility mode,
+# and separate logs so Windows GUI executables cannot hide startup errors.
+function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$Phase, [string]$Arguments) {
+    $logDir = Join-Path $root '.tools\setup-logs'
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    $prefix = Join-Path $logDir ($Phase + '-' + [Guid]::NewGuid().ToString('N'))
+    $engineLog = $prefix + '.godot.log'
+    $stdoutLog = $prefix + '.stdout.log'
+    $stderrLog = $prefix + '.stderr.log'
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $Executable
+    $info.WorkingDirectory = $ProjectPath
+    $info.Arguments = '--headless --path . --rendering-method gl_compatibility --log-file "' + $engineLog + '" ' + $Arguments
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    Write-Host "Godot $Phase log: $engineLog"
+    $process = $null
+    $exitCode = -1
+    $output = ''
+    $errors = ''
+    try {
+        $process = [System.Diagnostics.Process]::Start($info)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        # Asset imports on slow computers may take a long time; wait for the
+        # actual process to finish, not a detached console launcher.
+        $process.WaitForExit()
+        if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) {
+            throw 'Godot output streams did not close after the process exited.'
+        }
+        $output = $stdout.Result
+        $errors = $stderr.Result
+        $exitCode = $process.ExitCode
+    } catch {
+        $errors += [Environment]::NewLine + $_.Exception.Message
+    } finally {
+        if ($process) { $process.Dispose() }
+        Set-Content -LiteralPath $stdoutLog -Value $output -Encoding UTF8
+        Set-Content -LiteralPath $stderrLog -Value $errors -Encoding UTF8
+    }
+    $engineText = ''
+    if (Test-Path -LiteralPath $engineLog -PathType Leaf) {
+        $engineText = Get-Content -LiteralPath $engineLog -Raw
+    }
+    $combined = @($output,$errors,$engineText) -join [Environment]::NewLine
+    # A script parse failure is fatal even when the editor reports exit 0.
+    $scriptFailure = $combined -match '(?im)(?:SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|GDScript.*compilation failed)'
+    if ($exitCode -ne 0 -or $scriptFailure) {
+        Write-Warning "Godot $Phase returned $exitCode. Logs: $prefix.*.log"
+        $tail = @($combined -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 35)
+        foreach ($line in $tail) { Write-Host $line }
+    }
+    return @{ ExitCode = $exitCode; ScriptFailure = $scriptFailure; Output = $combined; Log = $engineLog }
+}
+
 if ($SelfTest) {
     $cases = @(
         @{ Text = '4.8.stable.official.123abc'; Expected = '4.8.0' },
@@ -442,8 +501,14 @@ try {
         foreach ($keyFile in @($importKey,$testKey)) {
             if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
         }
-        $process = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--editor','--import') -WorkingDirectory $root -Wait -PassThru
-        if ($process.ExitCode -ne 0 -or -not (Get-ImportCache $project)) { throw "Godot import failed or cache is incomplete ($($process.ExitCode))." }
+        $result = Invoke-GodotSetup $godot $project 'import' '--editor --import'
+        if ($result.ExitCode -ne 0 -and -not $result.ScriptFailure -and $godotConsole -ne $godot) {
+            Write-Warning 'Direct engine import failed without a script error; retrying with its console companion.'
+            $result = Invoke-GodotSetup $godotConsole $project 'import-retry' '--editor --import'
+        }
+        if ($result.ExitCode -ne 0 -or $result.ScriptFailure -or -not (Get-ImportCache $project)) {
+            throw "Godot import failed or cache is incomplete (exit $($result.ExitCode)). See $($result.Log) and companion stdout/stderr logs. Converted ROM data has been retained."
+        }
         $didImport = $true
         $inputs = Get-ImportInputs $project $godot
     } else {
@@ -457,8 +522,10 @@ try {
     }
     if (-not $tested) {
         Write-Host 'Running the NEAT engine smoke test for this project version...'
-        $test = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--script','res://tests/neat_smoke.gd') -WorkingDirectory $root -Wait -PassThru
-        if ($test.ExitCode -ne 0) { throw "NEAT smoke test failed ($($test.ExitCode)); shortcuts were not updated." }
+        $test = Invoke-GodotSetup $godot $project 'smoke' '--script res://tests/neat_smoke.gd'
+        if ($test.ExitCode -ne 0 -or $test.ScriptFailure -or $test.Output -notmatch 'NEAT smoke checks passed') {
+            throw "NEAT smoke test failed (exit $($test.ExitCode)); shortcuts were not updated. See $($test.Log) and companion stdout/stderr logs."
+        }
         Write-SetupKey $testKey $inputs.Key
     } else {
         Write-Host 'NEAT smoke test already passed for these inputs; skipping.'
@@ -469,7 +536,7 @@ try {
     $saveArgument = '"--neat-save-dir=' + $saveFolder + '"'
     $links = @(
         @{ Name = 'Tekken 3 NEAT Arcade Auto-Play'; Args = ('-- --neat-arcade ' + $saveArgument); Console = $false },
-        @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Args = ('--headless --script res://app/neat_arcade_headless.gd -- ' + $saveArgument); Console = $true }
+        @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Args = ('--headless --rendering-method gl_compatibility --script res://app/neat_arcade_headless.gd -- ' + $saveArgument); Console = $true }
     )
     foreach ($link in $links) {
         $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
@@ -485,7 +552,7 @@ try {
         $oldPath = Join-Path $desktop ($oldName + '.lnk')
         if (Test-Path -LiteralPath $oldPath -PathType Leaf) {
             $oldLink = $shell.CreateShortcut($oldPath)
-            if ($oldLink.WorkingDirectory.TrimEnd('\','/') -eq $project.TrimEnd('\','/')) {
+            if ($oldLink.WorkingDirectory.TrimEnd([char[]]@([char]92,[char]47)) -eq $project.TrimEnd([char[]]@([char]92,[char]47))) {
                 Remove-Item -LiteralPath $oldPath -Force
             }
         }

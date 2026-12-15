@@ -2,6 +2,7 @@ extends SceneTree
 ## Render-free VS training. Optional isolated subprocesses evaluate disjoint genomes;
 ## only the coordinator records results in cursor order and writes the checkpoint.
 const Opponent = preload("res://app/neat_opponent.gd")
+const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
 const MAX_STEPS := 24000
 var content: FightContent
 
@@ -67,7 +68,9 @@ func _evaluate(agent: Opponent, seed_value: int) -> float:
 	setup.seed = seed_value
 	var sim := FightSimulation.new(content, setup, RuleSet.original())
 	agent.begin_match()
+	var clock := RealtimeClock.new()
 	for i in MAX_STEPS:
+		clock.wait_for_step()
 		sim.step(PackedInt32Array([0, agent.pad(sim.fight)]))
 		agent.observe(sim.fight)
 		if sim.finished and sim.fight.match_result != 0 and agent.frames > 0:

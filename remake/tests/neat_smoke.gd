@@ -3,6 +3,7 @@ extends SceneTree
 const Population = preload("res://core/ai/neat_population.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
 const Opponent = preload("res://app/neat_opponent.gd")
+const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
 var failures := 0
 
 func check(condition: bool, message: String) -> void:
@@ -15,6 +16,10 @@ func _initialize() -> void:
 	check(headless != null and headless.can_instantiate(), "headless entry point compiles")
 	var arcade_headless := load("res://app/neat_arcade_headless.gd") as GDScript
 	check(arcade_headless != null and arcade_headless.can_instantiate(), "headless Arcade entry point compiles")
+	check(RealtimeClock.remaining_usec(-1, 0) == 0, "first step can run immediately")
+	check(RealtimeClock.remaining_usec(100000, 100000) == 16667, "normal speed frame interval")
+	check(RealtimeClock.remaining_usec(100000, 110000) == 6667, "wait remaining frame time")
+	check(RealtimeClock.remaining_usec(100000, 150000) == 0, "slow step does not require waiting")
 	_check_save_migration()
 	_check_controller()
 	var a := Population.new(12345)

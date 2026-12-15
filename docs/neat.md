@@ -15,7 +15,7 @@ Godot setup does not require winget or a manual executable path. Setup checks of
 The installer reuses a compatible completed PlayStation conversion and current Godot import cache, or creates them when needed. It creates exactly two desktop shortcuts for this installation:
 
 - Tekken 3 NEAT Arcade Auto-Play: visible autonomous Arcade with random fighters and adaptive original COM.
-- Tekken 3 NEAT Headless Auto-Play: the same autonomous Arcade ladder without graphics or sound presentation, running as fast as the CPU permits. Close the console to stop.
+- Tekken 3 NEAT Headless Auto-Play: the same autonomous Arcade ladder without graphics or sound presentation, running at normal 60 Hz gameplay speed (no acceleration). Close the console to stop.
 
 Old installer-generated shortcuts for this installation are removed. Original game, VS and champion modes remain accessible via manual launch commands.
 
@@ -23,6 +23,10 @@ Do not move or delete the installation folder without rerunning setup. No admini
 access is requested by the scripts themselves; package installers may prompt for elevation.
 Keep your converted game assets private. Do not run multiple NEAT instances concurrently:
 they share the same checkpoint. Running Setup.bat again refreshes shortcuts without extracting the ROM or importing unchanged project inputs. The conversion manifest and required core files are checked; no ROM, Python or FFmpeg is needed again for valid converted data. Import cache metadata is checked against project inputs and the selected Godot executable; missing, changed or outdated inputs trigger a new import. The first run after an update may need a smoke test; subsequent unchanged runs reuse its successful result. The asset checks are not a byte-by-byte integrity audit. To intentionally replace the ROM conversion use `Setup.bat -ForceConvert`; to rebuild the editor import use `Setup.bat -ForceImport`; to refresh shortcuts without launching the game use `Setup.bat -NoLaunch`. It does not automatically download updates; pull master or extract a new source copy first.
+
+## Setup troubleshooting
+
+Setup launches the actual Godot executable directly for imports and smoke tests, using a compatibility renderer and the project working directory. If an import fails without a script error, it retries with the console companion when present. Complete engine, stdout and stderr logs are retained in `.tools/setup-logs/`; the installer prints their paths. It does not mark a failed import or smoke test as successful. Existing converted game data is retained when import fails.
 
 ## Manual launch
 
@@ -45,7 +49,7 @@ godot --headless --path remake --script res://app/neat_arcade_headless.gd
 godot --headless --path remake --script res://app/neat_arcade_headless.gd -- --matches=10 --seed=123
 ```
 
-This runs the same Arcade controller and game flow, including the ladder, continues, character
+This runs at normal speed, with a minimum 16,667 microseconds between simulation steps and no catch-up bursts. It uses the same Arcade controller and game flow, including the ladder, continues, character
 selection and adaptive CPU. It uses a single sequential simulation because ladder progression and
 curriculum are stateful. The separate parallel VS trainer remains available manually below.
 Both Arcade modes share a checkpoint. Never run them concurrently.
@@ -69,12 +73,12 @@ godot --headless --path remake --script res://app/neat_headless.gd -- --workers=
 godot --headless --path remake --script res://app/neat_headless.gd -- --workers=4 --matches=100 --seed=123
 ```
 
-The headless trainer runs the real VS simulator without a view or audio director, using default
+The headless trainer runs the real VS simulator without a view or audio director, at normal 60 Hz per match, using default
 characters, costumes, stage, two-round wins and a 40-second timer. Workers (1–8, bounded by
 logical CPU count) are isolated processes evaluating distinct genomes from one generation.
 The coordinator applies fitness in genome order and alone writes the checkpoint.
 Parallel batches are discarded on worker failure or timeout; interrupted serial matches
-or uncommitted batches are repeated. Parallel speedup depends on CPU, RAM and loading cost.
+or uncommitted batches are repeated. Optional parallel VS workers improve aggregate throughput by playing independent matches simultaneously, but each match runs at normal speed.
 `--matches=N` stops after N completed matches; zero runs continuously. `--neat-fresh` disables
 checkpoint reads/writes. Do not start a second coordinator, rendered training or Arcade concurrently.
 

@@ -1,8 +1,8 @@
 extends SceneTree
 ## Exactly the visible Arcade policy and GameFlow, without UI, rendering,
-## audio presentation or real-time physics pacing. No original card writes.
+## audio presentation. Simulation runs at normal 60 Hz. No original card writes.
 const Arcade = preload("res://app/neat_arcade.gd")
-const BATCH_STEPS := 256
+const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
 const STALL_STEPS := 120000
 
 func _initialize() -> void:
@@ -48,25 +48,26 @@ func _run() -> void:
 	var last := initial
 	var idle_steps := 0
 	var start := Time.get_ticks_msec()
-	print("NEAT headless Arcade autoplay | " + arcade.status())
+	var clock := RealtimeClock.new()
+	print("NEAT headless Arcade autoplay | normal speed (60 Hz) | " + arcade.status())
 	while limit == 0 or arcade.agent.arcade_matches - initial < limit:
-		for i in BATCH_STEPS:
-			var prior_state := int(flow.state)
-			var prior_sub := flow.sub
-			var pads := arcade.pads(flow, physical)
-			flow.step(pads)
-			arcade.after_step(flow, prior_sub, prior_state)
-			idle_steps += 1
-			if arcade.agent.arcade_matches != last:
-				last = arcade.agent.arcade_matches
-				idle_steps = 0
-				print("%s | %.2f matches/min" % [arcade.status(), float(last - initial) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - start))])
-				if limit > 0 and last - initial >= limit:
-					quit(0)
-					return
-			if flow.quit_requested or idle_steps >= STALL_STEPS:
-				printerr("NEAT Arcade stopped without completing a match; state %d/%d" % [flow.state, flow.sub])
-				quit(1)
+		clock.wait_for_step()
+		var prior_state := int(flow.state)
+		var prior_sub := flow.sub
+		var pads := arcade.pads(flow, physical)
+		flow.step(pads)
+		arcade.after_step(flow, prior_sub, prior_state)
+		idle_steps += 1
+		if arcade.agent.arcade_matches != last:
+			last = arcade.agent.arcade_matches
+			idle_steps = 0
+			print("%s | %.2f matches/min" % [arcade.status(), float(last - initial) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - start))])
+			if limit > 0 and last - initial >= limit:
+				quit(0)
 				return
+		if flow.quit_requested or idle_steps >= STALL_STEPS:
+			printerr("NEAT Arcade stopped without completing a match; state %d/%d" % [flow.state, flow.sub])
+			quit(1)
+			return
 		await process_frame
 	quit(0)
