@@ -12,20 +12,20 @@ creates a local virtual environment, installs the converter dependencies, automa
 tries to install missing dependencies via Windows Package Manager (winget), and automatically searches the Windows Documents/Tekken3 folder (including subfolders and redirected Documents) for your PlayStation disc image. Any filename is accepted, with case-insensitive CUE, CHD, ISO, BIN or ECM extensions. The converter probes disc contents, not names, in that format order and continues past unrelated games, broken CUE sheets and unreadable images. It uses the first supported Tekken 3 disc (Japan Rev.1, Japan original or USA), with deterministic path ordering within each format. Keep CUE track references valid when renaming files. Unsupported or missing images produce an actionable error. FFmpeg is attempted but the converter can fall back for
 uncompressed media. CHD requires chdman on PATH. Extract compressed archives first; a MAME arcade-only ZIP cannot run this PlayStation-specific mod.
 Godot setup does not require winget or a manual executable path. Setup checks official releases for the newest stable 4.8 patch, reuses a compatible engine when found, or downloads the architecture-specific standard build (x64, x86 or ARM64), verifies its archive checksum and version, and stores it in `.tools/godot/`. If the release API is unavailable, it falls back to the pinned 4.8 stable release or a compatible cached installation. Existing Godot versions are not uninstalled. Python and FFmpeg may still use winget.
-The installer converts the disc, imports the Godot project, and creates five desktop shortcuts, then launches autonomous Arcade:
+The installer reuses a compatible completed PlayStation conversion and current Godot import cache, or creates them when needed. It creates six desktop shortcuts, then launches autonomous Arcade:
 
 - Tekken 3 Remake: the original game.
 - Tekken 3 NEAT: autonomous Arcade runs with random fighters and adaptive original COM.
 - Tekken 3 NEAT Champion Challenge: human player 1 versus the NEAT champion, adaptive difficulty.
 - Tekken 3 NEAT Training: original CPU on player 1 versus the evolving population on player 2,
   automatically starting the next match. Close the window to stop.
-- Tekken 3 NEAT Headless Training: render-free VS training in a console (close it to stop).
+- Tekken 3 NEAT Headless Training: render-free VS training in a console, one worker (close it to stop).
+- Tekken 3 NEAT Headless Parallel Training: render-free VS training with up to four workers (CPU-bounded).
 
 Do not move or delete the installation folder without rerunning setup. No administrator
 access is requested by the scripts themselves; package installers may prompt for elevation.
 Keep your converted game assets private. Do not run multiple NEAT instances concurrently:
-they share the same checkpoint. Running Setup.bat again reconverts assets and refreshes shortcuts.
-It does not automatically download updates; pull master or extract a new source copy first.
+they share the same checkpoint. Running Setup.bat again refreshes shortcuts without extracting the ROM or importing unchanged project inputs. The conversion manifest and required core files are checked; no ROM, Python or FFmpeg is needed again for valid converted data. Import cache metadata is checked against project inputs and the selected Godot executable; missing, changed or outdated inputs trigger a new import. The first run after an update may need a smoke test; subsequent unchanged runs reuse its successful result. The asset checks are not a byte-by-byte integrity audit. To intentionally replace the ROM conversion use `Setup.bat -ForceConvert`; to rebuild the editor import use `Setup.bat -ForceImport`; to refresh shortcuts without launching the game use `Setup.bat -NoLaunch`. It does not automatically download updates; pull master or extract a new source copy first.
 
 ## Manual launch
 
