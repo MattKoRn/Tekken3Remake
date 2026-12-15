@@ -2,6 +2,7 @@ extends RefCounted
 ## Recurrent NEAT: historical edge/split markings, topology mutation, compatibility
 ## species, fitness sharing, crossover and champion preservation. No game-state dependency.
 
+const Value = preload("res://core/ai/neat_value.gd")
 const INPUTS := 32
 const OUTPUTS := 31
 const FIRST_HIDDEN := INPUTS + OUTPUTS
@@ -49,19 +50,19 @@ func _mark(a: int, b: int) -> int:
 	if not marks.has(key):
 		marks[key] = next_mark
 		next_mark += 1
-	return int(marks[key])
+	return Value.integer(marks[key])
 
 func _nodes(edges: Dictionary) -> Array[int]:
 	var nodes: Array[int] = []
 	for n in FIRST_HIDDEN:
 		nodes.append(n)
 	for item: Array in edges.values():
-		for n: int in [int(item[0]), int(item[1])]:
+		for n: int in [Value.integer(item[0]), Value.integer(item[1])]:
 			if not nodes.has(n):
 				nodes.append(n)
 	nodes.sort_custom(func(a: int, b: int) -> bool:
-		var ra := float(ranks[a])
-		var rb := float(ranks[b])
+		var ra := Value.number(ranks[a])
+		var rb := Value.number(ranks[b])
 		return a < b if ra == rb else ra < rb)
 	return nodes
 
@@ -75,8 +76,8 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 	var edges: Dictionary = genome["edges"] as Dictionary
 	var incoming: Dictionary = {}
 	for e: Array in edges.values():
-		if bool(e[3]):
-			var target := int(e[1])
+		if Value.flag(e[3]):
+			var target := Value.integer(e[1])
 			if not incoming.has(target):
 				incoming[target] = []
 			(incoming[target] as Array).append(e)
@@ -87,13 +88,13 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 		if n < INPUTS:
 			continue
 		var total := 0.0
-		for e: Array in incoming.get(n, []):
-			var a := int(e[0])
-			var activation := float(values.get(a, 0.0)) if float(ranks[a]) < float(ranks[n]) else float(memory.get(a, 0.0))
-			total += activation * float(e[2])
+		for e: Array in (incoming.get(n, []) as Array):
+			var a := Value.integer(e[0])
+			var activation := Value.number(values.get(a, 0.0)) if Value.number(ranks[a]) < Value.number(ranks[n]) else Value.number(memory.get(a, 0.0))
+			total += activation * Value.number(e[2])
 		values[n] = tanh(total)
 	for n in OUTPUTS:
-		result[n] = float(values[INPUTS + n])
+		result[n] = Value.number(values[INPUTS + n])
 	memory.clear()
 	memory.merge(values)
 	return result
@@ -102,15 +103,15 @@ func _mutate(genome: Dictionary) -> void:
 	var edges: Dictionary = genome["edges"] as Dictionary
 	for e: Array in edges.values():
 		if rng.randf() < minf(0.98, 0.85 * mutation_scale):
-			e[2] = clampf(float(e[2]) + rng.randfn(0.0, 0.35 * mutation_scale), -5.0, 5.0)
+			e[2] = clampf(Value.number(e[2]) + rng.randfn(0.0, 0.35 * mutation_scale), -5.0, 5.0)
 		if rng.randf() < 0.02 * mutation_scale:
-			e[3] = not bool(e[3])
+			e[3] = not Value.flag(e[3])
 	if edges.size() < MAX_EDGES and rng.randf() < minf(0.65, 0.25 * mutation_scale):
 		var nodes := _nodes(edges)
 		for attempt in 20:
 			var a := nodes[rng.randi_range(0, nodes.size() - 1)]
 			var b := nodes[rng.randi_range(0, nodes.size() - 1)]
-			if b < INPUTS or (float(ranks[a]) >= float(ranks[b]) and rng.randf() >= 0.35):
+			if b < INPUTS or (Value.number(ranks[a]) >= Value.number(ranks[b]) and rng.randf() >= 0.35):
 				continue
 			var mark := _mark(a, b)
 			if not edges.has(mark):
@@ -121,25 +122,25 @@ func _mutate(genome: Dictionary) -> void:
 	var enabled: Array[int] = []
 	for mark: int in edges:
 		var edge: Array = edges[mark] as Array
-		if bool(edge[3]) and float(ranks[edge[0]]) < float(ranks[edge[1]]):
+		if Value.flag(edge[3]) and Value.number(ranks[edge[0]]) < Value.number(ranks[edge[1]]):
 			enabled.append(mark)
 	if enabled.is_empty():
 		return
 	var old := enabled[rng.randi_range(0, enabled.size() - 1)]
 	var e: Array = edges[old] as Array
-	var a := int(e[0])
-	var b := int(e[1])
-	var rank := (float(ranks[a]) + float(ranks[b])) * 0.5
-	if rank <= float(ranks[a]) or rank >= float(ranks[b]):
+	var a := Value.integer(e[0])
+	var b := Value.integer(e[1])
+	var rank := (Value.number(ranks[a]) + Value.number(ranks[b])) * 0.5
+	if rank <= Value.number(ranks[a]) or rank >= Value.number(ranks[b]):
 		return
 	if not splits.has(old):
 		splits[old] = next_node
 		ranks[next_node] = rank
 		next_node += 1
-	var node := int(splits[old])
+	var node := Value.integer(splits[old])
 	e[3] = false
 	edges[_mark(a, node)] = [a, node, 1.0, true]
-	edges[_mark(node, b)] = [node, b, float(e[2]), true]
+	edges[_mark(node, b)] = [node, b, Value.number(e[2]), true]
 
 func _distance(a: Dictionary, b: Dictionary) -> float:
 	var ea: Dictionary = a["edges"] as Dictionary
@@ -151,12 +152,12 @@ func _distance(a: Dictionary, b: Dictionary) -> float:
 			var x: Array = ea[mark] as Array
 			var y: Array = eb[mark] as Array
 			shared += 1
-			delta += absf(float(x[2]) - float(y[2]))
+			delta += absf(Value.number(x[2]) - Value.number(y[2]))
 	var unmatched := ea.size() + eb.size() - 2 * shared
-	return 2.0 * float(unmatched) / float(maxi(1, maxi(ea.size(), eb.size()))) + 0.5 * delta / float(maxi(1, shared))
+	return 2.0 * Value.number(unmatched) / Value.number(maxi(1, maxi(ea.size(), eb.size()))) + 0.5 * delta / Value.number(maxi(1, shared))
 
 func _cross(a: Dictionary, b: Dictionary) -> Dictionary:
-	if float(b["score"]) > float(a["score"]):
+	if Value.number(b["score"]) > Value.number(a["score"]):
 		return _cross(b, a)
 	var ea: Dictionary = a["edges"] as Dictionary
 	var eb: Dictionary = b["edges"] as Dictionary
@@ -169,7 +170,7 @@ func _cross(a: Dictionary, b: Dictionary) -> Dictionary:
 			if rng.randf() < 0.5:
 				selected = y
 			selected = selected.duplicate()
-			if not bool(x[3]) or not bool(y[3]):
+			if not Value.flag(x[3]) or not Value.flag(y[3]):
 				selected[3] = rng.randf() >= 0.75
 		child[mark] = selected.duplicate()
 	return {"edges": child, "score": 0.0}
@@ -183,7 +184,8 @@ func best() -> Dictionary:
 func record(score: float) -> void:
 	if not is_finite(score):
 		return
-	population[cursor]["score"] = score
+	var genome := current()
+	genome["score"] = score
 	if score > champion_score:
 		champion_score = score
 		champion = current().duplicate(true)
@@ -192,8 +194,9 @@ func record(score: float) -> void:
 		_evolve()
 
 func _evolve() -> void:
-	population.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
-	var best_score := float(population[0]["score"])
+	population.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["score"]) > Value.number(b["score"]))
+	var best_genome: Dictionary = population[0]
+	var best_score := Value.number(best_genome["score"])
 	var target_size := population.size()
 	if best_score > generation_best + 0.5:
 		generation_best = best_score
@@ -203,7 +206,7 @@ func _evolve() -> void:
 		stagnation += 1
 		if stagnation % 4 == 0:
 			target_size = mini(MAX_SIZE, target_size + 8)
-	mutation_scale = clampf(1.0 + float(stagnation) * 0.15, 1.0, 2.5)
+	mutation_scale = clampf(1.0 + Value.number(stagnation) * 0.15, 1.0, 2.5)
 	var species: Array[Array] = []
 	for genome in population:
 		var assigned := false
@@ -220,14 +223,15 @@ func _evolve() -> void:
 		threshold = minf(4.0, threshold + 0.12)
 	elif species_count < 4:
 		threshold = maxf(0.25, threshold - 0.12)
-	var floor_score := float(population[population.size() - 1]["score"])
+	var worst_genome: Dictionary = population[population.size() - 1]
+	var floor_score := Value.number(worst_genome["score"])
 	var weights := PackedFloat32Array()
 	var total := 0.0
 	for group in species:
 		var weight := 0.0
 		for member: Dictionary in group:
-			weight += float(member["score"]) - floor_score + 0.01
-		weight /= float(group.size())
+			weight += Value.number(member["score"]) - floor_score + 0.01
+		weight /= Value.number(group.size())
 		total += weight
 		weights.append(total)
 	var next: Array[Dictionary] = []
@@ -240,7 +244,7 @@ func _evolve() -> void:
 		while index < weights.size() - 1 and draw > weights[index]:
 			index += 1
 		var group := species[index]
-		var pool := maxi(1, ceili(float(group.size()) * 0.5))
+		var pool := maxi(1, ceili(Value.number(group.size()) * 0.5))
 		var a: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var b: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var child := _cross(a, b)
@@ -260,7 +264,7 @@ func snapshot() -> Dictionary:
 
 ## Checkpoint is local trusted data; reject unsupported shape before replacing state.
 func restore(data: Dictionary) -> bool:
-	if int(data.get("schema", -1)) != SCHEMA:
+	if Value.integer(data.get("schema", -1), -1) != SCHEMA:
 		return false
 	for key: String in ["population", "champion", "champion_score", "generation", "cursor", "marks",
 			"splits", "ranks", "next_node", "next_mark", "seed", "rng_state"]:
@@ -272,13 +276,21 @@ func restore(data: Dictionary) -> bool:
 		if not data[key] is Dictionary:
 			return false
 	var saved: Array = data["population"] as Array
-	var saved_cursor := int(data["cursor"])
+	var saved_cursor := Value.integer(data["cursor"], -1)
 	if saved.size() < MIN_SIZE or saved.size() > MAX_SIZE or saved_cursor < 0 or saved_cursor >= saved.size():
 		return false
 	var saved_ranks: Dictionary = data["ranks"] as Dictionary
 	for n in FIRST_HIDDEN:
 		if not saved_ranks.has(n):
 			return false
+	for node: Variant in saved_ranks:
+		if not node is int or not is_finite(Value.number(saved_ranks[node], NAN)):
+			return false
+	for key: String in ["generation", "next_node", "next_mark", "seed", "rng_state"]:
+		if not data[key] is int:
+			return false
+	if not is_finite(Value.number(data["champion_score"], NAN)):
+		return false
 	var all_genomes := saved.duplicate()
 	var saved_champion: Dictionary = data["champion"] as Dictionary
 	if not saved_champion.is_empty():
@@ -287,7 +299,7 @@ func restore(data: Dictionary) -> bool:
 		if not item is Dictionary:
 			return false
 		var g: Dictionary = item as Dictionary
-		if not g.get("edges") is Dictionary or not g.has("score"):
+		if not g.get("edges") is Dictionary or not is_finite(Value.number(g.get("score"), NAN)):
 			return false
 		var edges: Dictionary = g["edges"] as Dictionary
 		if edges.size() > MAX_EDGES:
@@ -298,28 +310,30 @@ func restore(data: Dictionary) -> bool:
 			var e: Array = raw as Array
 			if e.size() != 4 or not saved_ranks.has(e[0]) or not saved_ranks.has(e[1]):
 				return false
-			if int(e[1]) < INPUTS or not is_finite(float(e[2])):
+			if not e[0] is int or not e[1] is int or not e[3] is bool:
 				return false
-	var saved_threshold := float(data.get("threshold", THRESHOLD))
-	var saved_scale := float(data.get("mutation_scale", 1.0))
-	var saved_best := float(data.get("generation_best", -1.0e20))
+			if Value.integer(e[0], -1) < 0 or Value.integer(e[1], -1) < INPUTS or not is_finite(Value.number(e[2], NAN)):
+				return false
+	var saved_threshold := Value.number(data.get("threshold", THRESHOLD), NAN)
+	var saved_scale := Value.number(data.get("mutation_scale", 1.0), NAN)
+	var saved_best := Value.number(data.get("generation_best", -1.0e20), NAN)
 	if not is_finite(saved_threshold) or not is_finite(saved_scale) or not is_finite(saved_best):
 		return false
 	threshold = clampf(saved_threshold, 0.25, 4.0)
 	mutation_scale = clampf(saved_scale, 1.0, 2.5)
 	generation_best = saved_best
-	stagnation = maxi(0, int(data.get("stagnation", 0)))
-	species_count = maxi(0, int(data.get("species_count", 0)))
+	stagnation = maxi(0, Value.integer(data.get("stagnation", 0)))
+	species_count = maxi(0, Value.integer(data.get("species_count", 0)))
 	population.assign(saved)
 	champion = saved_champion
-	champion_score = float(data["champion_score"])
-	generation = int(data["generation"])
+	champion_score = Value.number(data["champion_score"])
+	generation = Value.integer(data["generation"])
 	cursor = saved_cursor
 	marks = data["marks"] as Dictionary
 	splits = data["splits"] as Dictionary
 	ranks = saved_ranks
-	next_node = int(data["next_node"])
-	next_mark = int(data["next_mark"])
-	rng.seed = int(data["seed"])
-	rng.state = int(data["rng_state"])
+	next_node = Value.integer(data["next_node"])
+	next_mark = Value.integer(data["next_mark"])
+	rng.seed = Value.integer(data["seed"])
+	rng.state = Value.integer(data["rng_state"])
 	return true

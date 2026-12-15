@@ -70,7 +70,7 @@ function Get-GodotConsole([string]$Path) {
 
 function Get-GodotVersion([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    foreach ($command in (@((Get-GodotConsole $Path), $Path) | Select-Object -Unique)) {
+    foreach ($command in (@($Path) | Select-Object -Unique)) {
         $process = $null
         try {
             # Explicitly wait for the process and capture both streams, including
@@ -356,7 +356,12 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
         $stderr = $process.StandardError.ReadToEndAsync()
         # Asset imports on slow computers may take a long time; wait for the
         # actual process to finish, not a detached console launcher.
-        $process.WaitForExit()
+        if ($Phase -eq 'smoke') {
+            if (-not $process.WaitForExit(120000)) {
+                $process.Kill()
+                throw 'NEAT smoke test timed out after 120 seconds.'
+            }
+        } else { $process.WaitForExit() }
         if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) {
             throw 'Godot output streams did not close after the process exited.'
         }
@@ -491,7 +496,6 @@ try {
     }
 
     $godot = Ensure-Godot
-    $godotConsole = Get-GodotConsole $godot
     $inputs = Get-ImportInputs $project $godot
     $importKey = Join-Path $project '.godot\tekken_setup_import.key'
     $testKey = Join-Path $project '.godot\tekken_setup_smoke.key'
@@ -502,10 +506,6 @@ try {
             if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
         }
         $result = Invoke-GodotSetup $godot $project 'import' '--editor --import'
-        if ($result.ExitCode -ne 0 -and -not $result.ScriptFailure -and $godotConsole -ne $godot) {
-            Write-Warning 'Direct engine import failed without a script error; retrying with its console companion.'
-            $result = Invoke-GodotSetup $godotConsole $project 'import-retry' '--editor --import'
-        }
         if ($result.ExitCode -ne 0 -or $result.ScriptFailure -or -not (Get-ImportCache $project)) {
             throw "Godot import failed or cache is incomplete (exit $($result.ExitCode)). See $($result.Log) and companion stdout/stderr logs. Converted ROM data has been retained."
         }
@@ -534,14 +534,20 @@ try {
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $shell = New-Object -ComObject WScript.Shell
     $saveArgument = '"--neat-save-dir=' + $saveFolder + '"'
+    $headlessLauncher = Join-Path $root 'tools\launch_headless.ps1'
     $links = @(
         @{ Name = 'Tekken 3 NEAT Arcade Auto-Play'; Args = ('-- --neat-arcade ' + $saveArgument); Console = $false },
         @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Args = ('--headless --rendering-method gl_compatibility --script res://app/neat_arcade_headless.gd -- ' + $saveArgument); Console = $true }
     )
     foreach ($link in $links) {
         $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
-        $shortcut.TargetPath = if ($link.Console) { $godotConsole } else { $godot }
-        $shortcut.Arguments = ('--path "' + $project + '" ' + $link.Args).Trim()
+        if ($link.Console) {
+            $shortcut.TargetPath = (Get-Command powershell.exe -CommandType Application).Source
+            $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $headlessLauncher + '" -Godot "' + $godot + '" -Project "' + $project + '" -SaveFolder "' + $saveFolder + '"'
+        } else {
+            $shortcut.TargetPath = $godot
+            $shortcut.Arguments = ('--path "' + $project + '" ' + $link.Args).Trim()
+        }
         $shortcut.WorkingDirectory = $project
         $shortcut.IconLocation = $godot + ',0'
         $shortcut.Save()
