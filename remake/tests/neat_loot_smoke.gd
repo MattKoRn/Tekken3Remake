@@ -31,9 +31,8 @@ func _run() -> void:
 	check(not preferred.offer(0, 1.99, 1), "priority protects equipped item")
 	check(Loot.format_power(3000.0).length() > 4, "large formatting")
 	check(Loot.elapsed_text(90061) == "1D 01H 01M 01S", "elapsed days hours minutes seconds")
-	loot.new_enemy()
-	for slot in Loot.SLOTS.size():
-		check(absf(loot.enemy[slot] - loot.gear[slot]) < 0.25, "opponent scales against corresponding slot")
+	loot.new_enemy(0)
+	check(loot.enemy[4] < 1.0 and loot.gear[4] == 10000.0, "early opponent no longer mirrors huge gear")
 	check(Combat.loot_damage(10, 10000000, 0.0) == 655360.0 or is_equal_approx(Combat.loot_damage(10, 10000000, 0.0), 655360.0), "neutral damage")
 	check(Combat.loot_damage(10, 10000000, 10000.0) == 10000000.0, "overflow safe damage")
 	check(Combat.loot_damage(10, 10000000, -10000.0) == 1.0, "underflow safe damage")
@@ -210,7 +209,7 @@ func _run() -> void:
 	adaptive.offline(86400)
 	check(adaptive.boss_win_rate == rate_before and adaptive.boss_matches == 60, "offline does not train boss rate")
 	check(Loot.regen_fraction(10000.0) <= Loot.REGEN_PER_FRAME and Loot.regen_fraction(-1.0) == 0.0, "regen cap")
-	check(Combat.loot_heal(100000, 100000, 10.0) == 3000 and Combat.loot_heal(100, 100000, 10.0) == 15, "lifesteal caps")
+	check(Combat.loot_heal(100000, 100000, 10.0) == 6000 and Combat.loot_heal(100, 100000, 10.0) == 30, "lifesteal caps")
 	var divine := Loot.new(51)
 	divine.quiet = true
 	divine.gear_rarity[0] = 6
@@ -254,9 +253,9 @@ func _run() -> void:
 	var easy_reward := economy.boss_reward_materials()
 	economy.encounter_scale = 1.18
 	check(economy.boss_reward_materials() > easy_reward and is_equal_approx(economy.boss_reward_factor(), 1.18), "harder boss rewards")
-	check(is_equal_approx(Combat.loot_ratio(10000.0, 0.0, 10000.0), 0.75), "critical damage ratio ceiling")
-	check(is_equal_approx(Combat.loot_ratio(0.0, 10000.0), -0.60), "damage ratio floor")
-	check(Combat.loot_hit_cap(1000000.0, 100000) == 45000.0, "single hit resolution cap")
+	check(is_equal_approx(Combat.loot_ratio(10000.0, 0.0, 10000.0), 1.50), "critical damage ratio ceiling")
+	check(is_equal_approx(Combat.loot_ratio(0.0, 10000.0), -1.20), "damage ratio floor")
+	check(Combat.loot_hit_cap(1000000.0, 100000) == 65000.0, "single hit resolution cap")
 	check(Combat.loot_hit_cap(123.0, 100000) == 123.0, "ordinary damage unaffected by cap")
 	check(Arcade.watchdog_next(100, false, true) == 100, "watchdog ignores pause")
 	check(Arcade.watchdog_next(100, true, false) == 0, "watchdog resets on completed match")
@@ -492,7 +491,8 @@ func _run() -> void:
 		(legacy_spend["automation"] as Dictionary).erase(key)
 	check(scale_copy._restore(legacy_spend) and scale_copy.gear == scaling_test.gear and scale_copy.materials == scaling_test.materials and scale_copy.spending_samples == 0, "legacy spending default preserves progression")
 	check(Combat.loot_heal(1, 1000, 0.15) == 0, "no fractional damage healing inflation")
-	check(Combat.loot_hit_cap(-100.0, 99) == -2.0 and Combat.loot_hit_cap(100.0, 99) == 44.0, "integer damage and heal caps")
+	check(Combat.loot_hit_cap(-100.0, 99) == -2.0 and Combat.loot_hit_cap(100.0, 99) == 64.0, "integer damage and heal caps")
+	_check_combat_progression()
 	_check_popup()
 	print("NEAT loot smoke: %d failures" % failures)
 	quit(0 if failures == 0 else 1)
@@ -532,3 +532,84 @@ func _check_popup() -> void:
 	check(Value.flag(consumed), "offline continue input consumed")
 	check(not popup_view.visible and popup_fixture.pending.is_empty(), "manual continue acknowledges offline report")
 	popup_host.free()
+
+## In-memory integration fixture. No converted ROM, neural agent or disk save.
+## Uses the same profile application, damage resolution and regeneration as Arcade.
+func _check_combat_progression() -> void:
+	var starter := Loot.new(740)
+	var upgraded := Loot.new(740)
+	var final_stage := Loot.new(740)
+	upgraded.gear.fill(1.0)
+	upgraded.gear_bonus.fill(96) # critical chance and drain
+	starter.new_enemy(0)
+	upgraded.new_enemy(0)
+	final_stage.new_enemy(9)
+	check(starter.enemy == upgraded.enemy and starter.enemy_affix == upgraded.enemy_affix and starter.enemy_bonus == upgraded.enemy_bonus, "same encounter independent of player's equipped power")
+	check(Loot.mean_power(final_stage.enemy) > Loot.mean_power(starter.enemy) + 0.5, "final stage is stronger than opening stage")
+	check(Loot.stage_power(0, 100000) > Loot.stage_power(0, 0) and Loot.stage_power(0, 100000) <= 0.45, "slow career challenge is bounded")
+	var base := 100 * 65536
+	var original := FightState.new(FightTables.new(), RuleSet.original())
+	var equipped_fight := FightState.new(FightTables.new(), RuleSet.original())
+	for state: FightState in [original, equipped_fight]:
+		state.mode = GameMode.ARCADE
+		state.round_state = RoundState.FIGHT
+		for side in 2:
+			state.fighters[side].health_max = base
+			state.fighters[side].health = base
+	starter.apply_profile(original)
+	upgraded.apply_profile(equipped_fight)
+	check(original.fighters[0].health_max == base, "no equipment leaves player maximum HP unchanged")
+	check(equipped_fight.fighters[0].health_max > base and equipped_fight.fighters[0].health == equipped_fight.fighters[0].health_max, "HP gear increases actual full health")
+	check(equipped_fight.fighters[1].health_max == original.fighters[1].health_max, "player upgrade does not change enemy maximum HP")
+	var prior_max := equipped_fight.fighters[0].health_max
+	var player := equipped_fight.fighters[0]
+	var enemy := equipped_fight.fighters[1]
+	player.health = prior_max / 2
+	var half_health := player.health
+	upgraded.apply_profile(equipped_fight)
+	check(player.health_max == prior_max and player.health == half_health, "repeated round profile never compounds HP or heals")
+	var previous_fraction := float(player.health) / float(player.health_max)
+	upgraded.gear[0] += 0.5
+	upgraded.apply_profile(equipped_fight)
+	check(player.health_max > prior_max and absf(float(player.health) / float(player.health_max) - previous_fraction) < 0.000001, "manual HP upgrade preserves current health fraction")
+	var base_attack := Combat.loot_damage(10, original.fighters[1].health, Combat.loot_ratio(original.loot_attack[0], original.loot_guard[1]))
+	var equipped_attack := Combat.loot_damage(10, enemy.health, Combat.loot_ratio(equipped_fight.loot_attack[0], equipped_fight.loot_guard[1]))
+	var base_received := Combat.loot_damage(10, original.fighters[0].health, Combat.loot_ratio(original.loot_attack[1], original.loot_guard[0]))
+	var equipped_received := Combat.loot_damage(10, player.health, Combat.loot_ratio(equipped_fight.loot_attack[1], equipped_fight.loot_guard[0]))
+	check(equipped_attack > base_attack and equipped_received < base_received, "weapon and defence change actual damage calculations")
+	var critical_attack := Combat.loot_damage(10, enemy.health, Combat.loot_ratio(equipped_fight.loot_attack[0], equipped_fight.loot_guard[1], Combat.loot_critical_bonus(equipped_fight.loot_critical[0])))
+	check(critical_attack > equipped_attack, "critical power increases unguarded damage")
+	var base_crits := 0
+	var gear_crits := 0
+	for roll in 100:
+		base_crits += int(Combat.loot_critical_roll(roll, 0.0))
+		gear_crits += int(Combat.loot_critical_roll(roll, equipped_fight.loot_critical_chance[0]))
+	check(base_crits == 5 and gear_crits > base_crits and gear_crits <= 50, "critical chance affixes increase deterministic hit probability")
+	var enemy_before := enemy.health
+	var player_before := player.health
+	Combat.resolve_loot_hit(equipped_fight, enemy, critical_attack, critical_attack, 1)
+	check(enemy.health < enemy_before and equipped_fight.loot_last_hit[1] == enemy_before - enemy.health and equipped_fight.loot_damage_total[1] == enemy_before - enemy.health, "telemetry measures actual resolved damage")
+	check(player.health > player_before and equipped_fight.loot_heal_total[0] == player.health - player_before and equipped_fight.loot_critical_hits[0] == 1 and equipped_fight.loot_last_critical[1] == 1, "lifesteal and critical telemetry use actual resolution")
+	var healed_before := equipped_fight.loot_heal_total[0]
+	Combat.resolve_loot_hit(equipped_fight, enemy, 10000.0, 0.0, 0)
+	check(equipped_fight.loot_heal_total[0] == healed_before, "chip and non-direct damage cannot grant lifesteal")
+	player.health = player.health_max / 2
+	player_before = player.health
+	healed_before = equipped_fight.loot_heal_total[0]
+	upgraded.regenerate(equipped_fight)
+	check(player.health > player_before and equipped_fight.loot_heal_total[0] - healed_before == player.health - player_before, "passive regeneration changes actual health and telemetry")
+	player.health = 0
+	upgraded.regenerate(equipped_fight)
+	check(player.health == 0, "regeneration cannot revive a KO")
+	check(Loot.hp_multiplier(0.0) == 1.0 and Loot.hp_multiplier(1.0) < Loot.hp_multiplier(10.0) and Loot.hp_multiplier(1.0e300) <= Loot.MAX_HP_MULTIPLIER, "bounded monotonic maximum HP progression")
+	check(Loot.combat_log(0.0) == 0.0 and Loot.combat_log(1.0) < Loot.combat_log(10.0) and is_finite(Loot.combat_log(1.0e300)), "bounded monotonic combat progression")
+	check(Loot.scaled_health(base, 1.0e300) <= Loot.MAX_FIXED_HP and Loot.resize_health(0, base, base * 4) == 0, "extreme HP remains safe and cannot revive")
+	# Mimic the actual fighter-load boundary: original maximum is installed again.
+	equipped_fight.loot_base_health.clear()
+	player.health_max = base
+	player.health = base
+	enemy.health_max = base
+	enemy.health = base
+	upgraded.apply_profile(equipped_fight)
+	check(player.health_max <= base * 4 and equipped_fight.loot_base_health[0] == base, "fighter reload recaptures original base HP")
+	check(original.loot_damage_total[0] == 0 and original.loot_damage_total[1] == 0, "combat counters isolated between fights")
