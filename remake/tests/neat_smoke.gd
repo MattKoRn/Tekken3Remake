@@ -30,6 +30,7 @@ func _initialize() -> void:
 	check(Value.flag(true) and not Value.flag("true"), "strict boolean conversion")
 	_check_save_migration()
 	_check_controller()
+	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
 	_check_advanced_neat()
@@ -135,6 +136,16 @@ func _initialize() -> void:
 	quit(0 if failures == 0 else 1)
 
 ## Synthetic state: exercises the real controller without converted game assets.
+func _check_arcade_curriculum() -> void:
+	var agent := Opponent.new(true, 42, false)
+	check(is_equal_approx(agent.initial_arcade_difficulty(), 0.15), "fresh Arcade curriculum")
+	agent.engine.champion = agent.engine.current().duplicate(true)
+	agent.engine.champion_score = 200.0
+	check(is_equal_approx(agent.initial_arcade_difficulty(), 0.35), "legacy champion seeds Arcade curriculum")
+	agent.arcade_matches = 1
+	agent.arcade_difficulty = 0.6
+	check(is_equal_approx(agent.initial_arcade_difficulty(), 0.6), "existing Arcade curriculum retained")
+
 func _check_controller() -> void:
 	var agent := Opponent.new(true, 42, false)
 	var fight := FightState.new(FightTables.new(), RuleSet.original())
