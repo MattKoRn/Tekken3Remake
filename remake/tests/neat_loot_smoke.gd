@@ -209,7 +209,7 @@ func _run() -> void:
 	adaptive.offline(86400)
 	check(adaptive.boss_win_rate == rate_before and adaptive.boss_matches == 60, "offline does not train boss rate")
 	check(Loot.regen_fraction(10000.0) <= Loot.REGEN_PER_FRAME and Loot.regen_fraction(-1.0) == 0.0, "regen cap")
-	check(Combat.loot_heal(100000, 100000, 10.0) == 6000 and Combat.loot_heal(100, 100000, 10.0) == 30, "lifesteal caps")
+	check(Combat.loot_heal(100000, 100000, 10.0) == 12000 and Combat.loot_heal(100, 100000, 10.0) == 100, "lifesteal caps")
 	var divine := Loot.new(51)
 	divine.quiet = true
 	divine.gear_rarity[0] = 6
@@ -253,8 +253,8 @@ func _run() -> void:
 	var easy_reward := economy.boss_reward_materials()
 	economy.encounter_scale = 1.18
 	check(economy.boss_reward_materials() > easy_reward and is_equal_approx(economy.boss_reward_factor(), 1.18), "harder boss rewards")
-	check(is_equal_approx(Combat.loot_ratio(10000.0, 0.0, 10000.0), 1.50), "critical damage ratio ceiling")
-	check(is_equal_approx(Combat.loot_ratio(0.0, 10000.0), -1.20), "damage ratio floor")
+	check(is_equal_approx(Combat.loot_ratio(10000.0, 0.0, 10000.0), 20000.0), "no arbitrary positive critical damage ceiling")
+	check(is_equal_approx(Combat.loot_ratio(0.0, 10000.0), -2.0), "damage ratio floor")
 	check(Combat.loot_hit_cap(1000000.0, 100000) == 65000.0, "single hit resolution cap")
 	check(Combat.loot_hit_cap(123.0, 100000) == 123.0, "ordinary damage unaffected by cap")
 	check(Arcade.watchdog_next(100, false, true) == 100, "watchdog ignores pause")
@@ -519,6 +519,8 @@ func _check_popup() -> void:
 	# The fixture is memory-only: no HUD assets, saves or neural agents.
 	popup_view.call("setup", null, null, popup_fixture)
 	check(popup_view.visible and not popup_fixture.pending.is_empty(), "offline popup starts open")
+	var layout_result: Variant = popup_view.call("native_layout_ok")
+	check(Value.flag(layout_result), "native glyph fit includes full final glyph and stays inside cell")
 	popup_view.call("_process", 120.0)
 	var toggle_key := InputEventKey.new()
 	toggle_key.pressed = true
@@ -539,7 +541,7 @@ func _check_combat_progression() -> void:
 	var starter := Loot.new(740)
 	var upgraded := Loot.new(740)
 	var final_stage := Loot.new(740)
-	upgraded.gear.fill(1.0)
+	upgraded.gear.fill(0.5)
 	upgraded.gear_bonus.fill(96) # critical chance and drain
 	starter.new_enemy(0)
 	upgraded.new_enemy(0)
@@ -584,7 +586,7 @@ func _check_combat_progression() -> void:
 	for roll in 100:
 		base_crits += int(Combat.loot_critical_roll(roll, 0.0))
 		gear_crits += int(Combat.loot_critical_roll(roll, equipped_fight.loot_critical_chance[0]))
-	check(base_crits == 5 and gear_crits > base_crits and gear_crits <= 50, "critical chance affixes increase deterministic hit probability")
+	check(base_crits == 5 and gear_crits > base_crits and gear_crits <= 100, "critical chance affixes increase deterministic hit probability")
 	var enemy_before := enemy.health
 	var player_before := player.health
 	Combat.resolve_loot_hit(equipped_fight, enemy, critical_attack, critical_attack, 1)
@@ -601,8 +603,15 @@ func _check_combat_progression() -> void:
 	player.health = 0
 	upgraded.regenerate(equipped_fight)
 	check(player.health == 0, "regeneration cannot revive a KO")
-	check(Loot.hp_multiplier(0.0) == 1.0 and Loot.hp_multiplier(1.0) < Loot.hp_multiplier(10.0) and Loot.hp_multiplier(1.0e300) <= Loot.MAX_HP_MULTIPLIER, "bounded monotonic maximum HP progression")
-	check(Loot.combat_log(0.0) == 0.0 and Loot.combat_log(1.0) < Loot.combat_log(10.0) and is_finite(Loot.combat_log(1.0e300)), "bounded monotonic combat progression")
+	check(Loot.hp_multiplier(0.0) == 1.0 and Loot.hp_multiplier(1.0) < Loot.hp_multiplier(10.0) and Loot.scaled_health(base, 10.0) > base * 4 and Loot.scaled_health(base, 1.0e300) <= Loot.MAX_FIXED_HP, "bounded monotonic maximum HP progression")
+	check(Loot.combat_log(0.0) == 0.0 and Loot.combat_log(1.0) < Loot.combat_log(10.0) and Loot.combat_log(1.0e300) > Loot.combat_log(10.0) and is_finite(Loot.combat_log(1.0e300)), "uncapped finite monotonic combat progression")
+	check(Combat.loot_critical_bonus(10.0) > Combat.loot_critical_bonus(1.0) and Combat.loot_critical_bonus(10.0) > 0.75, "critical power has no artificial ceiling")
+	var certain_crits := 0
+	for roll in 100:
+		certain_crits += int(Combat.loot_critical_roll(roll, 0.95))
+	check(certain_crits == 100, "probability ceiling is certainty rather than 50 percent")
+	check(Loot.regen_fraction(1.0) < Loot.regen_fraction(2.0) and Loot.regen_fraction(1.0e300) <= Loot.REGEN_PER_FRAME, "regen grows smoothly up to anti-stalemate rate")
+	check(Combat.loot_damage(10, base, 1000.0) == float(base) and Combat.loot_hit_cap(float(base), base) < float(base), "unbounded stat still has safe actual hit limit")
 	check(Loot.scaled_health(base, 1.0e300) <= Loot.MAX_FIXED_HP and Loot.resize_health(0, base, base * 4) == 0, "extreme HP remains safe and cannot revive")
 	# Mimic the actual fighter-load boundary: original maximum is installed again.
 	equipped_fight.loot_base_health.clear()
@@ -611,5 +620,5 @@ func _check_combat_progression() -> void:
 	enemy.health_max = base
 	enemy.health = base
 	upgraded.apply_profile(equipped_fight)
-	check(player.health_max <= base * 4 and equipped_fight.loot_base_health[0] == base, "fighter reload recaptures original base HP")
+	check(player.health_max <= Loot.MAX_FIXED_HP and equipped_fight.loot_base_health[0] == base, "fighter reload recaptures original base HP")
 	check(original.loot_damage_total[0] == 0 and original.loot_damage_total[1] == 0, "combat counters isolated between fights")
