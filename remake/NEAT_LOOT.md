@@ -33,8 +33,14 @@ Normal live wins have an adaptive 8–22% drop chance (12% baseline), independen
 opponents and 1.00–1.23x for bosses, before bounded performance adjustments.
 Bosses use a separate 8%-weight win-rate EMA from actual boss matches, starting
 at 50% for existing saves; the multiplier varies from 0.82 to 1.18. Offline wins
-never update it. Relative enemy combat multipliers remain bounded. Boss victories guarantee Epic-or-better
-drops and have 20% steal chance. After 20 live wins without a drop improvement
+never update it. Relative enemy combat multipliers remain bounded. At hit resolution the NEAT-only
+attack/guard log ratio is limited to -0.60..+0.60, with critical bonus at most
+0.30 and final ratio at most +0.75. One hit resolution cannot remove more than
+45% maximum HP (except the minimum one fixed-point unit). Ordinary Tekken modes
+retain their existing damage path. Boss victories guarantee Epic-or-better
+drops and have 20% steal chance. Encounter-start boss difficulty scales reward
+power up to +18%, gives up to 9% extra Legendary-floor chance, and grants 2–6
+salvage materials on victory. Easier bosses retain the base rewards. After 20 live wins without a drop improvement
 a pity roll targets the weakest slot and preserves its affixes, set and rarity.
 At extreme floating-point magnitudes it uses a representable increment; if no
 finite increment is possible the pity remains due. Bosses are enhanced existing opponents.
@@ -48,7 +54,10 @@ one tier, retaining all its affixes and set and adding a bonus roll and power.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
 gets first priority when affordable; after two automatic crafts per promotion,
 the system reserves materials for the next fusion; it also reserves once the
-bank reaches 75% of the cheapest eligible fusion. Auto-equip requires a small
+bank reaches 75% of the cheapest eligible fusion. After 20 actual matches,
+a bounded material-income EMA can discount craft/fusion costs by up to 25%
+when earnings are low. Prices never exceed the original costs; offline claims
+do not change the economy EMA. Auto-equip requires a small
 positive whole-build improvement and protects near-complete sets. Live drops
 sometimes favor the weaker of two randomly sampled slots; both live and offline
 normal drop bases are capped at the selected slot plus 0.50 log-power to avoid
@@ -69,7 +78,9 @@ Crafting and fusion run on the resulting materials. This is a bounded
 approximation, not a frame-by-frame replay; no offline duration cap and no
 offline neural matches, generations or checkpoint writes. Offline boss and pity
 counts are separate from actual live victories. Reports include craft/fusion
-counts and net material change in the log; the graphical report automatically
+counts, gross credited materials, spending, net material change, pity and power
+change. Gross totals exclude materials lost to the bank cap; older reports keep
+their net totals without inventing unavailable gross numbers; the graphical report automatically
 continues after 15 seconds (Enter/Space also dismisses). Headless retains the
 report for the next graphical launch.
 
@@ -78,12 +89,14 @@ a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history
 Manually opened menus still pause gameplay. Legendary, Mythic and Divine drops
 and promotions display a short fading/sliding notification that never pauses play.
 Only one notice is retained, preferring higher rarity during a short burst.
+Whole-log average power milestones celebrate newly crossed powers of ten once;
+existing saves start at their current milestone without replaying old rewards.
 
 ## Persistence and supervision
 
 The existing Documents/Tekken3/neat_loot_v1.json (or configured save directory)
 retains its filename and version-2 schema, with optional automation counters.
-New boss samples, fractional offline wins and offline drought fields default safely
+New boss samples, fractional offline wins, economy, milestones and offline drought fields default safely
 when absent. No existing equipment, counters or stored brain data are reset.
 Version-1 migration retains the existing .pre-rpg.bak; first upgrade of a v2
 document creates .pre-auto.bak without replacing an existing backup. Unknown or
@@ -97,7 +110,10 @@ the existing checkpoint-saving code.
 All refreshed Windows shortcuts use one exclusive launcher lock in the save
 directory. Existing directly launched Godot sessions using the same explicit
 save directory are checked when possible; use only the supplied shortcuts.
-Headless Arcade restarts after abnormal runtime exits, with backoff and a stop
+The shared Arcade watchdog warns after 5 active minutes and stops after 20
+active minutes without a completed match. Intentional pause frames are excluded;
+no artificial match results or brain resets are generated. Graphical mode exits
+through its existing shutdown path; Headless Arcade restarts after abnormal runtime exits, with backoff and a stop
 after five consecutive short failures. Exit 2 (assets or persistence unsafe)
 stops immediately. Normal exits stop; Ctrl+C ends supervision. Logs are under
 neat_logs. The launcher does not delete, restore or rewrite brain files.
@@ -114,6 +130,9 @@ and counter regression checks. It uses in-memory gear and a unique temporary
 loot-only save directory to exercise interrupted-write recovery and reopening.
 A 5,000-match seeded synthetic stress loop also covers boss adaptation, offline
 accounting, Divine crafting, rotation, healing bounds and a save roundtrip.
-Baseline profiles are reused during candidate scans, history and notices are bounded,
+The audit also checks economy bounds, boss reward scaling, damage caps, watchdog
+pause/reset, milestone persistence, legacy defaults and offline gross accounting.
+Baseline profiles are reused during candidate scans, identical offers and unaffordable
+fusion scans are skipped, history and notices are bounded,
 and empty material banks skip upgrade scans. It does not construct a neural agent
 or open brain files. Close other game/training instances before updating.

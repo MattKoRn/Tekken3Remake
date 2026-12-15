@@ -234,7 +234,10 @@ func _draw_report() -> void:
 	var d := loot.pending
 	_bar(51)
 	centred("OFFLINE RESULTS", 1, 6, 184, 54)
-	centred("TIME AWAY", 0, 6, 184, 92)
+	var material_label := "TIME AWAY"
+	if d.has("materials_earned") and not Value.flag(d.get("materials_partial", false)):
+		material_label = "MATS +%d / -%d" % [Value.integer(d.get("materials_earned", 0), 0), Value.integer(d.get("materials_spent", 0), 0)]
+	centred(material_label, 0, 6, 184, 92)
 	centred(Loot.elapsed_text(Value.integer(d.get("seconds", 0), 0)), 0, 7, 184, 117)
 	_pair("EST. WINS", str(Value.integer(d.get("wins", 0), 0)), 152)
 	var xp := Value.number(d.get("xp", -1.0), -1.0)
@@ -242,13 +245,18 @@ func _draw_report() -> void:
 	_pair("DROPS", str(Value.integer(d.get("drops", 0), 0)), 200)
 	_pair("AUTO EQUIPPED", str(Value.integer(d.get("upgrades", 0), 0)), 224)
 	_pair("SALVAGED", str(Value.integer(d.get("discarded", 0), 0)), 248)
-	_pair("POWER BEFORE", Loot.format_power(Value.number(d.get("before", 0.0), 0.0)), 272)
-	_pair("POWER AFTER", Loot.format_power(Value.number(d.get("after", 0.0), 0.0)), 296)
+	var before_power := Value.number(d.get("before", 0.0), 0.0)
+	var after_power := Value.number(d.get("after", 0.0), 0.0)
+	_pair("POWER BEFORE", Loot.format_power(before_power), 272)
+	_pair("POWER AFTER", Loot.format_power(after_power), 296)
+	var power_gain := after_power - before_power
+	var gain_label := ("+" if power_gain >= 0.0 else "-") + Loot.format_power(absf(power_gain)) + "X"
+	centred("POWER CHANGE " + gain_label, 0, 6, 184, 134)
 	_pair("MATERIALS / RARE", "%d / %d" % [Value.integer(d.get("materials", 0), 0), Value.integer(d.get("rare_drops", 0), 0)], 318)
-	centred("CRAFT %d FUSE %d BOSS %d" % [Value.integer(d.get("crafts", 0), 0), Value.integer(d.get("fusions", 0), 0), Value.integer(d.get("boss_drops", 0), 0)], 0, 6, 184, 390)
+	centred("C %d F %d BOSS %d PITY %d" % [Value.integer(d.get("crafts", 0), 0), Value.integer(d.get("fusions", 0), 0), Value.integer(d.get("boss_drops", 0), 0), Value.integer(d.get("pity_rewards", 0), 0)], 0, 6, 184, 390)
 	var slot := Value.integer(d.get("slot", -1), -1)
 	if slot >= 0 and slot < Loot.SLOTS.size():
-		centred("BEST " + Loot.RARITIES[clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)], 0, 6, 184, 342)
+		centred("BEST FOUND " + Loot.RARITIES[clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)], 0, 6, 184, 342)
 		centred(Loot.SLOTS[slot] + " " + Loot.format_power(Value.number(d.get("best", 0.0), 0.0)), 0, 7, 184, 365)
 	else:
 		centred("NO EQUIPMENT FOUND", 0, 6, 184, 365)

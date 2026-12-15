@@ -841,6 +841,19 @@ static func loot_heal(damage: int, max_health: int, rate: float) -> int:
 		return 0
 	return roundi(minf(float(max_health) * 0.03, float(damage) * clampf(rate, 0.0, 0.15)))
 
+## Clamp only the loot modifier, not original Tekken hit data or non-loot modes.
+static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> float:
+	var base := attack - guard
+	if is_nan(base):
+		base = 0.0
+	var bonus := 0.0 if is_nan(critical) else clampf(critical, 0.0, 0.30)
+	return clampf(clampf(base, -0.60, 0.60) + bonus, -0.60, 0.75)
+
+static func loot_hit_cap(scaled: float, maximum: int) -> float:
+	if is_nan(scaled) or maximum <= 0:
+		return 0.0
+	return minf(scaled, maxf(1.0, float(maximum) * 0.45))
+
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
 	var extra := _extra_damage(f)
@@ -856,13 +869,14 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			_damage(f, opp, slot)
 			total += slot.damage
 			if loot_enabled and opp.index < 2:
-				var ratio := fight.loot_attack[opp.index] - fight.loot_guard[f.index]
+				var critical_bonus := 0.0
 				# Preserve the original 5% sequence and add disjoint deterministic bonus rolls.
 				var roll := (fight.vblank * 37 + opp.index * 13 + f.index * 7) % 100
 				var bonus_chance := fight.loot_critical_chance[opp.index] if fight.loot_critical_chance.size() == 2 else 0.0
 				var bonus_roll := roll - roll / 20 - 1
 				if slot.guarded == 0 and (roll % 20 == 0 or bonus_roll < roundi(bonus_chance * 100.0)):
-					ratio += maxf(0.0, fight.loot_critical[opp.index] - fight.loot_critical[f.index]) + 0.176091259
+					critical_bonus = maxf(0.0, fight.loot_critical[opp.index] - fight.loot_critical[f.index]) + 0.176091259
+				var ratio := loot_ratio(fight.loot_attack[opp.index], fight.loot_guard[f.index], critical_bonus)
 				scaled += loot_damage(slot.damage, f.health, ratio)
 	if f.got_hit != 0:
 		var best := 0
@@ -900,9 +914,9 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var old := f.health
 	if fight.no_damage == 0 and fight.practice == 0:
 		if loot_enabled:
-			var extra_ratio := fight.loot_attack[1 - f.index] - fight.loot_guard[f.index]
+			var extra_ratio := loot_ratio(fight.loot_attack[1 - f.index], fight.loot_guard[f.index])
 			scaled += loot_damage(extra, old, extra_ratio)
-			f.health = clampi(old - roundi(scaled), 0, f.health_max)
+			f.health = clampi(old - roundi(loot_hit_cap(scaled, f.health_max)), 0, f.health_max)
 			if fight.loot_lifesteal.size() == 2 and opp.health > 0 and old > f.health:
 				opp.health = mini(opp.health_max, opp.health + loot_heal(old - f.health, opp.health_max, fight.loot_lifesteal[opp.index]))
 		else:

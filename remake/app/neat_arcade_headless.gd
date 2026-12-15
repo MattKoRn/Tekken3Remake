@@ -3,7 +3,6 @@ extends SceneTree
 ## audio presentation. Simulation runs at normal 60 Hz. No original card writes.
 const Arcade = preload("res://app/neat_arcade.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
-const STALL_STEPS := 120000
 
 func _initialize() -> void:
 	_run.call_deferred()
@@ -52,7 +51,6 @@ func _run() -> void:
 	var physical := PackedInt32Array([0, 0])
 	var initial := arcade.agent.arcade_matches
 	var last := initial
-	var idle_steps := 0
 	var start := Time.get_ticks_msec()
 	var clock := RealtimeClock.new()
 	print("NEAT headless Arcade autoplay | normal speed (60 Hz) | " + arcade.status())
@@ -67,16 +65,14 @@ func _run() -> void:
 			printerr("NEAT Arcade: persistence unsafe; stopping")
 			quit(2)
 			return
-		idle_steps += 1
 		if arcade.agent.arcade_matches != last:
 			last = arcade.agent.arcade_matches
-			idle_steps = 0
 			print("%s | %.2f matches/min" % [arcade.status(), float(last - initial) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - start))])
 			if limit > 0 and last - initial >= limit:
 				arcade.loot.heartbeat(true)
 				quit(0)
 				return
-		if flow.quit_requested or idle_steps >= STALL_STEPS:
+		if flow.quit_requested or arcade.watchdog_stalled():
 			printerr("NEAT Arcade stopped without completing a match; state %d/%d" % [flow.state, flow.sub])
 			arcade.loot.heartbeat(true)
 			quit(1)

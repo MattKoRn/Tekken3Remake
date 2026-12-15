@@ -3,6 +3,7 @@ extends SceneTree
 ## Does not construct a NEAT agent or open any neural checkpoint.
 const Value = preload("res://core/ai/neat_value.gd")
 const Loot = preload("res://app/neat_loot.gd")
+const Arcade = preload("res://app/neat_arcade.gd")
 var failures := 0
 
 func check(condition: bool, message: String) -> void:
@@ -220,6 +221,54 @@ func _initialize() -> void:
 	var bad_carry := carry._snapshot()
 	bad_carry["automation"]["offline_win_carry"] = 1.0
 	check(not carry._restore(bad_carry), "invalid fractional carry rejected")
+	# Regression audit: new state defaults and validation, no real checkpoint access.
+	var economy := Loot.new(81)
+	economy.quiet = true
+	check(economy.craft_cost(0) == 12, "economy starts neutral")
+	for i in 100:
+		economy.update_economy(0)
+	check(economy.economy_factor() >= 0.75 and economy.craft_cost(0) < 12, "low income discount")
+	var discount := economy.economy_factor()
+	for i in 100:
+		economy.update_economy(20)
+	check(economy.economy_factor() >= discount and economy.economy_factor() <= 1.0, "no adaptive surcharge")
+	economy.encounter_scale = 0.82
+	var easy_reward := economy.boss_reward_materials()
+	economy.encounter_scale = 1.18
+	check(economy.boss_reward_materials() > easy_reward and is_equal_approx(economy.boss_reward_factor(), 1.18), "harder boss rewards")
+	check(is_equal_approx(Combat.loot_ratio(10000.0, 0.0, 10000.0), 0.75), "critical damage ratio ceiling")
+	check(is_equal_approx(Combat.loot_ratio(0.0, 10000.0), -0.60), "damage ratio floor")
+	check(Combat.loot_hit_cap(1000000.0, 100000) == 45000.0, "single hit resolution cap")
+	check(Combat.loot_hit_cap(123.0, 100000) == 123.0, "ordinary damage unaffected by cap")
+	check(Arcade.watchdog_next(100, false, true) == 100, "watchdog ignores pause")
+	check(Arcade.watchdog_next(100, true, false) == 0, "watchdog resets on completed match")
+	check(Arcade.watchdog_next(Arcade.WATCHDOG_STOP_STEPS - 1, false, false) == Arcade.WATCHDOG_STOP_STEPS, "watchdog reaches stop threshold")
+	var milestone := Loot.new(82)
+	milestone.quiet = true
+	milestone.gear.fill(2.1)
+	milestone.check_milestone()
+	var history_count := milestone.history.size()
+	milestone.check_milestone()
+	check(milestone.power_milestone == 2.0 and milestone.history.size() == history_count, "milestones awarded once")
+	var audit_copy := Loot.new(83)
+	check(audit_copy._restore(milestone._snapshot()) and audit_copy.power_milestone == 2.0, "milestone save roundtrip")
+	var audit_bad := economy._snapshot()
+	audit_bad["automation"]["income_ema"] = -1.0
+	var before_audit := audit_copy._snapshot()
+	check(not audit_copy._restore(audit_bad) and audit_copy._snapshot() == before_audit, "invalid economy state rejected transactionally")
+	var audit_legacy := milestone._snapshot()
+	for key: String in ["income_ema", "economy_samples", "power_milestone", "offline_materials_earned"]:
+		(audit_legacy["automation"] as Dictionary).erase(key)
+	check(audit_copy._restore(audit_legacy) and audit_copy.gear == milestone.gear and audit_copy.power_milestone == 2.0, "older save keeps gear without replaying milestone")
+	var offline_audit := Loot.new(84)
+	offline_audit.quiet = true
+	var offline_result := offline_audit.offline(86400 * 365)
+	check(Value.integer(offline_result["materials_earned"], -1) - Value.integer(offline_result["materials_spent"], -1) == Value.integer(offline_result["materials"], -2), "gross offline materials reconcile")
+	check(offline_audit.economy_samples == 0, "offline does not train live economy")
+	offline_audit.merge_report(offline_result)
+	var total_before := Value.integer(offline_audit.pending["materials_earned"], 0)
+	offline_audit.merge_report(offline_result)
+	check(Value.integer(offline_audit.pending["materials_earned"], -1) == total_before * 2, "merged offline gross reporting")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

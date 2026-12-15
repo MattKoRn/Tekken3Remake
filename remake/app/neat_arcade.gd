@@ -18,6 +18,18 @@ var _last_load := -1
 var _last_pick := -1
 var _level := 0
 var _group := 0
+const WATCHDOG_WARN_STEPS := 18000
+const WATCHDOG_STOP_STEPS := 72000
+var watchdog_steps := 0
+var watchdog_warned := false
+
+static func watchdog_next(steps: int, completed: bool, paused: bool) -> int:
+	if completed:
+		return 0
+	return steps if paused else mini(WATCHDOG_STOP_STEPS, steps + 1)
+
+func watchdog_stalled() -> bool:
+	return watchdog_steps >= WATCHDOG_STOP_STEPS
 
 func _init(seed_value: int, persistent: bool) -> void:
 	agent = Opponent.new(true, seed_value, persistent)
@@ -163,6 +175,7 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 	return PackedInt32Array([word, 0])
 
 func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
+	var completed := false
 	if _was_fight:
 		agent.observe(g.fight)
 		# Ordinary round transitions keep the same genome. Ogre's transformation
@@ -173,12 +186,20 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 			var won := g.fight.match_result == agent.side + 1
 			agent.finish(g.fight)
 			loot.record_result(won)
+			completed = true
 			_live = false
 		elif g.state != GameFlow.State.FIGHT or g.sub == MatchFlow.Sub.EXIT:
 			_live = false
+	var paused := g.state == GameFlow.State.FIGHT and (g.pause_menu_open() or g.fight.paused_player != 0)
+	watchdog_steps = watchdog_next(watchdog_steps, completed, paused)
+	if completed:
+		watchdog_warned = false
+	elif watchdog_steps >= WATCHDOG_WARN_STEPS and not watchdog_warned:
+		watchdog_warned = true
+		Log.warning("NEAT Arcade: no completed match for 5 active minutes; state %d/%d" % [g.state, g.sub])
 	# MatchFlow's True Ogre setup loads fresh CPU parameters on the next round.
 	if g.state == GameFlow.State.FIGHT and g.region.mode == GameMode.ARCADE and g.sub == MatchFlow.Sub.ROUND_START:
 		_apply_com(g)
 
 func status() -> String:
-	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")
+	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + " | cost %.0f%%" % (loot.economy_factor() * 100.0) + (" | WATCHDOG" if watchdog_warned else "") + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")

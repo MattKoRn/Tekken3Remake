@@ -36,6 +36,13 @@ var notification_text := ""
 var notification_tier := 0
 var notification_tick := -10000
 var quiet := false # Synthetic tests only; not serialized.
+const ECONOMY_MIN := 0.75
+const ECONOMY_TARGET := 0.45 # Salvage materials earned per live match.
+var income_ema := ECONOMY_TARGET
+var economy_samples := 0
+var power_milestone := 0.0 # Highest celebrated whole log10 power; no power reduction on restore.
+var encounter_scale := 1.0
+var offline_materials_earned := 0 # Lifetime new offline salvage, not a bank balance.
 const OFFLINE_EFFICIENCY := 0.25
 const HEARTBEAT_MS := 30000
 const AUTO_ACTION_LIMIT := 64
@@ -298,8 +305,9 @@ func roll_set(tier: int) -> int:
 func new_enemy() -> void:
 	# Scale each slot against its counterpart, not the strongest slot in the mean.
 	boss = rng.randf() < boss_chance()
+	encounter_scale = boss_scale() if boss else 1.0
 	for i in SLOTS.size():
-		var factor := rng.randf_range(1.00, 1.23) * boss_scale() if boss else rng.randf_range(0.70, 1.05) * (0.90 + recent_win_rate * 0.20)
+		var factor := rng.randf_range(1.00, 1.23) * encounter_scale if boss else rng.randf_range(0.70, 1.05) * (0.90 + recent_win_rate * 0.20)
 		enemy[i] = gear[i] + log10(factor)
 		enemy_affix[i] = gear_affix[i]
 		enemy_rarity[i] = maxi(3, roll_rarity()) if boss else roll_rarity()
@@ -387,6 +395,8 @@ func build_delta(candidate: PackedFloat64Array, baseline: PackedFloat64Array) ->
 	return result
 
 func item_score(slot: int, power: float, affinity: int, _tier: int, mask: int, set_id: int, baseline := PackedFloat64Array()) -> float:
+	if power == gear[slot] and affinity == gear_affix[slot] and mask == gear_bonus[slot] and set_id == gear_set[slot]:
+		return 0.0
 	var items := gear.duplicate()
 	var affinities := gear_affix.duplicate()
 	var bonuses := gear_bonus.duplicate()
@@ -441,6 +451,16 @@ func notify(message: String, tier: int) -> void:
 	notification_tick = now
 	notification_serial += 1
 
+func check_milestone() -> void:
+	var level := floor(mean_power(gear))
+	if not is_finite(level) or level <= power_milestone or level < 1.0:
+		return
+	power_milestone = level
+	var message := "POWER MILESTONE " + format_power(level)
+	remember(message)
+	notify(message, 6)
+	announce("NEAT loot: " + message)
+
 func remember(message: String) -> void:
 	history.push_front(message)
 	if history.size() > HISTORY_LIMIT:
@@ -477,10 +497,19 @@ func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int
 		notify(history[0], tier)
 	return false
 
+func economy_factor() -> float:
+	if economy_samples < 20:
+		return 1.0
+	return clampf(ECONOMY_MIN + (1.0 - ECONOMY_MIN) * income_ema / ECONOMY_TARGET, ECONOMY_MIN, 1.0)
+
+func update_economy(income: int) -> void:
+	economy_samples = count_add(economy_samples, 1)
+	income_ema = lerpf(income_ema, clampf(float(income), 0.0, 20.0), 0.04)
+
 func craft_cost(slot: int) -> int:
 	if slot < 0 or slot >= SLOTS.size():
 		return MATERIAL_LIMIT
-	return 12 + 6 * gear_rarity[slot]
+	return maxi(1, ceili(float(12 + 6 * gear_rarity[slot]) * economy_factor()))
 
 func craft_factor(slot: int) -> float:
 	return DIVINE_CRAFT_FACTOR if gear_rarity[slot] == RARITIES.size() - 1 else 1.15
@@ -509,6 +538,7 @@ func craft(slot: int, persist: bool = true) -> bool:
 	if gear_bonus[slot] != previous_mask:
 		notify("DIVINE AFFIX " + SLOTS[slot], 6)
 	if persist:
+		check_milestone()
 		heartbeat(true)
 	return true
 
@@ -517,7 +547,7 @@ func craft(slot: int, persist: bool = true) -> bool:
 func fusion_cost(slot: int) -> int:
 	if slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
 		return MATERIAL_LIMIT
-	return 36 + 24 * gear_rarity[slot]
+	return maxi(1, ceili(float(36 + 24 * gear_rarity[slot]) * economy_factor()))
 
 func fuse(slot: int) -> bool:
 	if save_error or slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
@@ -560,6 +590,8 @@ func best_craft_slot() -> int:
 	return best
 
 func best_fusion_slot() -> int:
+	if materials < ceili(36.0 * economy_factor()) or gear_rarity.count(6) == SLOTS.size():
+		return -1
 	var best := -1
 	var best_value := 0.0
 	var baseline := profile(gear, gear_affix, gear_bonus, gear_set)
@@ -584,9 +616,9 @@ func automate() -> void:
 	if save_error:
 		return
 	for action in AUTO_ACTION_LIMIT:
-		if materials < 12:
+		if materials < ceili(12.0 * economy_factor()):
 			break
-		var fusion := best_fusion_slot()
+		var fusion := best_fusion_slot() if materials >= ceili(36.0 * economy_factor()) else -1
 		if fusion >= 0 and fuse(fusion):
 			continue
 		var reserve := MATERIAL_LIMIT
@@ -611,6 +643,13 @@ func weakest_slot() -> int:
 func drop_base(slot: int, average: float) -> float:
 	return minf(average, gear[slot] + 0.50)
 
+## Reward difficulty at encounter start, not the updated rate after the victory.
+func boss_reward_factor() -> float:
+	return clampf(encounter_scale, 1.0, 1.18)
+
+func boss_reward_materials() -> int:
+	return 2 + roundi((boss_reward_factor() - 1.0) * 20.0)
+
 func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) -> bool:
 	var slot := weakest_slot() if guaranteed else rng.randi_range(0, SLOTS.size() - 1)
 	if not guaranteed and rng.randf() < 0.25:
@@ -618,7 +657,13 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) 
 		if gear[other] < gear[slot]:
 			slot = other
 	var tier := maxi(minimum_tier, roll_rarity())
-	var power := maxf(0.0, drop_base(slot, average) + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier]))
+	var reward_factor := 1.0
+	if minimum_tier >= 3 and not guaranteed and boss:
+		reward_factor = boss_reward_factor()
+		# Harder encounters get an extra chance at Legendary or better.
+		if rng.randf() < (reward_factor - 1.0) * 0.5:
+			tier = maxi(tier, 4)
+	var power := maxf(0.0, drop_base(slot, average) + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
 	var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
 	var mask := roll_bonus(tier)
 	var set_id := roll_set(tier)
@@ -661,6 +706,7 @@ func record_result(won: bool) -> void:
 		var improved := false
 		if boss:
 			boss_wins = count_add(boss_wins, 1)
+			add_materials(boss_reward_materials())
 			improved = roll_drop(average, 3)
 		elif rng.randf() < live_drop_chance():
 			improved = roll_drop(average)
@@ -674,7 +720,9 @@ func record_result(won: bool) -> void:
 			improved = roll_drop(average, 2, true)
 		if improved:
 			dry_wins = 0
+	update_economy(maxi(0, materials - before_materials))
 	automate()
+	check_milestone()
 	var gains := equipped - before_equipped
 	var rejects := discarded - before_discarded
 	var crafts := crafted - before_crafted
@@ -807,18 +855,25 @@ func offline(seconds: int) -> Dictionary:
 			rare_drops += 1
 	if upgrades > 0:
 		offline_dry_wins = 0
+	var materials_earned := materials - materials_before
+	offline_materials_earned = count_add(offline_materials_earned, materials_earned)
+	var bank_before_auto := materials
 	automate()
+	check_milestone()
 	return {"seconds": seconds, "wins": wins, "drops": drops, "upgrades": upgrades,
 		"boss_drops": boss_drops, "pity_rewards": pity, "crafts": crafted - crafted_before, "fusions": fused - fused_before,
 		"discarded": drops - upgrades, "xp": xp, "best": best, "slot": best_slot,
 		"before": average, "after": mean_power(gear), "materials": materials - materials_before,
-		"rare_drops": rare_drops, "best_tier": best_tier}
+		"rare_drops": rare_drops, "best_tier": best_tier, "materials_earned": materials_earned,
+		"materials_spent": bank_before_auto - materials, "win_carry": offline_win_carry}
 
 func merge_report(report: Dictionary) -> void:
 	if pending.is_empty():
-		pending = report
+		pending = report.duplicate(true)
 		return
-	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions"]:
+	if not pending.has("materials_earned") or not pending.has("materials_spent"):
+		pending["materials_partial"] = true
+	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "materials_earned", "materials_spent"]:
 		var old_value := Value.integer(pending.get(key, 0), 0)
 		var new_value := Value.integer(report.get(key, 0), 0)
 		if key == "materials":
@@ -833,7 +888,8 @@ func merge_report(report: Dictionary) -> void:
 		pending["best"] = report["best"]
 		pending["slot"] = report["slot"]
 		pending["best_tier"] = report.get("best_tier", 0)
-	pending["after"] = report["after"]
+	pending["after"] = report.get("after", pending.get("after", 0.0))
+	pending["win_carry"] = report.get("win_carry", offline_win_carry)
 
 func acknowledge() -> void:
 	if save_error:
@@ -858,7 +914,8 @@ func heartbeat(force: bool = false) -> void:
 func _snapshot() -> Dictionary:
 	return {"version": 2, "automation": {"fused": fused, "auto_crafted": auto_crafted,
 		"recent_win_rate": recent_win_rate, "offline_boss_wins": offline_boss_wins, "offline_pity_rewards": offline_pity_rewards,
-		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_dry_wins": offline_dry_wins}, "rarities": Array(gear_rarity), "bonuses": Array(gear_bonus), "sets": Array(gear_set),
+		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_dry_wins": offline_dry_wins,
+		"income_ema": income_ema, "economy_samples": economy_samples, "power_milestone": power_milestone, "offline_materials_earned": offline_materials_earned}, "rarities": Array(gear_rarity), "bonuses": Array(gear_bonus), "sets": Array(gear_set),
 		"materials": materials, "crafted": crafted, "boss_wins": boss_wins, "dry_wins": dry_wins,
 		"history": history.duplicate(), "rarity_drops": Array(rarity_drops), "gear": Array(gear), "affixes": Array(gear_affix), "priority": priority, "experience": experience, "live_matches": live_matches,
 		"live_wins": live_wins, "match_seconds": match_seconds, "equipped": equipped, "discarded": discarded,
@@ -896,7 +953,7 @@ func _restore(data: Dictionary) -> bool:
 		return false
 	# Reject corrupt report fields before mutating any restored state.
 	var restored_report := report as Dictionary
-	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions"]:
+	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "materials_earned", "materials_spent"]:
 		if restored_report.has(key) and _exact_integer(restored_report[key], -1) < 0:
 			return false
 	for key: String in ["xp", "best", "before", "after"]:
@@ -997,6 +1054,16 @@ func _restore(data: Dictionary) -> bool:
 	var restored_offline_dry := _exact_integer(auto.get("offline_dry_wins", 0), -1)
 	if restored_boss_matches < 0 or restored_offline_dry < 0 or not is_finite(restored_boss_rate) or restored_boss_rate < 0.0 or restored_boss_rate > 1.0 or not is_finite(restored_carry) or restored_carry < 0.0 or restored_carry >= 1.0:
 		return false
+	var restored_income := Value.number(auto.get("income_ema", ECONOMY_TARGET), NAN)
+	var restored_samples := _exact_integer(auto.get("economy_samples", 0), -1)
+	var restored_milestone := Value.number(auto.get("power_milestone", maxf(0.0, floor(mean_power(values)))), NAN)
+	var restored_offline_materials := _exact_integer(auto.get("offline_materials_earned", 0), -1)
+	if not is_finite(restored_income) or restored_income < 0.0 or restored_income > 20.0 or restored_samples < 0 or not is_finite(restored_milestone) or restored_milestone < 0.0 or restored_offline_materials < 0:
+		return false
+	income_ema = restored_income
+	economy_samples = restored_samples
+	power_milestone = restored_milestone
+	offline_materials_earned = restored_offline_materials
 	boss_matches = restored_boss_matches
 	boss_win_rate = restored_boss_rate
 	offline_win_carry = restored_carry
