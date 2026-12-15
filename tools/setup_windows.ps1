@@ -516,7 +516,7 @@ try {
         if ($result.ExitCode -ne 0 -or $result.ScriptFailure -or -not (Get-ImportCache $project)) {
             if ($result.ScriptFailure) {
                 Write-Host 'Checking NEAT script dependencies individually (parse only; no training or saves)...'
-                foreach ($script in @('core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_arcade.gd','presentation/screens/neat_loot_view.gd','app/game.gd','app/neat_arcade_headless.gd','core/combat/combat.gd','tests/neat_loot_smoke.gd')) {
+                foreach ($script in @('core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_arcade.gd','presentation/screens/neat_loot_view.gd','app/game.gd','app/neat_arcade_headless.gd','core/combat/combat.gd','app/dev_options.gd','tests/neat_smoke.gd','tests/neat_loot_smoke.gd')) {
                     $phase = 'check-' + [IO.Path]::GetFileNameWithoutExtension($script)
                     $check = Invoke-GodotSetup $godot $project $phase ('--check-only --script res://' + $script)
                     if ($check.ExitCode -ne 0 -or $check.ScriptFailure) {

@@ -2,7 +2,7 @@
 
 Run Setup.bat to refresh the three desktop shortcuts. Arcade Auto-Play and
 Headless Auto-Play share the same equipment and checkpoint with the existing
-training modes. Headless Auto-Play restarts failed Arcade runs with bounded
+training modes. Both Arcade shortcuts restart failed runs with bounded
 backoff; Competitive Training does not use the loot RPG.
 
 ## Automated loot RPG
@@ -25,7 +25,9 @@ of 3% maximum HP per hit resolution. Passive regeneration is limited to 1.5%
 maximum HP per second at 60 Hz. These caps affect NEAT loot combat only. Rare and better have a 45% set
 chance: Iron (HP/DEF), Fury (ATK/CRIT), Spirit (REGEN/lifesteal). Equipped
 2/4/8-piece thresholds grant cumulative 10/25/50% multipliers; Spirit also
-adds a small lifesteal bonus.
+adds a small lifesteal bonus. Player loot and new fusion set rolls retain the
+45% set chance, but 65% of successful set rolls target a nearby threshold when
+possible. Existing set membership is never rewritten by this targeting.
 
 Normal live wins have an adaptive 8–22% drop chance (12% baseline), independent
 2% steal chance, and drought assistance. Boss encounter chance ranges from
@@ -37,7 +39,10 @@ never update it. Relative enemy combat multipliers remain bounded. At hit resolu
 attack/guard log ratio is limited to -0.60..+0.60, with critical bonus at most
 0.30 and final ratio at most +0.75. One hit resolution cannot remove more than
 45% maximum HP (except the minimum one fixed-point unit). Ordinary Tekken modes
-retain their existing damage path. Boss victories guarantee Epic-or-better
+retain their existing damage path. A bounded +/-0.10 log-power adjustment to
+enemy attack/guard at encounter setup uses recent actual win rate (half strength
+for bosses), without altering saved gear. Every ten consecutive completed losses
+credits 1–3 salvage materials; no wins or pity rewards are fabricated. Boss victories guarantee Epic-or-better
 drops and have 20% steal chance. Encounter-start boss difficulty scales reward
 power up to +18%, gives up to 9% extra Legendary-floor chance, and grants 2–6
 salvage materials on victory. Easier bosses retain the base rewards. After 12–20 live wins without a drop improvement (depending on recent win rate
@@ -53,9 +58,11 @@ missing affix until all seven are unlocked, retaining existing affixes and sets.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
-gets first priority when affordable; after two automatic crafts per promotion,
-the system reserves materials for the next fusion; it also reserves once the
-bank reaches 75% of the cheapest eligible fusion. After 20 actual matches,
+gets first priority when affordable. Between promotions, the budget compares
+craft and reforge combat gain per material, allows at most two automatic spends,
+and reserves once the bank reaches 75% of the cheapest representable fusion.
+The new quota resets on fusion instead of relying on lifetime totals. If no
+fusion can be represented, ordinary upgrades are not blocked. After 20 actual matches,
 a bounded material-income EMA can discount craft/fusion costs by up to 25%
 when earnings are low. Prices never exceed the original costs; offline claims
 do not change the economy EMA. Auto-equip requires a small
@@ -73,15 +80,16 @@ match or offline claim; surplus remains saved for subsequent matches.
 ## Offline rewards
 
 Offline wins are estimated from previous win rate at 25% efficiency, normal
-drops at 0.75% and separate Epic-or-better boss rewards at 0.15% per estimated
-win. Fractional estimated wins and the offline pity drought carry across claims.
+drops at 0.75% and Epic-or-better boss rewards at 0.15% per estimated win,
+using disjoint outcomes rather than independently duplicating a base drop. Fractional estimated wins and the offline pity drought carry across claims.
 Rarity counts/salvage are aggregated by slot and rarity; up to three representative
 maxima per group improve affix/set selection while bounding work independently of
 duration. Small groups sample individual rolls. After 150–200 accumulated estimated
 wins with no upgrade (based on actual recent win rate), one pity reward is attempted.
 Offline slot assignment uses fixed start-of-claim catch-up weights. Complement
 sampling improves rare-failure accuracy for large binomial probabilities; empty
-batches and unused rarity scans are skipped. The lifetime salvage count
+batches and unused rarity scans are skipped. Clearly outclassed groups use one
+representative instead of three; zero-duration claims do not spend or grant anything. The lifetime salvage count
 includes every rejected item in each batch.
 Crafting and fusion run on the resulting materials. This is a bounded
 approximation, not a frame-by-frame replay; no offline duration cap and no
@@ -96,7 +104,8 @@ report for the next graphical launch.
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 The player equipment screen marks the weakest slot with an asterisk and displays
-pity progress; history includes reforge and drought counters. Manually opened
+pity progress, affix count and fusion budget status; history includes reforge,
+loss streak and relief counters. Manually opened
 menus still pause gameplay. Legendary, Mythic and Divine drops
 and promotions display a short fading/sliding notification that never pauses play.
 Only one notice is retained, preferring higher rarity during a short burst.
@@ -108,7 +117,7 @@ existing saves start at their current milestone without replaying old rewards.
 The existing Documents/Tekken3/neat_loot_v1.json (or configured save directory)
 retains its filename and version-2 schema, with optional automation counters.
 New boss samples, fractional offline wins, economy, milestones, reforge counters
-and live/offline drought fields default safely
+and live/offline drought, budget and relief fields default safely
 when absent. No existing equipment, counters or stored brain data are reset.
 Version-1 migration retains the existing .pre-rpg.bak; first upgrade of a v2
 document creates .pre-auto.bak without replacing an existing backup. Existing
@@ -128,10 +137,10 @@ The shared Arcade watchdog warns after 5 active minutes and stops after 20
 active minutes without a completed match. Intentional pause frames are excluded;
 no artificial match results or brain resets are generated. Warning and stop logs
 include state/substate, phase dwell, active and paused seconds, load count, stage,
-and fight health/result where available. Only bounded diagnostic state is kept. Graphical mode exits
-through its existing shutdown path; Headless Arcade restarts after abnormal runtime exits, with backoff and a stop
-after five consecutive short failures. Exit 2 (assets or persistence unsafe)
-stops immediately. Normal exits stop; Ctrl+C ends supervision. Logs are under
+and fight health/result where available. Only bounded diagnostic state is kept. Both Arcade modes restart after abnormal runtime exits, with backoff and a stop
+after five consecutive short failures or eleven automatic restarts per launcher
+session. Graphical watchdog shutdown uses a nonzero exit code; unsafe persistence
+uses exit 2 in both modes, stopping immediately. Normal exits and Ctrl+C stop. Logs are under
 neat_logs. The launcher does not delete, restore or rewrite brain files.
 
 ## Smoke test
@@ -150,6 +159,8 @@ The audit also checks additive/automatic reforging, adaptive pity, weighted slot
 allocation, binomial symmetry, legacy and invalid reforge state, economy bounds,
 boss reward scaling, damage caps, watchdog
 pause/reset, milestone persistence, legacy defaults and offline gross accounting.
+Budget migration, set targeting, loss relief, bounded combat adjustment and
+zero-duration claim checks are included.
 Baseline profiles are reused during candidate scans, identical offers and unaffordable
 fusion scans are skipped, history and notices are bounded,
 and empty material banks skip upgrade scans. It does not construct a neural agent

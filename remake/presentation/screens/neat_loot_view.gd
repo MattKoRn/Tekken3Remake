@@ -195,7 +195,7 @@ func _draw_equipment() -> void:
 	for bit in Loot.BONUS_NAMES.size():
 		if masks[selected_slot] & (1 << bit):
 			names.append(Loot.BONUS_NAMES[bit])
-	centred("AFFIX " + ("NONE" if names.is_empty() else " ".join(PackedStringArray(names))), 0, 6, 184, 270)
+	centred("AFFIX %d/7 " % names.size() + ("NONE" if names.is_empty() else " ".join(PackedStringArray(names))), 0, 6, 184, 270)
 	var stat := Loot.profile(items, affinities, masks, sets)
 	_pair("HP", Loot.format_power(stat[0]), 286)
 	_pair("ATK", Loot.format_power(stat[1]), 301)
@@ -211,7 +211,9 @@ func _draw_equipment() -> void:
 	var craft_label := "C +%d PCT / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), cost] if loot.materials >= cost and not loot.save_error else "NEED %d MATS" % cost
 	centred(craft_label if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
 	if not opponent_page:
-		text("* WEAKEST SLOT", 0, 6, 205, 420)
+		var reserve := loot.fusion_reserve()
+		var budget := "FUSE READY" if reserve < Loot.MATERIAL_LIMIT and loot.materials >= reserve else ("SAVE %d" % reserve if reserve < Loot.MATERIAL_LIMIT and not loot.budget_allows(1, reserve) else "AUTO BUDGET")
+		text(budget, 0, 6, 341 - text_width(budget, 0), 420)
 	centred("U CLOSE TAB SWITCH H HISTORY", 0, 7, 184, 435)
 	if loot.save_error:
 		centred("LOOT SAVE ERROR", 0, 7, 184, 446)
@@ -233,7 +235,7 @@ func _draw_history() -> void:
 		text(Loot.RARITIES[i], 0, 6, 37, 155 + 16 * i)
 		var count := str(loot.rarity_drops[i])
 		text(count, 0, 7, 341 - text_width(count, 0), 155 + 16 * i)
-	centred("BOSS %d PITY %d DRY %d" % [loot.boss_wins, loot.live_pity_rewards, loot.dry_matches], 0, 6, 184, 270)
+	centred("PITY %d LOSS %d RELIEF %d" % [loot.live_pity_rewards, loot.loss_streak, loot.drought_materials], 0, 6, 184, 270)
 	for i in mini(7, loot.history.size()):
 		centred(loot.history[i], 0, 7, 184, 288 + 17 * i)
 	centred("H BACK U CLOSE TAB SWITCH", 0, 7, 184, 433)

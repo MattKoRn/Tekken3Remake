@@ -40,8 +40,9 @@ try {
     New-Item -ItemType Directory -Path $logFolder -Force | Out-Null
     $mode = if ($Competitive) { 'Competitive VS Training' } elseif ($Graphical) { 'Graphical Arcade Auto-Play' } else { 'Headless Arcade Auto-Play' }
     $entry = if ($Competitive) { 'res://app/neat_headless.gd' } else { 'res://app/neat_arcade_headless.gd' }
-    $supervise = -not $Competitive -and -not $Graphical
+    $supervise = -not $Competitive
     $failures = 0
+    $restarts = 0
     $code = 0
     Write-Host "Tekken 3 NEAT $mode | Normal speed (60 Hz)"
     Write-Host 'One session per save folder. Ctrl+C to stop; completed matches are saved normally.'
@@ -59,15 +60,21 @@ try {
         & $Godot @arguments 2>&1 | ForEach-Object { Write-Host $_ }
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
-        if ($code -eq 0 -or $code -eq 2 -or -not $supervise) { break }
+        # Normal close, unsafe persistence, and Ctrl+C never restart.
+        if ($code -eq 0 -or $code -eq 2 -or $code -eq -1073741510 -or $code -eq 3221225786 -or -not $supervise) { break }
         if (((Get-Date) - $started).TotalMinutes -ge 10) { $failures = 0 }
         $failures++
         if ($failures -ge 5) {
             Write-Host 'Five consecutive short failures; stopping to protect progression.' -ForegroundColor Red
             break
         }
+        $restarts++
+        if ($restarts -ge 12) {
+            Write-Host 'Session restart limit reached; stopping to protect progression.' -ForegroundColor Red
+            break
+        }
         $delay = [int][Math]::Min(120, 15 * [Math]::Pow(2, $failures - 1))
-        Write-Host "Arcade exited $code; restarting in $delay seconds."
+        Write-Host "Arcade exited $code; recovery $restarts/11 in $delay seconds. Prior log: $log"
         Start-Sleep -Seconds $delay
     } while ($supervise)
     if ($code -ne 0) {

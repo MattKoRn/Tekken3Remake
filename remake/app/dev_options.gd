@@ -82,9 +82,9 @@ static func toggles_stats(event: InputEvent) -> bool:
 
 
 ## Quits after AUDIO_DRAIN seconds (the entry points' way out, once their sound is stopped).
-static func quit_after_drain(tree: SceneTree) -> void:
+static func quit_after_drain(tree: SceneTree, exit_code: int = 0) -> void:
 	await tree.create_timer(AUDIO_DRAIN).timeout
-	tree.quit()
+	tree.quit(exit_code)
 
 
 ## Whether a screenshot was asked for and `steps` is its frame.

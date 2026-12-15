@@ -288,6 +288,7 @@ func _initialize() -> void:
 	var reforge_auto := Loot.new(102)
 	reforge_auto.quiet = true
 	reforge_auto.gear_rarity.fill(2)
+	reforge_auto.gear.fill(1.0e20)
 	reforge_auto.gear_bonus.fill(1)
 	reforge_auto.add_materials(25)
 	reforge_auto.automate()
@@ -322,6 +323,59 @@ func _initialize() -> void:
 	check(not reforge_copy._restore(corrupt_reforge) and reforge_copy._snapshot() == stable_reforge, "invalid reforge counter rejected transactionally")
 	var reforge_offline := reforge_auto.offline(86400 * 365)
 	check(Value.integer(reforge_offline["reforges"], -1) >= 0 and Value.integer(reforge_offline["drops"], -1) == Value.integer(reforge_offline["upgrades"], -1) + Value.integer(reforge_offline["discarded"], -1), "offline weighted allocation and reforge accounting")
+	# Budget, set completion, relief, compatibility and zero-duration regression.
+	var budget_test := Loot.new(110)
+	budget_test.quiet = true
+	budget_test.auto_crafted = 500
+	budget_test.crafted = 500
+	budget_test.add_materials(12)
+	budget_test.automate()
+	check(budget_test.auto_crafted == 501 and budget_test.budget_spends == 1 and budget_test.materials == 0, "historical crafts do not strand current budget")
+	budget_test.budget_spends = 2
+	budget_test.add_materials(12)
+	budget_test.automate()
+	check(budget_test.materials == 12, "two-spend reserve")
+	budget_test.add_materials(24)
+	budget_test.automate()
+	check(budget_test.fused == 1 and budget_test.budget_spends == 0, "fusion releases reserve")
+	var set_test := Loot.new(111)
+	set_test.quiet = true
+	set_test.gear_set[0] = 1
+	check(set_test.preferred_set(1) == 1 and set_test.preferred_set(0) == -1, "set goal excludes replaced piece")
+	var set_rolls := 0
+	var matching := 0
+	for i in 1000:
+		var rolled_set := set_test.roll_player_set(1, 2)
+		if rolled_set >= 0:
+			set_rolls += 1
+			if rolled_set == 1:
+				matching += 1
+	check(set_rolls > 350 and set_rolls < 550 and matching > set_rolls * 0.6, "set bias without changing overall set chance")
+	var relief_test := Loot.new(112)
+	relief_test.quiet = true
+	for i in 30:
+		relief_test.record_result(false)
+	check(relief_test.loss_streak == 30 and relief_test.drought_materials == 6 and relief_test.live_wins == 0 and relief_test.live_pity_rewards == 0, "bounded relief for completed losses")
+	check(relief_test.combat_assist() > 0.0 and relief_test.combat_assist() <= 0.10, "low win rate combat assistance")
+	relief_test.record_result(true)
+	check(relief_test.loss_streak == 0, "win resets loss streak")
+	relief_test.recent_win_rate = 1.0
+	check(is_equal_approx(relief_test.combat_assist(), -0.10), "high win rate bounded challenge")
+	var empty_claim := Loot.new(113)
+	empty_claim.add_materials(100)
+	var empty_before := empty_claim._snapshot()
+	var zero_report := empty_claim.offline(0)
+	check(empty_claim._snapshot() == empty_before and Value.integer(zero_report["drops"], -1) == 0, "zero duration claim leaves bank and counters untouched")
+	var new_state := relief_test._snapshot()
+	var new_copy := Loot.new(114)
+	check(new_copy._restore(new_state) and new_copy._snapshot() == new_state, "budget and relief save roundtrip")
+	var bad_budget := new_state.duplicate(true)
+	bad_budget["automation"]["budget_spends"] = 3
+	check(not new_copy._restore(bad_budget) and new_copy._snapshot() == new_state, "invalid budget rejected without mutation")
+	var old_budget := new_state.duplicate(true)
+	for key: String in ["budget_spends", "loss_streak", "drought_materials"]:
+		(old_budget["automation"] as Dictionary).erase(key)
+	check(new_copy._restore(old_budget) and new_copy.gear == relief_test.gear and new_copy.materials == relief_test.materials and new_copy.budget_spends == 0, "legacy budget migration retains gear and materials")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

@@ -70,13 +70,13 @@ func _run() -> void:
 			print("%s | %.2f matches/min" % [arcade.status(), float(last - initial) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - start))])
 			if limit > 0 and last - initial >= limit:
 				arcade.loot.heartbeat(true)
-				quit(0)
+				quit(2 if arcade.loot.save_error else 0)
 				return
 		if flow.quit_requested or arcade.watchdog_stalled():
 			printerr("NEAT Arcade stopped without completing a match | " + arcade.watchdog_details(flow))
 			arcade.loot.heartbeat(true)
-			quit(1)
+			quit(2 if arcade.loot.save_error else 1)
 			return
 		await process_frame
 	arcade.loot.heartbeat(true)
-	quit(0)
+	quit(2 if arcade.loot.save_error else 0)

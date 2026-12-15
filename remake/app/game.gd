@@ -582,9 +582,11 @@ func _set_neat_background(background: bool) -> void:
 	_neat_background_muted = background
 
 
-func _quit() -> void:
+func _quit(exit_code: int = 0) -> void:
 	if _neat_arcade != null:
 		_neat_arcade.loot.heartbeat(true)
+		if _neat_arcade.loot.save_error or (_neat_arcade_persistent and not _neat_arcade.agent.persistent):
+			exit_code = 2
 	if _neat_background_muted:
 		_set_neat_background(false)
 	Net.shutdown()
@@ -593,7 +595,7 @@ func _quit() -> void:
 	audio.stop_all()
 	PadVibration.stop_motors()
 	set_physics_process(false)
-	DevOptions.quit_after_drain(get_tree())
+	DevOptions.quit_after_drain(get_tree(), exit_code)
 
 
 ## The settings' Gameplay fixes on the rule set the game shares (RuleSet is read by the fights and
@@ -712,7 +714,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(_delta: float) -> void:
 	if _neat_arcade != null and (_neat_arcade.loot.save_error or _neat_arcade.watchdog_stalled() or (_neat_arcade_persistent and not _neat_arcade.agent.persistent)):
 		Log.warning("NEAT Arcade: persistence unsafe or watchdog stalled; stopping without resetting progression | " + _neat_arcade.watchdog_diagnostic)
-		_quit()
+		_quit(1)
 		return
 	if _neat_loot_view != null and _neat_loot_view.visible:
 		_neat_arcade.loot.heartbeat()
