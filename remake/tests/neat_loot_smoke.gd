@@ -144,6 +144,10 @@ func _initialize() -> void:
 	check(SaveStore.write_text(test_path, JSON.stringify(fixture._snapshot(), "", true, true)), "write old synthetic save")
 	fixture.gear[0] = 2.0
 	fixture.pending = {"wins": 10, "drops": 1, "upgrades": 1, "discarded": 0, "after": 2.0}
+	# JSON decodes numeric fields as floats; compare the serialized representation,
+	# not the original in-memory Dictionary with integer Variants.
+	var expected_pending: Variant = JSON.parse_string(JSON.stringify(fixture.pending, "", true, true))
+	check(expected_pending is Dictionary, "parse expected transaction report")
 	var temp := FileAccess.open(test_path + ".tmp", FileAccess.WRITE)
 	if temp != null:
 		check(temp.store_string(JSON.stringify(fixture._snapshot(), "", true, true)), "write interrupted synthetic save")
@@ -151,7 +155,10 @@ func _initialize() -> void:
 	else:
 		check(false, "open interrupted save fixture")
 	var recovered := Loot.new(47, test_dir)
-	check(not recovered.save_error and recovered.gear[0] == 2.0 and recovered.pending == fixture.pending, "recover complete newer transaction")
+	check(not recovered.save_error, "recover complete newer transaction without save error")
+	check(recovered.gear[0] == 2.0, "recover newer transaction equipment")
+	check(expected_pending is Dictionary and recovered.pending == expected_pending, "recover complete newer transaction report")
+	check(Value.integer(recovered.pending.get("wins"), -1) == 10 and Value.integer(recovered.pending.get("drops"), -1) == 1 and Value.integer(recovered.pending.get("upgrades"), -1) == 1 and Value.integer(recovered.pending.get("discarded"), -1) == 0 and Value.number(recovered.pending.get("after"), NAN) == 2.0, "recovered reward values unchanged")
 	check(not FileAccess.file_exists(test_path + ".tmp"), "temporary transaction finalized")
 	var reopened := Loot.new(48, test_dir)
 	check(not reopened.save_error and reopened.pending == recovered.pending and reopened.gear == recovered.gear, "reopen does not duplicate pending rewards")
