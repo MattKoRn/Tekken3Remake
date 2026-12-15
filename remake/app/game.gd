@@ -122,6 +122,8 @@ const NeatArcade = preload("res://app/neat_arcade.gd")
 var _neat_arcade: NeatArcade
 const NeatLootView = preload("res://presentation/screens/neat_loot_view.gd")
 var _neat_loot_view: NeatLootView
+var _neat_stop_path := ""
+var _neat_stop_check := 0
 var _neat_arcade_requested := false
 var _neat_arcade_persistent := true
 var _neat_background_muted := false
@@ -228,6 +230,9 @@ func _ready() -> void:
 		_neat_loot_view = NeatLootView.new()
 		top.add_child(_neat_loot_view)
 		_neat_loot_view.setup(hud_data, TexturePacks.texture(Assets.path("screens/options.png")), _neat_arcade.loot)
+		for arg: String in OS.get_cmdline_user_args():
+			if arg.begins_with("--neat-stop-file="):
+				_neat_stop_path = arg.trim_prefix("--neat-stop-file=")
 	_wait_for_gesture()
 
 
@@ -712,6 +717,11 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	if not _neat_stop_path.is_empty() and Time.get_ticks_msec() >= _neat_stop_check:
+		_neat_stop_check = Time.get_ticks_msec() + 1000
+		if FileAccess.file_exists(_neat_stop_path):
+			_quit()
+			return
 	if _neat_arcade != null and (_neat_arcade.loot.save_error or _neat_arcade.watchdog_stalled() or (_neat_arcade_persistent and not _neat_arcade.agent.persistent)):
 		Log.warning("NEAT Arcade: persistence unsafe or watchdog stalled; stopping without resetting progression | " + _neat_arcade.watchdog_diagnostic)
 		_quit(1)
