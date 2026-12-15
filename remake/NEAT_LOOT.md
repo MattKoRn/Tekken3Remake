@@ -27,13 +27,14 @@ probabilities are 52%, 29%, 13%, 4.5%, 1.3%, 0.18% and 0.02%; power multipliers
 are 1, 1.12, 1.30, 1.60, 2.15, 3.0 and 4.8. Existing item power is not rescaled. Uncommon and above roll up to four
 distinct bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
 (+4 percentage points) or lifesteal (4% of damage dealt). Critical chance
-has a 50% total safety ceiling (37% from eight chance affixes); lifesteal is
-capped at 30% of actual damage and 6% maximum HP per hit resolution. Drain applies only to actual unguarded
+has only the natural 100% probability ceiling (37% from eight chance affixes);
+lifesteal can return up to 100% of actual damage, with a fight-integrity
+limit of 12% maximum HP per hit resolution. Drain applies only to actual unguarded
 opponent hit damage; self-damage, signed extra events and chip alone cannot heal
 the attacker. Signed loot healing per resolution is also capped at 3% maximum HP.
 Healing and damage cap conversions round down in fixed-point units; lifesteal
-cannot exceed remaining HP room and malformed regen arrays are ignored. Passive regeneration is limited to 4.8%
-maximum HP per second at 60 Hz. These caps affect NEAT loot combat only. Rare and better have a 45% set
+cannot exceed remaining HP room and malformed regen arrays are ignored. Passive regeneration grows smoothly toward 8%
+maximum HP per second at 60 Hz, a retained anti-stalemate limit. These caps affect NEAT loot combat only. Rare and better have a 45% set
 chance: Iron (HP/DEF), Fury (ATK/CRIT), Spirit (REGEN/lifesteal). Equipped
 2/4/8-piece thresholds grant cumulative 10/25/50% multipliers; Spirit also
 adds a small lifesteal bonus. Player loot and new fusion set rolls retain the
@@ -51,15 +52,15 @@ slot rolls. Random elite bosses receive an extra 0.18 log power and the final
 two stages another 0.12. Bosses use a separate 8%-weight win-rate EMA from
 actual boss matches, starting at 50% for existing saves; the multiplier varies
 from 0.82 to 1.18. Offline wins never update it. Stored item logs and save
-formats are unchanged. Combat uses monotonic, diminishing-return stat curves
-for safe fixed-point values. HP increases the real original maximum by up to
-4x (absolute fixed-point safety ceiling); defence independently reduces
-damage. Reapplication preserves the current HP fraction and never compounds
-a prior maximum. Each fighter load, including True Ogre, recaptures original HP.
-At hit resolution the NEAT-only attack/guard log ratio is limited to
--1.20..+1.20, with critical bonus at most 0.75 and final ratio at most +1.50.
-One hit resolution cannot remove more than 65% maximum HP (except the minimum
-one fixed-point unit). Regeneration is independent of enemy attack. Ordinary
+formats are unchanged. Combat uses a monotonic logarithmic curve without the
+previous fixed positive attack/critical ceilings or 4x HP ceiling. Actual HP
+is limited by the fixed-point engine safety bound (0x07FFFFFF units), and
+defence retains a 1% incoming ordinary hit multiplier floor. Reapplication
+preserves the current HP fraction and never compounds a prior maximum. Each
+fighter load, including True Ogre, recaptures original HP. Damage is computed
+in log space before conversion, with no artificial positive damage or
+critical multiplier cap. One hit resolution cannot remove more than 65%
+maximum HP (except the minimum one fixed-point unit). Regeneration is independent of enemy attack. Ordinary
 Tekken modes retain their existing damage path. A bounded +/-0.10 log-power adjustment to
 enemy attack/guard at encounter setup uses recent actual win rate (half strength
 for bosses), without altering saved gear. Every ten consecutive completed losses
@@ -130,7 +131,7 @@ their net totals without inventing unavailable gross numbers; the graphical repo
 
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
-The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
+The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
 pity progress, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
 loss streak and relief counters. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened
 menus still pause gameplay. Legendary, Mythic and Divine drops
