@@ -72,7 +72,11 @@ func _run() -> void:
 				arcade.loot.heartbeat(true)
 				quit(2 if arcade.loot.save_error else 0)
 				return
-		if flow.quit_requested or arcade.watchdog_stalled():
+		if flow.quit_requested:
+			arcade.loot.heartbeat(true)
+			quit(2 if arcade.loot.save_error else 0)
+			return
+		if arcade.watchdog_stalled():
 			printerr("NEAT Arcade stopped without completing a match | " + arcade.watchdog_details(flow))
 			arcade.loot.heartbeat(true)
 			quit(2 if arcade.loot.save_error else 1)

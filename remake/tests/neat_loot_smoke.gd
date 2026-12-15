@@ -359,6 +359,11 @@ func _initialize() -> void:
 	check(relief_test.combat_assist() > 0.0 and relief_test.combat_assist() <= 0.10, "low win rate combat assistance")
 	relief_test.record_result(true)
 	check(relief_test.loss_streak == 0, "win resets loss streak")
+	var saturated_relief := Loot.new(115)
+	saturated_relief.quiet = true
+	saturated_relief.loss_streak = Loot.COUNTER_LIMIT
+	saturated_relief.record_result(false)
+	check(saturated_relief.drought_materials == 0, "saturated streak does not repeat grants")
 	relief_test.recent_win_rate = 1.0
 	check(is_equal_approx(relief_test.combat_assist(), -0.10), "high win rate bounded challenge")
 	var empty_claim := Loot.new(113)

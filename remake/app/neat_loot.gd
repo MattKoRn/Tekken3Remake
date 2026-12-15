@@ -905,9 +905,10 @@ func record_result(won: bool) -> void:
 			dry_wins = 0
 			dry_matches = 0
 	else:
+		var previous_streak := loss_streak
 		loss_streak = count_add(loss_streak, 1)
 		# Small salvage grants for real completed losing streaks, not synthetic wins.
-		if loss_streak % DROUGHT_INTERVAL == 0:
+		if loss_streak > previous_streak and loss_streak % DROUGHT_INTERVAL == 0:
 			var relief := mini(DROUGHT_CAP, loss_streak / DROUGHT_INTERVAL)
 			var bank := materials
 			add_materials(relief)
