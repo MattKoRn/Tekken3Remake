@@ -29,10 +29,50 @@ function Find-Python {
     return $null
 }
 
-function Find-Godot {
+# The fallback is the verified current 4.8 stable release. New stable 4.8 patches
+# are discovered from the official GitHub releases API when available.
+$godotCache = Join-Path $root '.tools\godot'
+$godotFallback = '4.8-stable'
+$godotApi = 'https://api.github.com/repos/godotengine/godot-builds/releases'
+$godotHeaders = @{ 'User-Agent' = 'Tekken3Remake-Setup'; 'Accept' = 'application/vnd.github+json' }
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+function Get-GodotArchitecture {
+    $arch = $env:PROCESSOR_ARCHITEW6432
+    if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+    switch ($arch.ToUpperInvariant()) {
+        'AMD64' { return 'win64' }
+        'ARM64' { return 'windows_arm64' }
+        'X86' { return 'win32' }
+        default { throw "Unsupported Windows architecture: $arch" }
+    }
+}
+
+function Get-GodotVersion([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $console = Join-Path (Split-Path -Parent $Path) (([IO.Path]::GetFileNameWithoutExtension($Path)) + '_console.exe')
+    $versionCommand = $Path
+    if (Test-Path -LiteralPath $console) { $versionCommand = $console }
+    try {
+        $version = (& $versionCommand --version 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $version -match '^4\.8(?:\.(\d+))?\.stable(?:\.|$)' -and $version -notmatch '(?i)\.mono(?:\.|$)') {
+            $patch = 0
+            if ($Matches[1]) { $patch = [int]$Matches[1] }
+            return [version]("4.8.$patch")
+        }
+    } catch { Write-Verbose "Unable to check $Path" }
+    return $null
+}
+
+function Find-Godot([version]$Minimum) {
     $candidates = @()
+    if (Test-Path -LiteralPath $godotCache) {
+        $candidates += @(Get-ChildItem -LiteralPath $godotCache -Recurse -File -Filter 'Godot*.exe' |
+            Where-Object { $_.Name -notlike '*console*' -and $_.DirectoryName -notlike '*.pending-*' } |
+            Select-Object -ExpandProperty FullName)
+    }
     foreach ($name in @('godot.exe','godot4.exe')) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue
         if ($cmd) { $candidates += $cmd.Source }
     }
     $packages = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
@@ -42,25 +82,100 @@ function Find-Godot {
                 Where-Object { $_.Name -notlike '*console*' } | Select-Object -ExpandProperty FullName)
         }
     }
-    foreach ($candidate in $candidates) {
-        if (Test-Godot $candidate) { return $candidate }
+    $best = $null
+    $bestVersion = $Minimum
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        $v = Get-GodotVersion $candidate
+        if ($null -ne $v -and $v -ge $bestVersion) {
+            $best = $candidate
+            $bestVersion = $v
+        }
     }
-    return $null
+    return $best
 }
 
-function Test-Godot([string]$Path) {
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
-    $console = Join-Path (Split-Path -Parent $Path) (([IO.Path]::GetFileNameWithoutExtension($Path)) + '_console.exe')
-    $versionCommand = $Path
-    if (Test-Path -LiteralPath $console) { $versionCommand = $console }
-    $version = (& $versionCommand --version | Out-String).Trim()
-    return ($LASTEXITCODE -eq 0 -and $version -match '^4\.7(?:\.|-|$)')
+function Ensure-Godot {
+    $arch = Get-GodotArchitecture
+    $tag = $godotFallback
+    $minimum = [version]'4.8.0'
+    $release = $null
+    try {
+        $releases = @(Invoke-RestMethod -Uri ($godotApi + '?per_page=100') -Headers $godotHeaders -TimeoutSec 20)
+        foreach ($item in $releases) {
+            if ($item.draft -or $item.prerelease -or $item.tag_name -notmatch '^4\.8(?:\.(\d+))?-stable$') { continue }
+            $patch = 0
+            if ($Matches[1]) { $patch = [int]$Matches[1] }
+            $v = [version]("4.8.$patch")
+            if ($v -ge $minimum) {
+                $minimum = $v
+                $tag = $item.tag_name
+                $release = $item
+            }
+        }
+    } catch { Write-Warning 'Could not check for newer Godot patches; using the 4.8 stable fallback or an installed compatible version.' }
+
+    $existing = Find-Godot $minimum
+    if ($existing) {
+        Write-Host "Using existing Godot: $existing"
+        return $existing
+    }
+
+    $assetName = "Godot_v$($tag)_$arch.exe.zip"
+    $exeName = "Godot_v$($tag)_$arch.exe"
+    $url = "https://github.com/godotengine/godot-builds/releases/download/$tag/$assetName"
+    $algorithm = 'SHA256'
+    $hash = $null
+    if ($release) {
+        $asset = @($release.assets | Where-Object { $_.name -eq $assetName }) | Select-Object -First 1
+        if ($asset -and $asset.digest -match '^sha256:([a-fA-F0-9]{64})$') { $hash = $Matches[1] }
+    }
+    if (-not $hash -and $tag -eq $godotFallback) {
+        # Pinned SHA-512 checksums of the 4.8 stable Windows archives.
+        $algorithm = 'SHA512'
+        $hash = switch ($arch) {
+            'win64' { '77434f7784af1cdec189904028a8ba1fe491c101d95eed480f9fe09d960eb33c06bd1115b03f5ad70a644315973b869296eb1cc9b8be45940b0acce4a0dd9b7a' }
+            'win32' { 'e9fc3fed0c3b25e91495646f3c91e51b308a31b705f39b7fbe70f5e94158c93118e2b3077ff864beb61177481ab429b62536f4df65a6826280858caf496f4fdb' }
+            'windows_arm64' { '70659cf711e03018328042e3f615d29d7b3bdac0077c482dac47c00057eec0d2e52a5c213f0b3e53edf79223b969ae0897ead6e2d4b35585ba2ec8c74bb88afc' }
+        }
+        $url = "https://github.com/godotengine/godot/releases/download/$tag/$assetName"
+    }
+    if (-not $hash) { throw "No verified checksum for $assetName; refusing to install an unverified engine." }
+
+    New-Item -ItemType Directory -Path $godotCache -Force | Out-Null
+    $destination = Join-Path $godotCache "$tag-$arch"
+    $pending = Join-Path $godotCache ('.pending-' + [Guid]::NewGuid().ToString('N'))
+    $zip = Join-Path $pending $assetName
+    $unpacked = Join-Path $pending 'unpacked'
+    New-Item -ItemType Directory -Path $pending -Force | Out-Null
+    try {
+        Write-Host "Downloading Godot $tag ($arch) from the official release..."
+        $oldProgress = $ProgressPreference
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $zip -TimeoutSec 600
+        } finally { $ProgressPreference = $oldProgress }
+        $actual = (Get-FileHash -LiteralPath $zip -Algorithm $algorithm).Hash
+        if ($actual -ne $hash) { throw 'Godot archive checksum mismatch. Nothing was installed.' }
+        Expand-Archive -LiteralPath $zip -DestinationPath $unpacked -Force
+        $exe = Join-Path $unpacked $exeName
+        $v = Get-GodotVersion $exe
+        if ($null -eq $v -or $v -ne $minimum) { throw 'Downloaded Godot did not report the expected stable version.' }
+        # Never delete an existing installation. A broken directory is retained for diagnosis.
+        if (Test-Path -LiteralPath $destination) {
+            $destination = Join-Path $godotCache ("$tag-$arch-" + [Guid]::NewGuid().ToString('N'))
+        }
+        Move-Item -LiteralPath $unpacked -Destination $destination
+        Write-Host "Installed Godot $v in $destination"
+        return (Join-Path $destination $exeName)
+    } finally {
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Recurse -Force }
+    }
 }
 
 try {
     Write-Host '=== Tekken 3 NEAT setup ==='
     if (-not (Test-Path -LiteralPath (Join-Path $project 'project.godot'))) {
-        throw 'Extract or clone the complete main branch before running Setup.bat.'
+        throw 'Extract or clone the complete master branch before running Setup.bat.'
     }
     $python = Find-Python
     if (-not $python) { Install-Package 'Python.Python.3.12'; $python = Find-Python }
@@ -74,15 +189,7 @@ try {
     & $venvPython -m pip install numpy pillow xxhash
     if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
 
-    $godot = Find-Godot
-    if (-not $godot) {
-        try { Install-Package 'GodotEngine.Godot' } catch { Write-Warning $_ }
-        $godot = Find-Godot
-    }
-    if (-not $godot) {
-        $godot = (Read-Host 'Enter the full path to the standard Godot 4.7 executable (not .NET)').Trim('"')
-        if (-not (Test-Godot $godot)) { throw 'Godot 4.7 is required by this repository.' }
-    }
+    $godot = Ensure-Godot
 
     if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
         try { Install-Package 'Gyan.FFmpeg' } catch { Write-Warning 'FFmpeg unavailable; converter can use fallback formats for uncompressed source media.' }
