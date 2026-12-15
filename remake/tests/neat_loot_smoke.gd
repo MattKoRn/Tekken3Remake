@@ -158,6 +158,68 @@ func _initialize() -> void:
 	DirAccess.remove_absolute(test_path + ".tmp")
 	DirAccess.remove_absolute(test_path)
 	DirAccess.remove_absolute(test_dir)
+	# Long-session stress with synthetic match outcomes, no neural agents.
+	var stress := Loot.new(9157)
+	stress.quiet = true
+	var start_ms := Time.get_ticks_msec()
+	var random := RandomNumberGenerator.new()
+	random.seed = 44
+	for match_index in 5000:
+		stress.new_enemy()
+		stress.record_result(random.randf() < 0.58)
+		if match_index % 250 == 0:
+			stress.add_materials(240)
+			var claim := stress.offline(86400 * 7)
+			check(Value.integer(claim["drops"], -1) == Value.integer(claim["upgrades"], -1) + Value.integer(claim["discarded"], -1), "stress reward totals")
+		check(stress.materials >= 0 and stress.materials <= Loot.MATERIAL_LIMIT and stress.history.size() <= Loot.HISTORY_LIMIT, "bounded stress state")
+	check(stress.live_matches == 5000 and stress.live_wins <= stress.live_matches and stress.boss_matches > 0, "long-session match counters")
+	for power in stress.gear:
+		check(is_finite(power) and power >= 0.0, "finite long-session gear")
+	var stress_copy := Loot.new(9158)
+	check(stress_copy._restore(stress._snapshot()) and stress_copy._snapshot() == stress._snapshot(), "long-session roundtrip")
+	print("NEAT loot stress: 5000 synthetic matches in %d ms" % (Time.get_ticks_msec() - start_ms))
+	var adaptive := Loot.new(50)
+	adaptive.quiet = true
+	adaptive.boss = true
+	for i in 20:
+		adaptive.record_result(false)
+	check(adaptive.boss_matches == 20 and adaptive.boss_scale() < 1.0, "boss losses ease scaling")
+	for i in 40:
+		adaptive.record_result(true)
+	check(adaptive.boss_scale() > 1.0 and adaptive.strategy_index() == 1, "boss wins and strategy rotation")
+	var rate_before := adaptive.boss_win_rate
+	adaptive.offline(86400)
+	check(adaptive.boss_win_rate == rate_before and adaptive.boss_matches == 60, "offline does not train boss rate")
+	check(Loot.regen_fraction(10000.0) <= Loot.REGEN_PER_FRAME and Loot.regen_fraction(-1.0) == 0.0, "regen cap")
+	check(Combat.loot_heal(100000, 100000, 10.0) == 3000 and Combat.loot_heal(100, 100000, 10.0) == 15, "lifesteal caps")
+	var divine := Loot.new(51)
+	divine.quiet = true
+	divine.gear_rarity[0] = 6
+	divine.gear_set[0] = 0
+	divine.gear_bonus[0] = 32
+	divine.add_materials(divine.craft_cost(0))
+	check(divine.craft(0) and is_equal_approx(divine.gear[0], Loot.log10(1.25)) and divine.gear_set[0] == 0 and divine.gear_bonus[0] == 33, "divine craft preserves and extends affixes")
+	divine.gear[1] = 10.0
+	check(divine.slot_weight(0, Loot.mean_power(divine.gear)) > divine.slot_weight(1, Loot.mean_power(divine.gear)), "lagging slot preference")
+	var carry := Loot.new(52)
+	carry.quiet = true
+	carry.match_seconds = 120.0
+	var first := carry.offline(480)
+	var second := carry.offline(480)
+	check(Value.integer(first["wins"], -1) == 0 and Value.integer(second["wins"], -1) == 1 and is_zero_approx(carry.offline_win_carry), "fractional offline wins carry")
+	var bulk := Loot.new(53)
+	bulk.quiet = true
+	for slot in Loot.SLOTS.size():
+		bulk.gear[slot] = 100.0
+		bulk.gear_bonus[slot] = 127
+		bulk.gear_set[slot] = 0
+		bulk.gear_rarity[slot] = 6
+	var discarded_before := bulk.discarded
+	var bulk_report := bulk.offline(86400 * 365 * 100)
+	check(bulk.discarded - discarded_before == Value.integer(bulk_report["discarded"], -1), "offline rejected group accounting")
+	var bad_carry := carry._snapshot()
+	bad_carry["automation"]["offline_win_carry"] = 1.0
+	check(not carry._restore(bad_carry), "invalid fractional carry rejected")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

@@ -835,6 +835,12 @@ static func loot_damage(raw: int, health: int, log_ratio: float) -> float:
 
 
 ## HitApply (0x80044634): classification, damage, the best slot, the reaction record and KO.
+## NEAT-only lifesteal: capped by actual damage and attacker maximum HP.
+static func loot_heal(damage: int, max_health: int, rate: float) -> int:
+	if damage <= 0 or max_health <= 0 or not is_finite(rate):
+		return 0
+	return roundi(minf(float(max_health) * 0.03, float(damage) * clampf(rate, 0.0, 0.15)))
+
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
 	var extra := _extra_damage(f)
@@ -898,7 +904,7 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			scaled += loot_damage(extra, old, extra_ratio)
 			f.health = clampi(old - roundi(scaled), 0, f.health_max)
 			if fight.loot_lifesteal.size() == 2 and opp.health > 0 and old > f.health:
-				opp.health = mini(opp.health_max, opp.health + roundi(float(old - f.health) * fight.loot_lifesteal[opp.index]))
+				opp.health = mini(opp.health_max, opp.health + loot_heal(old - f.health, opp.health_max, fight.loot_lifesteal[opp.index]))
 		else:
 			f.health = Fx.w32(old - (extra + total) * 0x10000)
 	if fight.mode == GameMode.BALL and opp.index != TekkenBall.THIRD:

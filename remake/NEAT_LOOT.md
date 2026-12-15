@@ -11,8 +11,8 @@ Eight global slots retain one equipped item each. A candidate is evaluated
 against the full equipped combat profile, including health, attack, defence,
 regeneration, critical power, critical chance, lifesteal and active set
 thresholds. The neutral AUTO priority adjusts stat weights using an exponentially
-weighted recent win rate (5% per match); explicit manual stat priority remains
-available. This is a heuristic, not a learned build policy or global inventory
+weighted recent win rate (5% per match) and rotates Balanced, Assault, Guard,
+and Sustain every 40 live matches. Explicit manual stat priority overrides rotation. This is a heuristic, not a learned build policy or global inventory
 search. Rejected and displaced gear is immediately salvaged.
 
 Common, Uncommon, Rare, Epic, Legendary, Mythic and Divine normal-drop
@@ -20,7 +20,9 @@ probabilities are 54%, 28%, 12.5%, 4.3%, 1.05%, 0.135% and 0.015%; power multipl
 are 1, 1.12, 1.30, 1.60, 2.15, 3.0 and 4.8. Existing item power is not rescaled. Uncommon and above roll up to four
 distinct bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
 (+2.5 percentage points) or lifesteal (2.5% of damage dealt). Critical chance
-tops out at 35% total and lifesteal at 25%. Rare and better have a 45% set
+tops out at 35% total and lifesteal at 15% of actual damage, with a second cap
+of 3% maximum HP per hit resolution. Passive regeneration is limited to 1.5%
+maximum HP per second at 60 Hz. These caps affect NEAT loot combat only. Rare and better have a 45% set
 chance: Iron (HP/DEF), Fury (ATK/CRIT), Spirit (REGEN/lifesteal). Equipped
 2/4/8-piece thresholds grant cumulative 10/25/50% multipliers; Spirit also
 adds a small lifesteal bonus.
@@ -28,31 +30,41 @@ adds a small lifesteal bonus.
 Normal live wins have an adaptive 8–22% drop chance (12% baseline), independent
 2% steal chance, and drought assistance. Boss encounter chance ranges from
 2.5–7.5% according to recent results; enemy power scales with corresponding equipped slots, using 0.70–1.05x for normal
-opponents and 1.08–1.32x for bosses, with a bounded performance adjustment.
-Relative enemy combat multipliers are bounded to limit extreme matchups. Boss victories guarantee Epic-or-better
+opponents and 1.00–1.23x for bosses, before bounded performance adjustments.
+Bosses use a separate 8%-weight win-rate EMA from actual boss matches, starting
+at 50% for existing saves; the multiplier varies from 0.82 to 1.18. Offline wins
+never update it. Relative enemy combat multipliers remain bounded. Boss victories guarantee Epic-or-better
 drops and have 20% steal chance. After 20 live wins without a drop improvement
 a pity roll targets the weakest slot and preserves its affixes, set and rarity.
 At extreme floating-point magnitudes it uses a representable increment; if no
 finite increment is possible the pity remains due. Bosses are enhanced existing opponents.
 
 Salvage yields 1 + rarity index materials. Auto-crafting spends 12 + 6 per
-rarity index for +15% power, choosing marginal whole-build gain per material.
+rarity index for +15% power (+25% at Divine), choosing marginal whole-build gain
+per material with up to 75% preference for lagging slots. Divine crafts add one
+missing affix until all seven are unlocked, retaining existing affixes and sets.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
 gets first priority when affordable; after two automatic crafts per promotion,
 the system reserves materials for the next fusion; it also reserves once the
 bank reaches 75% of the cheapest eligible fusion. Auto-equip requires a small
-positive whole-build improvement and protects near-complete sets. Up to 64 actions run per
+positive whole-build improvement and protects near-complete sets. Live drops
+sometimes favor the weaker of two randomly sampled slots; both live and offline
+normal drop bases are capped at the selected slot plus 0.50 log-power to avoid
+runaway cross-slot scaling from one unusually powerful item. Up to 64 actions run per
 match or offline claim; surplus remains saved for subsequent matches.
 
 ## Offline rewards
 
 Offline wins are estimated from previous win rate at 25% efficiency, normal
 drops at 0.75% and separate Epic-or-better boss rewards at 0.15% per estimated
-win. Rarity counts/salvage are aggregated by slot and rarity with representative
-maximum rolls; affixes/sets are sampled, not exhaustively optimized. A long
-absence with at least 200 estimated wins and no upgrade gets one pity reward.
+win. Fractional estimated wins and the offline pity drought carry across claims.
+Rarity counts/salvage are aggregated by slot and rarity; up to three representative
+maxima per group improve affix/set selection while bounding work independently of
+duration. Small groups sample individual rolls. After 200 accumulated estimated
+wins with no upgrade, one pity reward is attempted. The lifetime salvage count
+includes every rejected item in each batch.
 Crafting and fusion run on the resulting materials. This is a bounded
 approximation, not a frame-by-frame replay; no offline duration cap and no
 offline neural matches, generations or checkpoint writes. Offline boss and pity
@@ -63,12 +75,16 @@ report for the next graphical launch.
 
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
-Manually opened menus still pause gameplay.
+Manually opened menus still pause gameplay. Legendary, Mythic and Divine drops
+and promotions display a short fading/sliding notification that never pauses play.
+Only one notice is retained, preferring higher rarity during a short burst.
 
 ## Persistence and supervision
 
 The existing Documents/Tekken3/neat_loot_v1.json (or configured save directory)
 retains its filename and version-2 schema, with optional automation counters.
+New boss samples, fractional offline wins and offline drought fields default safely
+when absent. No existing equipment, counters or stored brain data are reset.
 Version-1 migration retains the existing .pre-rpg.bak; first upgrade of a v2
 document creates .pre-auto.bak without replacing an existing backup. Unknown or
 invalid loot saves disable writes. Loot-only atomic writes retain a verified temporary file on rename failure and
@@ -96,4 +112,8 @@ Setup runs this and the existing NEAT smoke test before refreshing shortcuts.
 The loot smoke test includes seeded rarity sampling, extreme pity, strict restore
 and counter regression checks. It uses in-memory gear and a unique temporary
 loot-only save directory to exercise interrupted-write recovery and reopening.
-It does not construct a neural agent or open brain files. Close other game/training instances before updating.
+A 5,000-match seeded synthetic stress loop also covers boss adaptation, offline
+accounting, Divine crafting, rotation, healing bounds and a save roundtrip.
+Baseline profiles are reused during candidate scans, history and notices are bounded,
+and empty material banks skip upgrade scans. It does not construct a neural agent
+or open brain files. Close other game/training instances before updating.

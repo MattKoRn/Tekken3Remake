@@ -9,6 +9,10 @@ var opponent_page := false
 var detail_page := false
 var selected_slot := 0
 var report_close_at := 0
+var notice: Label
+var notice_serial := 0
+var notice_start := 0
+const NOTICE_MS := 3200
 const REPORT_DISPLAY_MS := 15000
 const RARITY_COLORS: Array[Color] = [Color.WHITE, Color.GREEN, Color.DODGER_BLUE, Color.MEDIUM_PURPLE, Color.ORANGE, Color.HOT_PINK, Color.GOLD]
 
@@ -16,6 +20,24 @@ func setup(hud_data: HudData, backdrop: Texture2D, model: Loot) -> void:
 	setup_canvas(hud_data)
 	picture = backdrop
 	loot = model
+	# Sibling overlay, not the pausing equipment view.
+	notice = Label.new()
+	notice.name = "LootRewardNotice"
+	notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	notice.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	notice.add_theme_font_size_override("font_size", 18)
+	notice.add_theme_color_override("font_outline_color", Color.BLACK)
+	notice.add_theme_constant_override("outline_size", 6)
+	get_parent().add_child(notice)
+	notice.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	notice.offset_left = -240.0
+	notice.offset_right = 240.0
+	notice.offset_top = 12.0
+	notice.offset_bottom = 52.0
+	notice.z_index = 20
+	notice.hide()
+	notice_serial = loot.notification_serial
 	visible = not loot.pending.is_empty()
 	if visible:
 		report_close_at = Time.get_ticks_msec() + REPORT_DISPLAY_MS
@@ -26,6 +48,24 @@ func _process(_delta: float) -> void:
 		report_close_at = 0
 		if not loot.pending.is_empty():
 			close_report()
+	if loot == null or not is_instance_valid(notice):
+		return
+	var now := Time.get_ticks_msec()
+	if notice_serial != loot.notification_serial:
+		notice_serial = loot.notification_serial
+		notice_start = now
+		notice.text = loot.notification_text
+		notice.add_theme_color_override("font_color", RARITY_COLORS[clampi(loot.notification_tier, 0, RARITY_COLORS.size() - 1)])
+	var elapsed := now - notice_start
+	if notice_start == 0 or elapsed >= NOTICE_MS or visible:
+		if notice.visible:
+			notice.hide()
+		return
+	var fade := clampf(minf(float(elapsed) / 220.0, float(NOTICE_MS - elapsed) / 450.0), 0.0, 1.0)
+	notice.modulate = Color(1.0, 1.0, 1.0, fade)
+	notice.offset_top = 12.0 - 16.0 * (1.0 - fade)
+	notice.offset_bottom = notice.offset_top + 40.0
+	notice.show()
 
 func toggle() -> void:
 	if not loot.pending.is_empty():
@@ -159,9 +199,9 @@ func _draw_equipment() -> void:
 	var counts := Loot.set_counts(sets)
 	centred("IRON %s FURY %s SPIRIT %s" % [_set_progress(counts[0]), _set_progress(counts[1]), _set_progress(counts[2])], 0, 6, 184, 376)
 	_pair("MATERIALS", str(loot.materials), 391)
-	centred("P PRIORITY " + ("AUTO" if loot.priority < 0 else Loot.AFFINITIES[loot.priority]), 0, 6, 184, 403)
+	centred("P PRIORITY " + (("AUTO " + loot.strategy_name()) if loot.priority < 0 else Loot.AFFINITIES[loot.priority]), 0, 6, 184, 403)
 	var cost := loot.craft_cost(selected_slot)
-	var craft_label := "C +15 PCT / %d" % cost if loot.materials >= cost and not loot.save_error else "NEED %d MATS" % cost
+	var craft_label := "C +%d PCT / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), cost] if loot.materials >= cost and not loot.save_error else "NEED %d MATS" % cost
 	centred(craft_label if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
 	if not opponent_page:
 		text("UP DOWN SLOT", 0, 6, 205, 420)
