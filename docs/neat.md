@@ -40,7 +40,7 @@ godot --path remake -- --neat-arcade
 
 The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run spends five seconds moving the highlight between random unlocked fighters (all available in this isolated training session). A final uniform draw across distinct fighters avoids the last confirmed fighter when possible. A win keeps the same fighter for the next stage; every loss automatically continues into a fresh five-second character roulette and retries the current ladder stage. There is no automatic retry limit. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently. Visible autoplay keeps simulating when its window loses focus, mutes the entire game mix until focus returns, and hides the statistics overlay by default (F3 or --stats can show it). Ordinary non-NEAT gameplay retains its existing focus behaviour.
 
-The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the version-2 population container, now with revision-1 evolution. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. The upgrade retains legacy node IDs, weights, historical markings and RNG; old fitness scores are invalidated once and the old champion is placed first for reevaluation. The generation counter and curriculum are retained. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
+The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the version-2 population container, now with revision-2 evolution. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. The upgrade retains legacy node IDs, weights, historical markings and RNG; old fitness scores are invalidated once and the old champion is placed first for reevaluation. The generation counter and curriculum are retained. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
 
 ### Enhanced evolution (revision 1)
 
@@ -52,6 +52,16 @@ The original COM's difficulty group (0–2) and level (0–9) are set before rou
 - Every fourth stagnant generation, the trainer injects fresh genomes and a mutated archive seed while preserving elite genomes. Neither recovery nor migration deletes the old population wholesale.
 
 Character donor selection is based on observed match fitness, not a controlled benchmark. The new observation channels are causal features, not access to future opponent moves. The archive is bounded, not an unlimited historical log.
+
+### Revision 2: repeated evaluation and behavioral evolution
+
+Each genome now receives three completed matches before selection. Partial trial reports are saved after each match. Arcade continues its actual ladder and fighter roulette, so these are varied sequential encounters, not identical controlled repeats. Render-free VS evaluates each genome on the same three seed offsets and CPU levels 0, 2 and 4 (group 1); workers return reports in deterministic trial order, including partially evaluated genomes. The match limit counts physical matches.
+
+Fitness averages raw match outcomes with a bounded difficulty correction. The correction uses frozen previous-generation difficulty-bucket means with shrinkage toward an explicit initial handicap; it is an estimate, not proof of fair scoring. Three bounded objectives (offense, defense and average health) add weighted credit, and separate objective elites are retained in the common population. Offensive and defensive elites sometimes cross with connection transfer. A 32-entry behavioral archive compares action-frequency distributions to the five nearest previous behaviors, adding a bounded novelty bonus. Novelty does not replace combat performance.
+
+A character-specific library retains up to four distinct two-action follow-ups observed on consecutive decisions with actual damage in hit reaction/juggle conditions. The bank is updated only at generation boundaries and provides a small output-score hint after a confirmed hit; it never bypasses physical pad inputs or forces a combo. Timing, matchup and actual move execution can vary. Pruning applies only to offspring, removing disabled, exactly-zero and output-disconnected links while retaining innovation IDs and preserving active recurrent paths.
+
+The checkpoint remains in the version-2 container. Revision-0/1 scores are invalidated once because objectives and evaluation budget changed; existing weights, topology, archives, curriculum and generation history remain. Previously archived donor scores are reset so new evaluated scores can replace them.
 
 ### Headless Arcade autoplay
 
@@ -74,8 +84,7 @@ godot --path remake -- --fight --neat-train --speed=4 --quit-after-match
 ```
 
 `--chars=0,1`, `--stage=0`, `--seed=123` and the fight scene's normal arguments work.
-Training uses a finite 40-second round timer, and the same original-CPU seed for each genome
-within a generation by default. An explicit seed fixes it across generations. Use `--neat-fresh`
+Training uses a finite 40-second round timer. Headless VS uses the same three trial seed offsets and difficulty levels for each genome within a generation. An explicit seed fixes the base across generations. Use `--neat-fresh`
 to ignore checkpoints and disable saves for an experimental session. F3 toggles the status.
 Rendered training is still available. For render-free training, run:
 
@@ -86,8 +95,8 @@ godot --headless --path remake --script res://app/neat_headless.gd -- --workers=
 
 The headless trainer runs the real VS simulator without a view or audio director, at normal 60 Hz per match, using default
 characters, costumes, stage, two-round wins and a 40-second timer. Workers (1–8, bounded by
-logical CPU count) are isolated processes evaluating distinct genomes from one generation.
-The coordinator applies fitness in genome order and alone writes the checkpoint.
+logical CPU count) are isolated processes evaluating distinct trials from one generation.
+The coordinator applies reports in genome/trial order and alone writes the checkpoint.
 Parallel batches are discarded on worker failure or timeout; interrupted serial matches
 or uncommitted batches are repeated. Optional parallel VS workers improve aggregate throughput by playing independent matches simultaneously, but each match runs at normal speed.
 `--matches=N` stops after N completed matches; zero runs continuously. `--neat-fresh` disables
@@ -95,7 +104,7 @@ checkpoint reads/writes. Do not start a second coordinator, rendered training or
 
 ## Evolution and scoring
 
-24–64 genomes per generation, 32 normalized observations, 30 physical-pad actions and one
+24–64 genomes per generation, 42 normalized observations, 30 physical-pad actions and one
 phase-duration output. The network evolves feed-forward and recurrent connections, including
 self-loops; backward/same-rank connections use the previous decision's activation. Memory is
 per controller and resets on each round/match. Historical markings, crossover, fitness sharing,
@@ -112,8 +121,7 @@ These sequences are not guaranteed character-specific moves; the simulation deci
 Fitness uses actual normalized damage (+100 dealt, -75 taken per full bar), match and round
 outcomes, damage-linked counter-hit, recovery/whiff punishment and follow-up bonuses,
 plus small guard/nearby whiff-avoidance rewards and idle/repeated attack penalties.
-The latter are behavioral proxies, not a verified combo or dodge classifier. One match per
-genome remains the initial budget, so scores across different opponents/settings can be noisy.
+The latter are behavioral proxies, not a verified combo or dodge classifier. Three matches per genome reduce single-match noise, but Arcade scores across different opponents/settings can still be noisy.
 
 Adaptive play does not evolve or change the champion. A smoothed player win estimate adjusts
 the reaction interval (2–12 frames) and random action probability (2–40%) between completed
@@ -147,7 +155,7 @@ godot --path remake -- --fight --neat
 ```
 
 Strict Variant conversion helpers keep the project's warnings-as-errors enabled. The standalone smoke test checks numeric conversion, malformed checkpoints, seeded inference, recurrent feedback/reset, adaptive population growth, topology evolution, champion retention,
-bounded outputs, checkpoint serialization, invalid-state rejection and deterministic resume.
-Manual checks: verify one completed match advances the genome, restart and verify persistence,
+bounded outputs, checkpoint serialization, invalid-state rejection, deterministic resume, partial trials, objective fitness, difficulty correction, combo retention, novelty and recurrent-safe pruning.
+Manual checks: verify three completed matches advance the genome, restart after one or two and verify partial persistence,
 play matches and check difficulty changes, then launch the original game and confirm its normal
 modes still work. Run the existing quick tests for regression coverage.

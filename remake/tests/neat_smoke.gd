@@ -2,6 +2,7 @@ extends SceneTree
 ## Standalone smoke test: godot --headless --path remake --script res://tests/neat_smoke.gd
 const Population = preload("res://core/ai/neat_population.gd")
 const Value = preload("res://core/ai/neat_value.gd")
+const Trial = preload("res://core/ai/neat_trial.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
 const Opponent = preload("res://app/neat_opponent.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
@@ -28,6 +29,7 @@ func _initialize() -> void:
 	check(Value.flag(true) and not Value.flag("true"), "strict boolean conversion")
 	_check_save_migration()
 	_check_controller()
+	_check_trial_evolution()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -204,3 +206,52 @@ func _check_roulette() -> void:
 		check(cell == 0 or cell == 2, "reselection excludes previous fighter")
 	check(Arcade.pick_cell(PackedInt32Array([1]), 1, random) == 0, "one-fighter fallback")
 	check(Arcade.pick_cell(PackedInt32Array([CharacterSelect.NO_CELL]), -1, random) == -1, "empty roster fallback")
+
+func _check_trial_evolution() -> void:
+	var p := Population.new(17)
+	var descriptor := PackedFloat32Array()
+	descriptor.resize(Trial.ACTIONS)
+	descriptor[5] = 1.0
+	var report := {"score": 20.0, "character": 1, "group": 1, "level": 0,
+		"descriptor": descriptor, "objectives": PackedFloat32Array([0.5, 0.5, 0.5]),
+		"combos": [{"actions": PackedInt32Array([5, 6]), "damage": 0.25}]}
+	check(p.record_trial(report) and p.cursor == 0 and p.pending_trials.size() == 1, "first match does not advance genome")
+	var restored := Population.new(18)
+	check(restored.restore(p.snapshot()), "partial evaluation reload")
+	check(restored.snapshot() == p.snapshot(), "partial evaluation round trip")
+	for i in 2:
+		check(p.record_trial(report) and restored.record_trial(report), "trial accepted")
+	check(p.cursor == 1 and p.pending_trials.is_empty(), "three matches advance one genome")
+	check(p.snapshot() == restored.snapshot(), "partial resume deterministic")
+	check(absf(Value.number(p.population[0]["score"]) - 32.5) < 0.001, "mean fitness plus objective weights")
+	check(not p.record_trial({"score": NAN}), "invalid report rejected")
+	var other := descriptor.duplicate()
+	other[5] = 0.0
+	other[6] = 1.0
+	check(Trial.novelty(other, [descriptor]) > 0.99, "different actions are novel")
+	check(Trial.novelty(descriptor, [descriptor]) == 0.0, "duplicate behavior not novel")
+	check(Trial.correction({}, 2, 9) > Trial.correction({}, 0, 0), "hard CPU receives larger initial adjustment")
+	var stats := {10: [100, 80.0], 19: [100, 20.0]}
+	check(Trial.correction(stats, 1, 9) > 0.0 and Trial.correction(stats, 1, 0) < 0.0, "empirical difficulty correction")
+	var remaining := (p.population.size() - p.cursor) * Trial.MATCHES
+	for i in remaining:
+		p.record_trial(report)
+	check(p.generation == 1 and p.cursor == 0, "multi-match generation completes")
+	check(p.combo_hint(1, 5) == 6, "confirmed combo retained at generation boundary")
+	check(not p.novelty_history.is_empty(), "novelty archive retained")
+	check(not p.difficulty_reference.is_empty(), "difficulty reference frozen")
+	check(restored.restore(p.snapshot()) and restored.snapshot() == p.snapshot(), "behavior archives and difficulty stats round trip")
+	var pruned := {"edges": {0: [8, Population.INPUTS, 0.5, true],
+		1: [8, Population.INPUTS + 1, 0.0, true],
+		2: [8, Population.INPUTS + 2, 1.0, false],
+		3: [Population.INPUTS, Population.INPUTS, 0.3, true]}}
+	var input := PackedFloat32Array()
+	input.resize(Population.INPUTS)
+	input[8] = 1.0
+	var before: Dictionary = {}
+	var after: Dictionary = {}
+	var copy := pruned.duplicate(true)
+	p._prune(copy)
+	check((copy["edges"] as Dictionary).size() == 2, "zero/disabled connections pruned")
+	for i in 4:
+		check(p.evaluate(pruned, input, before) == p.evaluate(copy, input, after), "pruning preserves recurrent outputs")

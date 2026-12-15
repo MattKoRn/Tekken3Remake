@@ -4,6 +4,7 @@ extends RefCounted
 
 const Population = preload("res://core/ai/neat_population.gd")
 const Value = preload("res://core/ai/neat_value.gd")
+const Trial = preload("res://core/ai/neat_trial.gd")
 const SAVE_NAME := "neat_population_v2.dat"
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
@@ -35,6 +36,18 @@ var difficulty := 0.5
 var skill := 0.5
 var frames := 0
 var score := 0.0
+var _histogram := PackedFloat32Array()
+var _trial_combos: Array[Dictionary] = []
+var _damage_dealt := 0.0
+var _damage_taken := 0.0
+var _health_sum := 0.0
+var _defense_events := 0
+var _decision_serial := 0
+var _last_hit_serial := -1000
+var _last_hit_action := -1
+var _last_hit_damage := 0.0
+var _trial_group := 1
+var _trial_level := 0
 var _decision_left := 0
 var _memory: Dictionary = {}
 var _phase := 0
@@ -130,6 +143,15 @@ static func migrate_saves(directory: String, old_directory: String) -> bool:
 func begin_match() -> void:
 	frames = 0
 	score = 0.0
+	_histogram = PackedFloat32Array()
+	_histogram.resize(ACTIONS.size())
+	_trial_combos.clear()
+	_damage_dealt = 0.0
+	_damage_taken = 0.0
+	_health_sum = 0.0
+	_defense_events = 0
+	_trial_group = 1
+	_trial_level = 0
 	_decision_left = 0
 	_action = 0
 	_last_hit = -1000
@@ -159,6 +181,10 @@ func _reset_policy() -> void:
 	_last_taken_frame = -1000
 	_last_block_frame = -1000
 	_previous_delta = 0.0
+	_decision_serial = 0
+	_last_hit_serial = -1000
+	_last_hit_action = -1
+	_last_hit_damage = 0.0
 
 static func _health(f: FighterState) -> float:
 	return clampf(float(f.health) / float(maxi(1, f.health_max)), 0.0, 1.0)
@@ -176,6 +202,9 @@ func pad(f: FightState) -> int:
 		_seen_round = f.rounds_played
 	var self_f := f.fighters[side]
 	var enemy := f.fighters[1 - side]
+	if frames == 0:
+		_trial_group = clampi(f.ai_difficulty, 0, 2)
+		_trial_level = clampi(f.ai_level, 0, 9)
 	_old_health = _health(self_f)
 	_old_enemy = _health(enemy)
 	_old_dist = f.fighter_distance
@@ -242,8 +271,17 @@ func pad(f: FightState) -> int:
 			for i in range(1, ACTIONS.size()):
 				if outputs[i] > outputs[_action]:
 					_action = i
+			# A confirmed hit may suggest a continuation; the neural output
+			# must still be competitive. Never bypass physical pad inputs.
+			if _last_hit_serial == _decision_serial and frames - _last_hit <= 45 and (enemy.in_reaction != 0 or enemy.in_air != 0):
+				var hint := engine.combo_hint(self_f.char_id, _last_hit_action)
+				if hint >= 0 and outputs[hint] + 0.15 > outputs[_action]:
+					_action = hint
+			_decision_serial += 1
 			if not training and _rng.randf() < lerpf(0.40, 0.02, difficulty):
 				_action = _rng.randi_range(0, ACTIONS.size() - 1)
+			if _histogram.size() == ACTIONS.size():
+				_histogram[_action] += 1.0
 			_repeat = _repeat + 1 if previous == _action else 0
 			_phase = 0
 			var duration := (outputs[ACTIONS.size()] + 1.0) * 0.5
@@ -279,6 +317,9 @@ func observe(f: FightState) -> void:
 	if f.fight_clock <= _old_clock and dealt == 0.0 and taken == 0.0:
 		return
 	frames += 1
+	_damage_dealt += dealt
+	_damage_taken += taken
+	_health_sum += _health(me)
 	score += dealt * 100.0 - taken * 75.0
 	_last_dealt += dealt
 	_last_taken += taken
@@ -294,15 +335,23 @@ func observe(f: FightState) -> void:
 			score += dealt * 18.0
 		if frames - _last_hit <= 45 and (enemy.juggle_count > 0 or _old_enemy_air or enemy.in_reaction != 0):
 			score += dealt * 20.0
+			# Consecutive distinct decisions with actual damage during hit reactions.
+			if _last_hit_serial + 1 == _decision_serial and _last_hit_action >= 0 and _last_hit_action != _action:
+				Trial.remember_combo(_trial_combos, {"actions": PackedInt32Array([_last_hit_action, _action]), "damage": minf(2.0, _last_hit_damage + dealt)})
+		_last_hit_serial = _decision_serial
+		_last_hit_action = _action
+		_last_hit_damage = dealt
 		_last_hit = frames
 	var guarding := me.guarded != 0
 	if guarding and not _last_guard and frames - _last_block_frame > 12:
 		score += 0.60
+		_defense_events += 1
 		_last_block_frame = frames
 	_last_guard = guarding
 	# A nearby attack that actually whiffs while we move and take no damage.
 	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and frames - _last_dodge > 30:
 		score += 0.35
+		_defense_events += 1
 		_last_dodge = frames
 	if _repeat >= 4 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
 		score -= minf(0.04, 0.004 * float(_repeat))
@@ -325,13 +374,31 @@ func match_fitness(f: FightState) -> float:
 		fitness -= 60.0
 	return fitness
 
+func match_report(f: FightState) -> Dictionary:
+	var descriptor := _histogram.duplicate()
+	var total := 0.0
+	for n in descriptor:
+		total += n
+	for i in descriptor.size():
+		descriptor[i] /= maxf(1.0, total)
+	var rounds := maxf(1.0, float(f.fighters[side].round_wins + f.fighters[1 - side].round_wins))
+	var objectives := PackedFloat32Array([
+		clampf(_damage_dealt / rounds, 0.0, 1.0),
+		clampf(0.7 * (1.0 - _damage_taken / rounds) + minf(0.3, float(_defense_events) / (rounds * 30.0)), 0.0, 1.0),
+		clampf(_health_sum / float(maxi(1, frames)), 0.0, 1.0)])
+	return {"score": match_fitness(f), "character": clampi(f.fighters[side].char_id, 0, 63),
+		"group": _trial_group, "level": _trial_level, "descriptor": descriptor,
+		"objectives": objectives, "combos": _trial_combos.duplicate(true)}
+
 func finish(f: FightState) -> void:
 	if frames == 0 or f.match_result == 0:
 		return
 	var result := f.match_result
 	var fitness := match_fitness(f)
 	if training:
-		engine.record(fitness, f.fighters[side].char_id)
+		if not engine.record_trial(match_report(f)):
+			Log.warning("NEAT: invalid match report; evaluation not advanced")
+			return
 		if arcade_training:
 			var won := 1.0 if result == side + 1 else (0.5 if result == 3 else 0.0)
 			record_arcade_result(won)
@@ -351,15 +418,17 @@ func record_arcade_result(won: float) -> void:
 
 func status() -> String:
 	if arcade_training:
-		return "NEAT Arcade | gen %d | genome %d/%d | fitness %.1f | COM %d%% | matches %d" % [engine.generation, engine.cursor + 1, engine.population.size(), score, arcade_difficulty * 100.0, arcade_matches]
-	return "NEAT %s | gen %d | genome %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx" % [
-		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), score, difficulty * 100.0, engine.species_count, engine.mutation_scale]
+		return "NEAT Arcade | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | COM %d%% | matches %d" % [engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, arcade_difficulty * 100.0, arcade_matches]
+	return "NEAT %s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx" % [
+		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale]
 
 ## Only the coordinator calls this; evaluation workers never write checkpoints.
-func record_training_fitness(fitness: float, character: int = -1) -> void:
-	engine.record(fitness, character)
+func record_training_report(report: Dictionary) -> bool:
+	if not engine.record_trial(report):
+		return false
 	if persistent:
 		_save()
+	return true
 
 func _read(path: String) -> bool:
 	if not FileAccess.file_exists(path):

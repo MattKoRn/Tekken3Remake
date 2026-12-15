@@ -1,0 +1,127 @@
+extends RefCounted
+## Bounded, deterministic trial summaries.
+const Value = preload("res://core/ai/neat_value.gd")
+const MATCHES := 3
+const ACTIONS := 30
+const OBJECTIVES := 3
+const NOVELTY_LIMIT := 32
+const COMBO_LIMIT := 4
+
+static func vector_valid(v: Variant, size: int) -> bool:
+	if not v is PackedFloat32Array:
+		return false
+	var a: PackedFloat32Array = v
+	if a.size() != size:
+		return false
+	for x in a:
+		if not is_finite(x) or x < 0.0 or x > 1.001:
+			return false
+	return true
+
+static func combo_valid(raw: Variant) -> bool:
+	if not raw is Dictionary:
+		return false
+	var c: Dictionary = raw
+	if not c.get("actions") is PackedInt32Array:
+		return false
+	var a: PackedInt32Array = c["actions"]
+	var damage := Value.number(c.get("damage"), NAN)
+	return a.size() == 2 and a[0] >= 0 and a[0] < ACTIONS and a[1] >= 0 and a[1] < ACTIONS and a[0] != a[1] and is_finite(damage) and damage > 0.0 and damage <= 2.0
+
+static func bank_valid(raw: Variant) -> bool:
+	if not raw is Dictionary:
+		return false
+	var bank: Dictionary = raw
+	if bank.size() > 64:
+		return false
+	for character: Variant in bank:
+		if not character is int or Value.integer(character) < 0 or Value.integer(character) >= 64 or not bank[character] is Array:
+			return false
+		var combos: Array = bank[character]
+		if combos.size() > COMBO_LIMIT:
+			return false
+		for c: Variant in combos:
+			if not combo_valid(c):
+				return false
+	return true
+
+static func report_valid(raw: Variant) -> bool:
+	if not raw is Dictionary:
+		return false
+	var r: Dictionary = raw
+	if not is_finite(Value.number(r.get("score"), NAN)):
+		return false
+	for key: String in ["character", "group", "level"]:
+		if not r.get(key) is int:
+			return false
+	if Value.integer(r["character"]) < 0 or Value.integer(r["character"]) >= 64 or Value.integer(r["group"]) < 0 or Value.integer(r["group"]) > 2 or Value.integer(r["level"]) < 0 or Value.integer(r["level"]) > 9:
+		return false
+	if not vector_valid(r.get("descriptor"), ACTIONS) or not vector_valid(r.get("objectives"), OBJECTIVES):
+		return false
+	return bank_valid({r["character"]: r.get("combos")})
+
+static func stats_valid(raw: Variant) -> bool:
+	if not raw is Dictionary:
+		return false
+	var stats: Dictionary = raw
+	for key: Variant in stats:
+		if not key is int or Value.integer(key) < 0 or Value.integer(key) >= 30 or not stats[key] is Array:
+			return false
+		var entry: Array = stats[key]
+		if entry.size() != 2 or not entry[0] is int or Value.integer(entry[0]) < 1 or Value.integer(entry[0]) > 200 or not is_finite(Value.number(entry[1], NAN)):
+			return false
+	return true
+
+static func observe(stats: Dictionary, report: Dictionary) -> void:
+	var key := Value.integer(report["group"]) * 10 + Value.integer(report["level"])
+	var entry: Array = stats.get(key, [0, 0.0])
+	var count := mini(200, Value.integer(entry[0]) + 1)
+	stats[key] = [count, lerpf(Value.number(entry[1]), Value.number(report["score"]), 1.0 / float(count))]
+
+## Freeze reference statistics for a generation; sparse buckets use a small handicap.
+static func correction(reference: Dictionary, group: int, level: int) -> float:
+	var prior := float(group - 1) * 6.0 + float(level) * 2.0
+	var key := group * 10 + level
+	if not reference.has(key):
+		return prior
+	var total := 0.0
+	var count := 0
+	for e: Array in reference.values():
+		total += Value.number(e[1]) * float(Value.integer(e[0]))
+		count += Value.integer(e[0])
+	var bucket: Array = reference[key]
+	var n := Value.integer(bucket[0])
+	var empirical := total / float(maxi(1, count)) - Value.number(bucket[1])
+	return clampf(lerpf(prior, empirical, float(n) / float(n + 12)), -35.0, 35.0)
+
+static func distance(a: PackedFloat32Array, b: PackedFloat32Array) -> float:
+	var total := 0.0
+	for i in ACTIONS:
+		total += absf(a[i] - b[i])
+	return clampf(total * 0.5, 0.0, 1.0)
+
+static func novelty(descriptor: PackedFloat32Array, history: Array) -> float:
+	if history.is_empty():
+		return 0.0
+	var distances: Array[float] = []
+	for other: PackedFloat32Array in history:
+		distances.append(distance(descriptor, other))
+	distances.sort()
+	var n := mini(5, distances.size())
+	var total := 0.0
+	for i in n:
+		total += distances[i]
+	return total / float(n)
+
+static func remember_combo(bank: Array, candidate: Dictionary) -> void:
+	for i in bank.size():
+		var existing: Dictionary = bank[i]
+		if existing["actions"] == candidate["actions"]:
+			if Value.number(candidate["damage"]) > Value.number(existing["damage"]):
+				bank[i] = candidate.duplicate(true)
+			bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["damage"]) > Value.number(b["damage"]))
+			return
+	bank.append(candidate.duplicate(true))
+	bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["damage"]) > Value.number(b["damage"]))
+	if bank.size() > COMBO_LIMIT:
+		bank.pop_back()

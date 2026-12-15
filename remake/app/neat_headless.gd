@@ -3,6 +3,7 @@ extends SceneTree
 ## only the coordinator records results in cursor order and writes the checkpoint.
 const Opponent = preload("res://app/neat_opponent.gd")
 const Value = preload("res://core/ai/neat_value.gd")
+const Trial = preload("res://core/ai/neat_trial.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
 const MAX_STEPS := 24000
 var content: FightContent
@@ -37,37 +38,43 @@ func _run() -> void:
 	var done := 0
 	var started := Time.get_ticks_msec()
 	while limit == 0 or done < limit:
-		var count := agent.engine.population.size() - agent.engine.cursor
+		var count := (agent.engine.population.size() - agent.engine.cursor) * Trial.MATCHES - agent.engine.pending_trials.size()
 		if limit > 0:
 			count = mini(count, limit - done)
+		# Bound batch duration and checkpoint loss to one wave of workers.
+		count = mini(count, workers)
 		var match_seed := (int(agent.engine.rng.seed) + agent.engine.generation) & 0x7FFFFFFF if seed_text.is_empty() else seed_value
-		var scores: Array[float] = []
+		var scores: Array[Dictionary] = []
 		if workers == 1 or count == 1:
 			# Commit after every match, preserving deterministic resume.
-			var fitness := _evaluate(agent, match_seed)
-			if not is_finite(fitness):
+			var report := _evaluate(agent, match_seed, agent.engine.pending_trials.size())
+			if not Trial.report_valid(report):
 				printerr("NEAT headless: incomplete match; checkpoint unchanged")
 				quit(1)
 				return
-			scores.append(fitness)
+			scores.append(report)
 		else:
 			scores = _parallel(agent, match_seed, count, mini(workers, count))
 			if scores.size() != count:
 				printerr("NEAT headless: worker failure; batch not recorded")
 				quit(1)
 				return
-		for fitness in scores:
-			# The VS trainer uses FightSetup's default roster, including in workers.
-			agent.record_training_fitness(fitness, FightSetup.new().chars[1])
+		for report in scores:
+			if not agent.record_training_report(report):
+				printerr("NEAT headless: invalid report")
+				quit(1)
+				return
+			var fitness := Value.number(report["score"])
 			done += 1
 			print("%s | last %.2f | completed %d | %.2f matches/min" % [agent.status(), fitness, done, float(done) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - started))])
 		await process_frame
 	quit(0)
 
-func _evaluate(agent: Opponent, seed_value: int) -> float:
+func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary:
 	var setup := FightSetup.new()
 	setup.cpu[0] = 1
-	setup.seed = seed_value
+	setup.seed = (seed_value + trial_index * 104729) & 0x7FFFFFFF
+	setup.ai_level = trial_index * 2
 	var sim := FightSimulation.new(content, setup, RuleSet.original())
 	agent.begin_match()
 	var clock := RealtimeClock.new()
@@ -76,10 +83,10 @@ func _evaluate(agent: Opponent, seed_value: int) -> float:
 		sim.step(PackedInt32Array([0, agent.pad(sim.fight)]))
 		agent.observe(sim.fight)
 		if sim.finished and sim.fight.match_result != 0 and agent.frames > 0:
-			return agent.match_fitness(sim.fight)
+			return agent.match_report(sim.fight)
 		if sim.exit_requested:
 			break
-	return NAN
+	return {}
 
 func _write(path: String, value: Variant) -> bool:
 	var file := FileAccess.open(path, FileAccess.WRITE)
@@ -97,7 +104,7 @@ func _read(path: String) -> Variant:
 		return null
 	return file.get_var(false)
 
-func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Array[float]:
+func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Array[Dictionary]:
 	var directory := Opponent.save_directory()
 	if directory.is_empty() or DirAccess.make_dir_recursive_absolute(directory) != OK:
 		return []
@@ -115,7 +122,7 @@ func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Ar
 			failed = true
 			break
 		pids.append(pid)
-	var deadline := Time.get_ticks_msec() + 3600000
+	var deadline := Time.get_ticks_msec() + maxi(3600000, ceili(float(count) / float(workers)) * (MAX_STEPS * 17 + 60000))
 	for pid in pids:
 		while not failed and OS.is_process_running(pid):
 			if Time.get_ticks_msec() >= deadline:
@@ -135,14 +142,14 @@ func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Ar
 		else:
 			var records := result as Dictionary
 			for index: Variant in records:
-				if not index is int or merged.has(index) or not is_finite(Value.number(records[index], NAN)):
+				if not index is int or merged.has(index) or not Trial.report_valid(records[index]):
 					failed = true
 				else:
-					merged[index] = Value.number(records[index], NAN)
+					merged[index] = records[index]
 		if FileAccess.file_exists(result_path):
 			DirAccess.remove_absolute(result_path)
 	DirAccess.remove_absolute(job)
-	var scores: Array[float] = []
+	var scores: Array[Dictionary] = []
 	if failed or merged.size() != count:
 		printerr("NEAT worker logs: " + job + ".log.*")
 		return scores
@@ -151,11 +158,11 @@ func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Ar
 		if FileAccess.file_exists(log_path):
 			DirAccess.remove_absolute(log_path)
 	for i in count:
-		var index := agent.engine.cursor + i
+		var index := i
 		if not merged.has(index):
 			scores.clear()
 			return scores
-		scores.append(Value.number(merged[index], NAN))
+		scores.append(merged[index] as Dictionary)
 	return scores
 
 func _worker(job: String, index: int) -> int:
@@ -167,15 +174,17 @@ func _worker(job: String, index: int) -> int:
 	if not agent.engine.restore(data["engine"] as Dictionary):
 		return 1
 	var first := agent.engine.cursor
+	var pending := agent.engine.pending_trials.size()
 	var count := Value.integer(data["count"], -1)
 	var workers := Value.integer(data["workers"], -1)
-	if workers < 1 or index < 0 or index >= workers or count < 1 or first + count > agent.engine.population.size():
+	if workers < 1 or index < 0 or index >= workers or count < 1 or count > (agent.engine.population.size() - first) * Trial.MATCHES - pending:
 		return 1
 	var scores: Dictionary = {}
 	for i in range(index, count, workers):
-		agent.engine.cursor = first + i
-		var score := _evaluate(agent, Value.integer(data["seed"], -1))
-		if not is_finite(score):
+		var offset := pending + i
+		agent.engine.cursor = first + floori(float(offset) / float(Trial.MATCHES))
+		var report := _evaluate(agent, Value.integer(data["seed"], -1), offset % Trial.MATCHES)
+		if not Trial.report_valid(report):
 			return 1
-		scores[first + i] = score
+		scores[i] = report
 	return 0 if _write(job + ".%d" % index, scores) else 1

@@ -3,6 +3,7 @@ extends RefCounted
 ## species, fitness sharing, crossover and champion preservation. No game-state dependency.
 
 const Value = preload("res://core/ai/neat_value.gd")
+const Trial = preload("res://core/ai/neat_trial.gd")
 const INPUTS := 32
 # Keep old output/hidden IDs stable: appended observations have reserved IDs.
 const EXTRA_INPUT_BASE := 1000000
@@ -10,7 +11,7 @@ const EXTRA_INPUTS := 10
 const FEATURE_COUNT := INPUTS + EXTRA_INPUTS
 const ARCHIVE_LIMIT := 16
 const CHARACTER_LIMIT := 64
-const REVISION := 1
+const REVISION := 2
 const OUTPUTS := 31
 const FIRST_HIDDEN := INPUTS + OUTPUTS
 const SIZE := 24
@@ -30,6 +31,11 @@ var species_count := 0
 var archive: Array[Dictionary] = []
 var character_archive: Dictionary = {}
 var recovery_count := 0
+var pending_trials: Array[Dictionary] = []
+var novelty_history: Array[PackedFloat32Array] = []
+var combo_bank: Dictionary = {}
+var difficulty_stats: Dictionary = {}
+var difficulty_reference: Dictionary = {}
 var cursor := 0
 var population: Array[Dictionary] = []
 var champion: Dictionary = {}
@@ -211,14 +217,64 @@ func current() -> Dictionary:
 func best() -> Dictionary:
 	return current() if champion.is_empty() else champion
 
-func record(score: float, character: int = -1) -> void:
+## Three reports are averaged before the cursor can advance.
+func record_trial(report: Dictionary) -> bool:
+	if not Trial.report_valid(report):
+		return false
+	pending_trials.append(report.duplicate(true))
+	Trial.observe(difficulty_stats, report)
+	if pending_trials.size() < Trial.MATCHES:
+		return true
+	var descriptor := PackedFloat32Array()
+	descriptor.resize(Trial.ACTIONS)
+	var objectives := PackedFloat32Array()
+	objectives.resize(Trial.OBJECTIVES)
+	var total := 0.0
+	var candidates: Dictionary = {}
+	for r in pending_trials:
+		var adjusted := Value.number(r["score"]) + Trial.correction(difficulty_reference, Value.integer(r["group"]), Value.integer(r["level"]))
+		total += adjusted
+		var behavior: PackedFloat32Array = r["descriptor"]
+		var metrics: PackedFloat32Array = r["objectives"]
+		for i in Trial.ACTIONS:
+			descriptor[i] += behavior[i] / float(Trial.MATCHES)
+		for i in Trial.OBJECTIVES:
+			objectives[i] += metrics[i] / float(Trial.MATCHES)
+		var character := Value.integer(r["character"])
+		if not candidates.has(character):
+			candidates[character] = []
+		for c: Dictionary in (r["combos"] as Array):
+			Trial.remember_combo(candidates[character] as Array, c)
+		_remember_character(current(), character, adjusted)
+	var novelty := Trial.novelty(descriptor, novelty_history)
+	var fitness := total / float(Trial.MATCHES) + 12.0 * objectives[0] + 8.0 * objectives[1] + 5.0 * objectives[2] + 8.0 * novelty * (0.25 + 0.75 * objectives[0])
+	pending_trials.clear()
+	record(fitness, -1, objectives, descriptor, candidates)
+	return true
+
+func combo_hint(character: int, previous: int) -> int:
+	for c: Dictionary in (combo_bank.get(character, []) as Array):
+		var actions: PackedInt32Array = c["actions"]
+		if actions[0] == previous:
+			return actions[1]
+	return -1
+
+func _remember_character(genome: Dictionary, character: int, score: float) -> void:
+	if character >= 0 and character < CHARACTER_LIMIT:
+		if not character_archive.has(character) or score > Value.number((character_archive[character] as Dictionary)["score"]):
+			var donor := genome.duplicate(true)
+			donor["score"] = score
+			character_archive[character] = donor
+
+func record(score: float, character: int = -1, objectives: PackedFloat32Array = PackedFloat32Array(), descriptor: PackedFloat32Array = PackedFloat32Array(), candidates: Dictionary = {}) -> void:
 	if not is_finite(score):
 		return
 	var genome := current()
 	genome["score"] = score
-	if character >= 0 and character < CHARACTER_LIMIT:
-		if not character_archive.has(character) or score > Value.number((character_archive[character] as Dictionary)["score"]):
-			character_archive[character] = genome.duplicate(true)
+	_remember_character(genome, character, score)
+	genome["objectives"] = objectives
+	genome["descriptor"] = descriptor
+	genome["combo_candidates"] = candidates
 	if score > champion_score:
 		champion_score = score
 		champion = current().duplicate(true)
@@ -241,7 +297,7 @@ func _remember(genome: Dictionary) -> void:
 
 ## Donors share this population's innovation registry; copy matching and novel connections.
 func _transfer(parent: Dictionary, donor: Dictionary) -> Dictionary:
-	var child: Dictionary = parent.duplicate(true)
+	var child := _offspring_seed(parent)
 	var edges: Dictionary = child["edges"] as Dictionary
 	var donor_edges: Dictionary = donor["edges"] as Dictionary
 	for mark: int in donor_edges:
@@ -250,11 +306,77 @@ func _transfer(parent: Dictionary, donor: Dictionary) -> Dictionary:
 	child["score"] = 0.0
 	return child
 
+## Remove disabled, exactly zero-weight or output-disconnected links.
+## Keep innovation IDs; never prune elites.
+func _prune(genome: Dictionary) -> void:
+	var edges: Dictionary = genome["edges"] as Dictionary
+	var reachable: Dictionary = {}
+	for n in range(INPUTS, FIRST_HIDDEN):
+		reachable[n] = true
+	var changed := true
+	while changed:
+		changed = false
+		for e: Array in edges.values():
+			if Value.flag(e[3]) and Value.number(e[2]) != 0.0 and reachable.has(e[1]) and not reachable.has(e[0]):
+				reachable[e[0]] = true
+				changed = true
+	for key: Variant in edges.keys():
+		var e: Array = edges[key]
+		if not Value.flag(e[3]) or Value.number(e[2]) == 0.0 or not reachable.has(e[1]):
+			edges.erase(key)
+
+func _specialist(index: int) -> Dictionary:
+	var best_genome: Dictionary = {}
+	var best_metric := -1.0
+	for genome in population:
+		var objectives: PackedFloat32Array = genome.get("objectives", PackedFloat32Array())
+		if objectives.size() == Trial.OBJECTIVES and objectives[index] > best_metric:
+			best_genome = genome
+			best_metric = objectives[index]
+	return best_genome
+
+func _update_behavior_archives() -> void:
+	var ranked: Array[Dictionary] = []
+	for genome in population:
+		var descriptor: PackedFloat32Array = genome.get("descriptor", PackedFloat32Array())
+		if descriptor.size() == Trial.ACTIONS:
+			ranked.append({"descriptor": descriptor, "novelty": Trial.novelty(descriptor, novelty_history)})
+		var candidates: Dictionary = genome.get("combo_candidates", {})
+		for character: Variant in candidates:
+			if not combo_bank.has(character):
+				combo_bank[character] = []
+			for c: Dictionary in (candidates[character] as Array):
+				Trial.remember_combo(combo_bank[character] as Array, c)
+	ranked.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["novelty"]) > Value.number(b["novelty"]))
+	var added := 0
+	for item in ranked:
+		if added >= 4:
+			break
+		var descriptor: PackedFloat32Array = item["descriptor"]
+		var distinct := true
+		for other in novelty_history:
+			if Trial.distance(descriptor, other) < 0.025:
+				distinct = false
+				break
+		if distinct:
+			novelty_history.append(descriptor.duplicate())
+			added += 1
+			if novelty_history.size() > Trial.NOVELTY_LIMIT:
+				novelty_history.pop_front()
+	difficulty_reference = difficulty_stats.duplicate(true)
+
+func _offspring_seed(genome: Dictionary) -> Dictionary:
+	return {"edges": (genome["edges"] as Dictionary).duplicate(true), "score": 0.0}
+
 func _evolve() -> void:
 	population.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["score"]) > Value.number(b["score"]))
 	var best_genome: Dictionary = population[0]
 	var best_score := Value.number(best_genome["score"])
 	_remember(best_genome)
+	_update_behavior_archives()
+	var offense := _specialist(0)
+	var defense := _specialist(1)
+	var survival := _specialist(2)
 	var target_size := population.size()
 	if best_score > generation_best + 0.5:
 		generation_best = best_score
@@ -291,26 +413,33 @@ func _evolve() -> void:
 		total += weight
 		weights.append(total)
 	var next: Array[Dictionary] = []
-	var elite: Dictionary = population[0].duplicate(true)
-	elite["score"] = 0.0
+	var elite := _offspring_seed(population[0])
 	next.append(elite)
 	# Preserve the global champion and distinct species elites, with a bounded quota.
 	if not champion.is_empty() and _distance(champion, elite) > 0.001:
-		var preserved := champion.duplicate(true)
-		preserved["score"] = 0.0
+		var preserved := _offspring_seed(champion)
 		next.append(preserved)
 	for i in range(1, mini(species.size(), maxi(2, floori(float(target_size) / 3.0)))):
-		var species_elite: Dictionary = (species[i][0] as Dictionary).duplicate(true)
-		species_elite["score"] = 0.0
+		var species_elite := _offspring_seed(species[i][0] as Dictionary)
 		next.append(species_elite)
+	# Co-evolve specialist elites within the shared innovation registry.
+	for specialist: Dictionary in [offense, defense, survival]:
+		if specialist.is_empty():
+			continue
+		var distinct := true
+		for kept in next:
+			if _distance(specialist, kept) < 0.001:
+				distinct = false
+				break
+		if distinct:
+			next.append(_offspring_seed(specialist))
 	# Every fourth stagnant generation, inject fresh structures and an archive seed.
 	if stagnation > 0 and stagnation % 4 == 0:
 		recovery_count += 1
 		for i in maxi(2, floori(float(target_size) / 8.0)):
 			next.append(_fresh_genome())
 		if not archive.is_empty():
-			var revived := archive[rng.randi_range(0, archive.size() - 1)].duplicate(true)
-			revived["score"] = 0.0
+			var revived := _offspring_seed(archive[rng.randi_range(0, archive.size() - 1)])
 			_mutate(revived)
 			next.append(revived)
 	var donors := character_archive.keys()
@@ -325,10 +454,14 @@ func _evolve() -> void:
 		var a: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var b: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var child := _cross(a, b)
+		if not offense.is_empty() and not defense.is_empty() and rng.randf() < 0.15:
+			child = _transfer(_cross(offense, defense), defense)
 		if donors.size() >= 2 and rng.randf() < 0.20:
 			var donor: Dictionary = character_archive[donors[rng.randi_range(0, donors.size() - 1)]] as Dictionary
 			child = _transfer(child, donor)
 		_mutate(child)
+		if rng.randf() < 0.15 or (child["edges"] as Dictionary).size() >= MAX_EDGES - 2:
+			_prune(child)
 		next.append(child)
 	population = next
 	cursor = 0
@@ -336,7 +469,8 @@ func _evolve() -> void:
 
 func snapshot() -> Dictionary:
 	return {"schema": SCHEMA, "revision": REVISION, "archive": archive, "character_archive": character_archive,
-		"recovery_count": recovery_count, "threshold": threshold, "mutation_scale": mutation_scale,
+		"recovery_count": recovery_count, "pending_trials": pending_trials, "novelty_history": novelty_history,
+		"combo_bank": combo_bank, "difficulty_stats": difficulty_stats, "difficulty_reference": difficulty_reference, "threshold": threshold, "mutation_scale": mutation_scale,
 		"stagnation": stagnation, "generation_best": generation_best, "species_count": species_count,
 		"population": population, "champion": champion, "champion_score": champion_score,
 		"generation": generation, "cursor": cursor, "marks": marks, "splits": splits,
@@ -386,6 +520,21 @@ func restore(data: Dictionary) -> bool:
 	for key: Variant in saved_characters:
 		if not key is int or Value.integer(key) < 0 or Value.integer(key) >= CHARACTER_LIMIT:
 			return false
+	var saved_trials: Variant = data.get("pending_trials", [])
+	var saved_history: Variant = data.get("novelty_history", [])
+	var saved_bank: Variant = data.get("combo_bank", {})
+	if not saved_trials is Array or not saved_history is Array or not Trial.bank_valid(saved_bank):
+		return false
+	if (saved_trials as Array).size() >= Trial.MATCHES or (saved_history as Array).size() > Trial.NOVELTY_LIMIT:
+		return false
+	for report: Variant in (saved_trials as Array):
+		if not Trial.report_valid(report):
+			return false
+	for descriptor: Variant in (saved_history as Array):
+		if not Trial.vector_valid(descriptor, Trial.ACTIONS):
+			return false
+	if not Trial.stats_valid(data.get("difficulty_stats", {})) or not Trial.stats_valid(data.get("difficulty_reference", {})):
+		return false
 	var all_genomes := saved.duplicate()
 	all_genomes.append_array(saved_archive)
 	all_genomes.append_array(saved_characters.values())
@@ -397,6 +546,13 @@ func restore(data: Dictionary) -> bool:
 			return false
 		var g: Dictionary = item as Dictionary
 		if not g.get("edges") is Dictionary or not is_finite(Value.number(g.get("score"), NAN)):
+			return false
+		for key: String in ["objectives", "descriptor"]:
+			if g.has(key):
+				var length := Trial.OBJECTIVES if key == "objectives" else Trial.ACTIONS
+				if not g[key] is PackedFloat32Array or ((g[key] as PackedFloat32Array).size() != 0 and not Trial.vector_valid(g[key], length)):
+					return false
+		if g.has("combo_candidates") and not Trial.bank_valid(g["combo_candidates"]):
 			return false
 		var edges: Dictionary = g["edges"] as Dictionary
 		if edges.size() > MAX_EDGES:
@@ -421,27 +577,37 @@ func restore(data: Dictionary) -> bool:
 	generation_best = saved_best
 	stagnation = maxi(0, Value.integer(data.get("stagnation", 0)))
 	species_count = maxi(0, Value.integer(data.get("species_count", 0)))
-	population.assign(saved)
-	champion = saved_champion
+	population.assign(saved.duplicate(true))
+	champion = saved_champion.duplicate(true)
 	champion_score = Value.number(data["champion_score"])
 	generation = Value.integer(data["generation"])
 	cursor = saved_cursor
-	marks = data["marks"] as Dictionary
-	splits = data["splits"] as Dictionary
+	marks = (data["marks"] as Dictionary).duplicate(true)
+	splits = (data["splits"] as Dictionary).duplicate(true)
 	ranks = saved_ranks
 	next_node = Value.integer(data["next_node"])
 	next_mark = Value.integer(data["next_mark"])
 	rng.seed = Value.integer(data["seed"])
 	rng.state = Value.integer(data["rng_state"])
-	archive.assign(saved_archive)
+	archive.assign(saved_archive.duplicate(true))
 	character_archive = saved_characters.duplicate(true)
 	recovery_count = maxi(0, Value.integer(data.get("recovery_count", 0)))
-	if revision == 0:
-		# Fitness semantics changed; reevaluate old structures without erasing weights.
+	pending_trials.assign((saved_trials as Array).duplicate(true))
+	novelty_history.assign((saved_history as Array).duplicate(true))
+	combo_bank = (saved_bank as Dictionary).duplicate(true)
+	difficulty_stats = (data.get("difficulty_stats", {}) as Dictionary).duplicate(true)
+	difficulty_reference = (data.get("difficulty_reference", {}) as Dictionary).duplicate(true)
+	if revision < REVISION:
+		# Reevaluate structures without erasing learned weights.
 		if not champion.is_empty():
 			population[0] = champion.duplicate(true)
 		for genome in population:
 			genome["score"] = 0.0
+		for genome in archive:
+			genome["score"] = -1.0e20
+		for donor: Dictionary in character_archive.values():
+			donor["score"] = -1.0e20
+		pending_trials.clear()
 		cursor = 0
 		champion_score = -1.0e20
 		generation_best = -1.0e20
