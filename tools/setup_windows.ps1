@@ -1,4 +1,5 @@
 # Run from Setup.bat on Windows 10/11. No game data is downloaded.
+param([switch]$SelfTest)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'remake'
@@ -227,6 +228,38 @@ function Ensure-Godot {
     } finally {
         if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Recurse -Force }
     }
+}
+
+if ($SelfTest) {
+    $cases = @(
+        @{ Text = '4.8.stable.official.123abc'; Expected = '4.8.0' },
+        @{ Text = "WARNING: startup message`n4.8.1.stable.official.123abc"; Expected = '4.8.1' },
+        @{ Text = 'Godot Engine v4.8-stable'; Expected = '4.8.0' },
+        @{ Text = '4.8.0.stable.official.123abc'; Expected = '4.8.0' },
+        @{ Text = '4.8.beta1.official.123abc'; Expected = '' },
+        @{ Text = '4.7.stable.official.123abc'; Expected = '' },
+        @{ Text = '4.8.stable.mono.official.123abc'; Expected = '' },
+        @{ Text = ''; Expected = '' }
+    )
+    foreach ($case in $cases) {
+        $actual = [string](ConvertFrom-GodotVersionOutput $case.Text)
+        if ($actual -ne $case.Expected) { throw "Version regression: '$($case.Text)' returned '$actual', expected '$($case.Expected)'" }
+    }
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('tekken-godot-test-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        $nested = Join-Path $temp 'nested folder'
+        New-Item -ItemType Directory -Path $nested -Force | Out-Null
+        $name = 'Godot_v4.8-stable_win64.exe'
+        $exe = Join-Path $nested $name
+        $console = Join-Path $nested 'Godot_v4.8-stable_win64_console.exe'
+        New-Item -ItemType File -Path $exe, $console | Out-Null
+        if ((Find-ExtractedGodot $temp $name) -ne $exe) { throw 'Nested archive regression' }
+        if ((Get-GodotConsole $exe) -ne $console) { throw 'Console wrapper regression' }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+    }
+    Write-Host 'Godot installer regression checks passed.'
+    exit 0
 }
 
 try {
