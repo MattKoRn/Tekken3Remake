@@ -1,15 +1,59 @@
 # NEAT Arcade loot and offline rewards
 
-Launch using the existing NEAT Arcade shortcut. U opens/closes the global equipment screen; Tab or Left/Right switches to the current opponent profile; P cycles the preferred stat (or overall power). The offline report requires Enter, Space or a click on Continue. The fight is paused while either screen is open. Headless sessions log the report and preserve it for the next graphical launch.
+Run the existing Setup.bat and NEAT Arcade shortcut. U opens/closes equipment;
+Tab/Left/Right switches player/opponent; Up/Down selects a slot; C crafts the
+selected player item; P cycles stat priority; H shows lifetime loot and recent
+history. Mouse clicks select rows or the craft area. Enter/Space or Continue
+dismisses the offline report. These screens pause the fight. Headless sessions
+log the offline report and retain it for the next graphical launch.
 
-All eight slots are shared by the AI's fighters. Best item per slot is equipped automatically; lower or equal scored rolls are discarded. Each item has a stat affinity; a selected affinity receives a 15% score preference during automatic comparisons. The opponent's temporary equipment is rolled at each match, usually 75–125% of the arithmetic mean of player gear, with a 5% elite chance (150–250%). A live AI victory has independent 12% normal loot and 2% opponent equipment steal rolls. Offline victories are estimates derived from previous performance at 25% efficiency; their loot chance is 0.5%. No neural matches, generations or brain saves are simulated offline. Long absences are processed in aggregate; only the best candidate in each slot is retained.
+## Loot RPG
+Eight global slots automatically keep the highest-scoring item. Scores include
+base power, the existing 15% affinity preference, small rarity/affix bonuses,
+and matching-set preference. Common, Uncommon, Rare, Epic, Legendary, Mythic,
+and Divine normal-drop probabilities are 55%, 28%, 12%, 4%, 0.9%, 0.09%, and
+0.01%; rarity power multipliers are 1, 1.10, 1.25, 1.5, 1.9, 2.5, and 4.
+Uncommon and above roll up to four distinct bonus affixes: HP, ATK, DEF, REGEN,
+CRIT (each +8% stat), critical chance (+2.5 percentage points), or lifesteal
+(2.5% of damage dealt). Critical chance tops out at 35% total and lifesteal at
+25%. These affect NEAT combat only, including copied fight states.
+Rare and better have a 45% chance of a set: Iron (HP/DEF), Fury (ATK/CRIT),
+Spirit (REGEN/lifesteal). Matching 2/4/8 pieces grant cumulative 10/25/50%
+multipliers; Spirit also adds a small lifesteal bonus. Set pieces must be equipped.
+Salvaging rejected and displaced items awards 1 + rarity index materials.
+Crafting costs 12 + 8 per rarity index and increases the selected item's power
+by 15% without rerolling its attributes. Materials have a numeric safety limit;
+gear power remains log-scaled without a designed tier ceiling.
 
-Gear multipliers use base-10 logarithms rather than overflowing the original game's fixed-point health values. There is no fixed item/stat tier cap; the representation is ultimately limited by floating-point precision. Health/defence are effective health, attack modifies damage, regeneration heals during combat, and critical power applies on deterministic critical hits. The engine's normal fixed-point health bar and KO rules remain intact. The original game modes and original memory cards are not changed.
+Normal live wins have a 12% drop and independent 2% steal chance. A 5% boss
+encounter chance creates stronger opponents (150–250% mean gear power), Epic
+or better enemy metadata, a guaranteed Epic-or-better drop on victory and 20%
+steal chance. Other enemies use 75–125% mean power. After 20 live wins without
+an equipment improvement, a pity roll targets the weakest slot. Bosses are
+enhanced existing opponents, not new fighter models.
 
-The separate save file is `Documents/Tekken3/neat_loot_v1.json` (or the existing configured NEAT save directory). It contains gear, XP, counters, timestamps and the pending offline result. It is not a neural checkpoint. Use one persistent instance at a time, as the original NEAT save system also expects. The existing Setup.bat and shortcut continue to work. `--neat-fresh` does not read or write loot saves.
+Offline estimates use previous win rate at 25% efficiency and 0.75% drop
+chance per estimated victory. Rarity counts and salvage are aggregated by slot
+and rarity, with one representative maximum roll per group; affixes and sets
+are sampled, not exhaustively optimized. No neural matches, generations or
+brain saves are simulated offline. Reports include rare-or-better drops,
+materials, and power changes. Offline time has no designed duration cap.
 
-Smoke test (from repository root, with Godot available and the project imported):
+## Persistence
+The existing Documents/Tekken3/neat_loot_v1.json (or configured NEAT save
+directory) retains its filename. Version 1 power, affinity, XP, counters and
+pending report migrate to version 2 with neutral metadata. Before migration,
+the original document is copied to neat_loot_v1.json.pre-rpg.bak, which is
+never intentionally replaced. Unknown or invalid saves disable loot writes;
+the user can recover manually. Atomic writes use SaveStore and full float
+precision. Use one persistent instance at a time. --neat-fresh does not read
+or write loot saves. Brain checkpoints and original game memory cards are
+unchanged. Older game versions cannot read the version 2 file; the migration
+backup remains available.
+
+## Smoke test
 ```
 godot --headless --path remake --script res://tests/neat_loot_smoke.gd
 ```
-The test does not construct a neural agent or access any brain files. Windows Setup runs it automatically alongside the existing NEAT smoke test before creating shortcuts.
+Windows Setup runs this and the existing NEAT smoke test before creating
+shortcuts. The loot test does not construct a neural agent or open brain files.

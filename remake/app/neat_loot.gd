@@ -9,13 +9,34 @@ const SUFFIXES: Array[String] = ["", "K", "M", "B", "T", "QA", "QI", "SX", "SP",
 const AFFINITIES: Array[String] = ["HP", "ATK", "DEF", "REGEN", "CRIT"]
 const STEAL_CHANCE := 0.02
 const LIVE_DROP_CHANCE := 0.12
-const OFFLINE_DROP_CHANCE := 0.005
+const OFFLINE_DROP_CHANCE := 0.0075
+const RARITIES: Array[String] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "DIVINE"]
+const RARITY_WEIGHTS: Array[float] = [0.55, 0.28, 0.12, 0.04, 0.009, 0.0009, 0.0001]
+const RARITY_FACTORS: Array[float] = [1.0, 1.10, 1.25, 1.5, 1.9, 2.5, 4.0]
+const SETS: Array[String] = ["IRON", "FURY", "SPIRIT"]
+const BONUS_NAMES: Array[String] = ["HP", "ATK", "DEF", "REGEN", "CRIT", "CHANCE", "DRAIN"]
+const PITY_WINS := 20
+const MATERIAL_LIMIT := 9000000000000000
+const HISTORY_LIMIT := 12
 const OFFLINE_EFFICIENCY := 0.25
 const HEARTBEAT_MS := 30000
 var gear := PackedFloat64Array()
 var enemy := PackedFloat64Array()
 var gear_affix := PackedInt32Array()
 var enemy_affix := PackedInt32Array()
+var gear_rarity := PackedInt32Array()
+var enemy_rarity := PackedInt32Array()
+var gear_bonus := PackedInt32Array()
+var enemy_bonus := PackedInt32Array()
+var gear_set := PackedInt32Array()
+var enemy_set := PackedInt32Array()
+var materials := 0
+var crafted := 0
+var boss_wins := 0
+var boss := false
+var dry_wins := 0
+var history: Array[String] = []
+var rarity_drops := PackedInt64Array()
 var priority := -1
 var rng := RandomNumberGenerator.new()
 var experience := -1.0
@@ -41,6 +62,15 @@ func _init(seed_value: int, directory: String = "") -> void:
 	for i in SLOTS.size():
 		gear_affix[i] = i % AFFINITIES.size()
 		enemy_affix[i] = i % AFFINITIES.size()
+	gear_rarity.resize(SLOTS.size())
+	enemy_rarity.resize(SLOTS.size())
+	gear_bonus.resize(SLOTS.size())
+	enemy_bonus.resize(SLOTS.size())
+	gear_set.resize(SLOTS.size())
+	enemy_set.resize(SLOTS.size())
+	gear_set.fill(-1)
+	enemy_set.fill(-1)
+	rarity_drops.resize(RARITIES.size())
 	last_match_tick = Time.get_ticks_msec()
 	if directory.is_empty():
 		return
@@ -53,6 +83,20 @@ func _init(seed_value: int, directory: String = "") -> void:
 		save_error = true
 		Log.warning("NEAT loot: unreadable save; persistence disabled")
 		return
+	# Preserve the exact legacy document before first migration. Never overwrite this backup.
+	if exists and Value.integer(data.get("version", 0), 0) == 1:
+		var backup := path + ".pre-rpg.bak"
+		if not FileAccess.file_exists(backup):
+			var original := path
+			if FileAccess.file_exists(path + ".tmp"):
+				var temp_data: Variant = JSON.parse_string(FileAccess.get_file_as_string(path + ".tmp"))
+				if temp_data is Dictionary and temp_data == data:
+					original = path + ".tmp"
+			if not SaveStore.write_text(backup, FileAccess.get_file_as_string(original)):
+				path = ""
+				save_error = true
+				Log.warning("NEAT loot: legacy backup failed; persistence disabled")
+				return
 	var now := int(Time.get_unix_time_from_system())
 	var before := _snapshot()
 	if last_seen > 0 and now > last_seen:
@@ -117,11 +161,11 @@ static func elapsed_text(seconds: int) -> String:
 ## HP and defence represent effective health in the original fixed-size health bar.
 static func stats(items: PackedFloat64Array, affixes := PackedInt32Array()) -> PackedFloat64Array:
 	var result := PackedFloat64Array([
-		(items[0] + items[1]) * 0.5, # health
-		(items[2] + items[4]) * 0.5, # attack
-		(items[1] + items[3]) * 0.5, # defence
-		(items[5] + items[6]) * 0.5, # regeneration
-		(items[4] + items[7]) * 0.5, # critical power
+		items[0] * 0.5 + items[1] * 0.5, # health
+		items[2] * 0.5 + items[4] * 0.5, # attack
+		items[1] * 0.5 + items[3] * 0.5, # defence
+		items[5] * 0.5 + items[6] * 0.5, # regeneration
+		items[4] * 0.5 + items[7] * 0.5, # critical power
 	])
 	if affixes.size() == items.size():
 		for i in items.size():
@@ -130,22 +174,97 @@ static func stats(items: PackedFloat64Array, affixes := PackedInt32Array()) -> P
 				result[affinity] += maxf(0.0, items[i]) * 0.0125
 	return result
 
+static func set_counts(sets: PackedInt32Array) -> PackedInt32Array:
+	var counts := PackedInt32Array([0, 0, 0])
+	for kind in sets:
+		if kind >= 0 and kind < counts.size():
+			counts[kind] += 1
+	return counts
+
+static func profile(items: PackedFloat64Array, affinities: PackedInt32Array, bonuses: PackedInt32Array, sets: PackedInt32Array) -> PackedFloat64Array:
+	var result := stats(items, affinities)
+	result.append(0.0) # additional critical probability
+	result.append(0.0) # lifesteal fraction
+	for mask in bonuses:
+		for bit in BONUS_NAMES.size():
+			if mask & (1 << bit):
+				if bit < 5:
+					result[bit] += log10(1.08)
+				elif bit == 5:
+					result[5] += 0.025
+				else:
+					result[6] += 0.025
+	var counts := set_counts(sets)
+	for kind in counts.size():
+		var bonus := 0.0
+		if counts[kind] >= 2:
+			bonus += log10(1.10)
+		if counts[kind] >= 4:
+			bonus += log10(1.25)
+		if counts[kind] >= 8:
+			bonus += log10(1.50)
+		match kind:
+			0:
+				result[0] += bonus
+				result[2] += bonus
+			1:
+				result[1] += bonus
+				result[4] += bonus
+			2:
+				result[3] += bonus
+				if bonus > 0.0:
+					result[6] += bonus * 0.2
+	result[5] = minf(result[5], 0.30)
+	result[6] = minf(result[6], 0.25)
+	return result
+
+func roll_rarity() -> int:
+	var roll := rng.randf()
+	var cumulative := 0.0
+	for tier in RARITY_WEIGHTS.size():
+		cumulative += RARITY_WEIGHTS[tier]
+		if roll < cumulative:
+			return tier
+	return RARITIES.size() - 1
+
+func roll_bonus(tier: int) -> int:
+	var mask := 0
+	var wanted := mini(4, 1 + tier / 2) if tier > 0 else 0
+	while _bit_count(mask) < wanted:
+		mask |= 1 << rng.randi_range(0, BONUS_NAMES.size() - 1)
+	return mask
+
+static func _bit_count(mask: int) -> int:
+	var count := 0
+	for bit in BONUS_NAMES.size():
+		if mask & (1 << bit):
+			count += 1
+	return count
+
+func roll_set(tier: int) -> int:
+	return rng.randi_range(0, SETS.size() - 1) if tier >= 2 and rng.randf() < 0.45 else -1
+
 func new_enemy() -> void:
 	var average := mean_power(gear)
-	var elite := rng.randf() < 0.05
+	boss = rng.randf() < 0.05
 	for i in SLOTS.size():
-		var factor := rng.randf_range(1.5, 2.5) if elite else rng.randf_range(0.75, 1.25)
+		var factor := rng.randf_range(1.5, 2.5) if boss else rng.randf_range(0.75, 1.25)
 		enemy[i] = average + log10(factor)
 		enemy_affix[i] = rng.randi_range(0, AFFINITIES.size() - 1)
+		enemy_rarity[i] = maxi(3, roll_rarity()) if boss else roll_rarity()
+		enemy_bonus[i] = roll_bonus(enemy_rarity[i])
+		enemy_set[i] = roll_set(enemy_rarity[i])
 	last_match_tick = Time.get_ticks_msec()
 
 func apply_profile(f: FightState) -> void:
-	var a := stats(gear, gear_affix)
-	var b := stats(enemy, enemy_affix)
+	var a := profile(gear, gear_affix, gear_bonus, gear_set)
+	var b := profile(enemy, enemy_affix, enemy_bonus, enemy_set)
 	f.loot_attack = PackedFloat64Array([a[1], b[1]])
-	f.loot_guard = PackedFloat64Array([(a[0] + a[2]) * 0.5, (b[0] + b[2]) * 0.5])
+	f.loot_guard = PackedFloat64Array([a[0] * 0.5 + a[2] * 0.5, b[0] * 0.5 + b[2] * 0.5])
 	f.loot_critical = PackedFloat64Array([a[4], b[4]])
 	f.loot_regen = PackedFloat64Array([a[3], b[3]])
+	f.loot_critical_chance = PackedFloat64Array([a[5], b[5]])
+	f.loot_lifesteal = PackedFloat64Array([a[6], b[6]])
 
 func regenerate(f: FightState) -> void:
 	if f.round_state != RoundState.FIGHT or f.paused_player != 0 or f.loot_regen.size() != 2:
@@ -172,18 +291,87 @@ func cycle_priority() -> void:
 		priority = -1
 	heartbeat(true)
 
-func offer(slot: int, power: float, affinity: int = -1) -> bool:
-	if slot < 0 or slot >= gear.size() or not is_finite(power) or power < 0.0:
+func item_score(slot: int, power: float, affinity: int, tier: int, mask: int, set_id: int) -> float:
+	var result := score(power, affinity) + float(tier) * 0.008 + float(_bit_count(mask)) * 0.012
+	if set_id >= 0:
+		var counts := set_counts(gear_set)
+		if gear_set[slot] == set_id:
+			counts[set_id] -= 1
+		result += 0.008 * float(counts[set_id])
+	return result
+
+func add_materials(amount: int) -> void:
+	materials += mini(maxi(0, amount), MATERIAL_LIMIT - materials)
+
+func remember(message: String) -> void:
+	history.push_front(message)
+	if history.size() > HISTORY_LIMIT:
+		history.resize(HISTORY_LIMIT)
+
+func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int = 0, set_id: int = -1, source: String = "DROP", track: bool = true) -> bool:
+	if slot < 0 or slot >= gear.size() or not is_finite(power) or power < 0.0 or tier < 0 or tier >= RARITIES.size() or mask < 0 or mask >= (1 << BONUS_NAMES.size()) or set_id < -1 or set_id >= SETS.size():
 		discarded += 1
 		return false
 	var kind := slot % AFFINITIES.size() if affinity < 0 or affinity >= AFFINITIES.size() else affinity
-	if score(power, kind) > score(gear[slot], gear_affix[slot]):
+	if track:
+		rarity_drops[tier] += 1
+	if item_score(slot, power, kind, tier, mask, set_id) > item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot], gear_bonus[slot], gear_set[slot]):
+		if gear[slot] > 0.0 or gear_bonus[slot] != 0 or gear_rarity[slot] > 0:
+			add_materials(1 + gear_rarity[slot])
 		gear[slot] = power
 		gear_affix[slot] = kind
+		gear_rarity[slot] = tier
+		gear_bonus[slot] = mask
+		gear_set[slot] = set_id
 		equipped += 1
+		remember(source + " " + SLOTS[slot] + " " + RARITIES[tier])
 		return true
 	discarded += 1
+	add_materials(1 + tier)
 	return false
+
+func craft_cost(slot: int) -> int:
+	if slot < 0 or slot >= SLOTS.size():
+		return MATERIAL_LIMIT
+	return 12 + 8 * gear_rarity[slot]
+
+func craft(slot: int) -> bool:
+	if slot < 0 or slot >= SLOTS.size():
+		return false
+	var cost := craft_cost(slot)
+	var improved := gear[slot] + log10(1.15)
+	if materials < cost or not is_finite(improved) or improved <= gear[slot]:
+		return false
+	materials -= cost
+	gear[slot] = improved
+	crafted += 1
+	remember("CRAFT " + SLOTS[slot])
+	heartbeat(true)
+	return true
+
+func weakest_slot() -> int:
+	var slot := 0
+	for i in range(1, SLOTS.size()):
+		if gear[i] < gear[slot]:
+			slot = i
+	return slot
+
+func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) -> bool:
+	var slot := weakest_slot() if guaranteed else rng.randi_range(0, SLOTS.size() - 1)
+	var tier := maxi(minimum_tier, roll_rarity())
+	var power := maxf(0.0, average + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier]))
+	var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
+	var mask := roll_bonus(tier)
+	var set_id := roll_set(tier)
+	if guaranteed:
+		# Outscore even the previous item's preferred affinity and set synergy.
+		power = maxf(power, gear[slot] + 0.25)
+		affinity = gear_affix[slot]
+		tier = maxi(tier, gear_rarity[slot])
+		mask |= gear_bonus[slot]
+		if gear_set[slot] >= 0:
+			set_id = gear_set[slot]
+	return offer(slot, power, affinity, tier, mask, set_id, "PITY" if guaranteed else ("BOSS" if boss else "DROP"))
 
 func add_experience(log_amount: float) -> void:
 	experience = log_amount if experience < 0.0 else log_add(experience, log_amount)
@@ -194,15 +382,25 @@ func record_result(won: bool) -> void:
 	live_matches += 1
 	if won:
 		live_wins += 1
+		dry_wins += 1
 		var average := mean_power(gear)
 		add_experience(average + 2.0)
-		if rng.randf() < LIVE_DROP_CHANCE:
-			offer(rng.randi_range(0, SLOTS.size() - 1), average + log10(rng.randf_range(0.7, 1.4)), rng.randi_range(0, AFFINITIES.size() - 1))
-		if rng.randf() < STEAL_CHANCE:
+		var improved := false
+		if boss:
+			boss_wins += 1
+			improved = roll_drop(average, 3)
+		elif rng.randf() < LIVE_DROP_CHANCE:
+			improved = roll_drop(average)
+		if rng.randf() < (0.20 if boss else STEAL_CHANCE):
 			var slot := rng.randi_range(0, SLOTS.size() - 1)
 			stolen += 1
-			offer(slot, enemy[slot], enemy_affix[slot])
+			var accepted := offer(slot, maxf(0.0, enemy[slot]), enemy_affix[slot], enemy_rarity[slot], enemy_bonus[slot], enemy_set[slot], "STEAL")
+			improved = improved or accepted
 			Log.info("NEAT loot: stole opponent " + SLOTS[slot])
+		if not improved and dry_wins >= PITY_WINS:
+			improved = roll_drop(average, 2, true)
+		if improved:
+			dry_wins = 0
 	heartbeat(true)
 
 ## Exact small samples, efficient Poisson/normal approximation for huge absences.
@@ -232,54 +430,70 @@ func binomial(n: int, p: float) -> int:
 func offline(seconds: int) -> Dictionary:
 	var average := mean_power(gear)
 	var win_rate := (float(live_wins) + 1.0) / (float(live_matches) + 2.0)
-	var wins := floori(float(seconds) / match_seconds * OFFLINE_EFFICIENCY * win_rate)
+	var wins := floori(float(maxi(0, seconds)) / match_seconds * OFFLINE_EFFICIENCY * win_rate)
 	var drops := binomial(wins, OFFLINE_DROP_CHANCE)
 	var xp := -1.0
 	if wins > 0:
 		xp = average + 2.0 + log10(float(wins))
 		add_experience(xp)
+	var materials_before := materials
 	var remaining := drops
 	var upgrades := 0
+	var rare_drops := 0
 	var best := -1.0
 	var best_slot := -1
-	# Allocate drops by slot and sample the maximum of each slot's rolls in O(8).
-	# Every other item in that slot is discarded by the same best-item rule.
+	var best_tier := 0
+	# Bounded work: split by slot and rarity, sample one maximum per group.
+	# Affix and set on the representative are random, not exhaustive optimizers.
 	for slot in SLOTS.size():
 		var count := remaining if slot == SLOTS.size() - 1 else binomial(remaining, 1.0 / float(SLOTS.size() - slot))
 		remaining -= count
 		if count == 0:
 			continue
 		var left := count
-		var chosen_power := -INF
-		var chosen_affix := -1
-		for affinity in AFFINITIES.size():
-			var number := left if affinity == AFFINITIES.size() - 1 else binomial(left, 1.0 / float(AFFINITIES.size() - affinity))
+		var weight_left := 1.0
+		var salvage := 0
+		var chosen: Dictionary = {}
+		var chosen_score := -INF
+		for tier in RARITIES.size():
+			var number := left if tier == RARITIES.size() - 1 else binomial(left, clampf(RARITY_WEIGHTS[tier] / weight_left, 0.0, 1.0))
 			left -= number
+			weight_left -= RARITY_WEIGHTS[tier]
 			if number == 0:
 				continue
-			var factor := 0.7 + 0.7 * pow(rng.randf(), 1.0 / float(number))
-			var power := average + log10(factor)
+			rarity_drops[tier] += number
+			if tier >= 2:
+				rare_drops += number
+			salvage += number * (1 + tier)
+			var factor := (0.7 + 0.7 * pow(rng.randf(), 1.0 / float(number))) * RARITY_FACTORS[tier]
+			var power := maxf(0.0, average + log10(factor))
+			var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
+			var mask := roll_bonus(tier)
+			var set_id := roll_set(tier)
 			if best_slot < 0 or power > best:
 				best = power
 				best_slot = slot
-			if power >= 0.0 and (chosen_affix < 0 or score(power, affinity) > score(chosen_power, chosen_affix)):
-				chosen_power = power
-				chosen_affix = affinity
-		if chosen_affix >= 0:
-			if offer(slot, chosen_power, chosen_affix):
+				best_tier = tier
+			var candidate_score := item_score(slot, power, affinity, tier, mask, set_id)
+			if chosen.is_empty() or candidate_score > chosen_score:
+				chosen_score = candidate_score
+				chosen = {"power": power, "affinity": affinity, "tier": tier, "mask": mask, "set": set_id}
+		if not chosen.is_empty():
+			var tier := int(chosen["tier"])
+			if offer(slot, float(chosen["power"]), int(chosen["affinity"]), tier, int(chosen["mask"]), int(chosen["set"]), "OFFLINE", false):
 				upgrades += 1
 			discarded += count - 1
-		else:
-			discarded += count
+			add_materials(salvage - (1 + tier))
 	return {"seconds": seconds, "wins": wins, "drops": drops, "upgrades": upgrades,
 		"discarded": drops - upgrades, "xp": xp, "best": best, "slot": best_slot,
-		"before": average, "after": mean_power(gear)}
+		"before": average, "after": mean_power(gear), "materials": materials - materials_before,
+		"rare_drops": rare_drops, "best_tier": best_tier}
 
 func merge_report(report: Dictionary) -> void:
 	if pending.is_empty():
 		pending = report
 		return
-	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded"]:
+	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "materials", "rare_drops"]:
 		pending[key] = Value.integer(pending.get(key, 0), 0) + Value.integer(report.get(key, 0), 0)
 	var xp := Value.number(report.get("xp", -1.0), -1.0)
 	var old_xp := Value.number(pending.get("xp", -1.0), -1.0)
@@ -288,6 +502,7 @@ func merge_report(report: Dictionary) -> void:
 	if Value.integer(report.get("slot", -1), -1) >= 0 and (Value.integer(pending.get("slot", -1), -1) < 0 or Value.number(report.get("best", -1.0), -1.0) > Value.number(pending.get("best", -1.0), -1.0)):
 		pending["best"] = report["best"]
 		pending["slot"] = report["slot"]
+		pending["best_tier"] = report.get("best_tier", 0)
 	pending["after"] = report["after"]
 
 func acknowledge() -> void:
@@ -306,12 +521,22 @@ func heartbeat(force: bool = false) -> void:
 		save_error = true
 
 func _snapshot() -> Dictionary:
-	return {"version": 1, "gear": Array(gear), "affixes": Array(gear_affix), "priority": priority, "experience": experience, "live_matches": live_matches,
+	return {"version": 2, "rarities": Array(gear_rarity), "bonuses": Array(gear_bonus), "sets": Array(gear_set),
+		"materials": materials, "crafted": crafted, "boss_wins": boss_wins, "dry_wins": dry_wins,
+		"history": history.duplicate(), "rarity_drops": Array(rarity_drops), "gear": Array(gear), "affixes": Array(gear_affix), "priority": priority, "experience": experience, "live_matches": live_matches,
 		"live_wins": live_wins, "match_seconds": match_seconds, "equipped": equipped, "discarded": discarded,
 		"stolen": stolen, "last_seen": last_seen, "pending": pending.duplicate(true)}
 
+static func _exact_integer(value: Variant, fallback: int) -> int:
+	if value is float:
+		var number := float(value)
+		if not is_finite(number) or floor(number) != number:
+			return fallback
+	return Value.integer(value, fallback)
+
 func _restore(data: Dictionary) -> bool:
-	if Value.integer(data.get("version", 0), 0) != 1:
+	var version := _exact_integer(data.get("version", 0), 0)
+	if version != 1 and version != 2:
 		return false
 	var raw: Variant = data.get("gear")
 	if not raw is Array:
@@ -344,8 +569,74 @@ func _restore(data: Dictionary) -> bool:
 		if kind < 0 or kind >= AFFINITIES.size():
 			return false
 		restored_affixes.append(kind)
+	# Validate all new fields before changing any live equipment or counters.
+	var tiers := PackedInt32Array()
+	var masks := PackedInt32Array()
+	var sets := PackedInt32Array()
+	var drop_counts := PackedInt64Array()
+	var restored_history: Array[String] = []
+	tiers.resize(SLOTS.size())
+	masks.resize(SLOTS.size())
+	sets.resize(SLOTS.size())
+	sets.fill(-1)
+	drop_counts.resize(RARITIES.size())
+	var restored_materials := 0
+	var restored_crafted := 0
+	var restored_boss_wins := 0
+	var restored_dry := 0
+	if version == 2:
+		var raw_tiers: Variant = data.get("rarities")
+		var raw_masks: Variant = data.get("bonuses")
+		var raw_sets: Variant = data.get("sets")
+		var raw_counts: Variant = data.get("rarity_drops")
+		var raw_history: Variant = data.get("history")
+		if not raw_tiers is Array or not raw_masks is Array or not raw_sets is Array or not raw_counts is Array or not raw_history is Array:
+			return false
+		var tier_items := raw_tiers as Array
+		var mask_items := raw_masks as Array
+		var set_items := raw_sets as Array
+		var count_items := raw_counts as Array
+		var history_items := raw_history as Array
+		if tier_items.size() != SLOTS.size() or mask_items.size() != SLOTS.size() or set_items.size() != SLOTS.size() or count_items.size() != RARITIES.size() or history_items.size() > HISTORY_LIMIT:
+			return false
+		for i in SLOTS.size():
+			var tier := _exact_integer(tier_items[i], -1)
+			var mask := _exact_integer(mask_items[i], -1)
+			var set_id := _exact_integer(set_items[i], -2)
+			if tier < 0 or tier >= RARITIES.size() or mask < 0 or mask >= (1 << BONUS_NAMES.size()) or set_id < -1 or set_id >= SETS.size():
+				return false
+			tiers[i] = tier
+			masks[i] = mask
+			sets[i] = set_id
+		for i in RARITIES.size():
+			var count := _exact_integer(count_items[i], -1)
+			if count < 0:
+				return false
+			drop_counts[i] = count
+		for entry: Variant in history_items:
+			if not entry is String:
+				return false
+			var message := str(entry)
+			if message.length() > 80:
+				return false
+			restored_history.append(message)
+		restored_materials = _exact_integer(data.get("materials"), -1)
+		restored_crafted = _exact_integer(data.get("crafted"), -1)
+		restored_boss_wins = _exact_integer(data.get("boss_wins"), -1)
+		restored_dry = _exact_integer(data.get("dry_wins"), -1)
+		if restored_materials < 0 or restored_materials > MATERIAL_LIMIT or restored_crafted < 0 or restored_boss_wins < 0 or restored_dry < 0:
+			return false
 	gear = values
 	gear_affix = restored_affixes
+	gear_rarity = tiers
+	gear_bonus = masks
+	gear_set = sets
+	rarity_drops = drop_counts
+	history = restored_history
+	materials = restored_materials
+	crafted = restored_crafted
+	boss_wins = restored_boss_wins
+	dry_wins = restored_dry
 	priority = clampi(Value.integer(data.get("priority", -1), -1), -1, AFFINITIES.size() - 1)
 	experience = xp
 	live_matches = maxi(0, Value.integer(data.get("live_matches", 0), 0))
@@ -361,4 +652,4 @@ func _restore(data: Dictionary) -> bool:
 func save() -> bool:
 	if path.is_empty():
 		return false
-	return SaveStore.write_text(path, JSON.stringify(_snapshot()))
+	return SaveStore.write_text(path, JSON.stringify(_snapshot(), "", true, true))

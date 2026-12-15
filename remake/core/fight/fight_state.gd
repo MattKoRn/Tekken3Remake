@@ -71,6 +71,8 @@ var loot_attack := PackedFloat64Array()
 var loot_guard := PackedFloat64Array()
 var loot_critical := PackedFloat64Array()
 var loot_regen := PackedFloat64Array()
+var loot_critical_chance := PackedFloat64Array()
+var loot_lifesteal := PackedFloat64Array()
 var no_damage := 0                          ## 0x800958A0
 var ko_started := 0                         ## 0x800958BC
 var replay_playing := 0                     ## 0x800958C8
@@ -262,6 +264,8 @@ func copy_state_from(src: FightState, memo: StateCopy) -> void:
 	loot_guard = src.loot_guard.duplicate()
 	loot_critical = src.loot_critical.duplicate()
 	loot_regen = src.loot_regen.duplicate()
+	loot_critical_chance = src.loot_critical_chance.duplicate()
+	loot_lifesteal = src.loot_lifesteal.duplicate()
 	no_damage = src.no_damage
 	ko_started = src.ko_started
 	replay_playing = src.replay_playing

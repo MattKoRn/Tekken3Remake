@@ -6,6 +6,9 @@ var loot: Loot
 var picture: Texture2D
 var showing_menu := false
 var opponent_page := false
+var detail_page := false
+var selected_slot := 0
+const RARITY_COLORS: Array[Color] = [Color.WHITE, Color.GREEN, Color.DODGER_BLUE, Color.MEDIUM_PURPLE, Color.ORANGE, Color.HOT_PINK, Color.GOLD]
 
 func setup(hud_data: HudData, backdrop: Texture2D, model: Loot) -> void:
 	setup_canvas(hud_data)
@@ -18,6 +21,7 @@ func toggle() -> void:
 		return
 	showing_menu = not showing_menu
 	opponent_page = false
+	detail_page = false
 	visible = showing_menu
 	redraw()
 
@@ -39,8 +43,22 @@ func handle(event: InputEvent) -> bool:
 			loot.cycle_priority()
 			redraw()
 			return true
+		if visible and loot.pending.is_empty() and key.keycode == KEY_H:
+			detail_page = not detail_page
+			redraw()
+			return true
+		if visible and loot.pending.is_empty() and key.keycode in [KEY_UP, KEY_DOWN]:
+			selected_slot = posmod(selected_slot + (1 if key.keycode == KEY_DOWN else -1), Loot.SLOTS.size())
+			redraw()
+			return true
+		if visible and loot.pending.is_empty() and key.keycode == KEY_C:
+			if not opponent_page and not detail_page:
+				loot.craft(selected_slot)
+			redraw()
+			return true
 		if visible and loot.pending.is_empty() and key.keycode in [KEY_TAB, KEY_LEFT, KEY_RIGHT]:
 			opponent_page = not opponent_page
+			detail_page = false
 			redraw()
 			return true
 	var click := event as InputEventMouseButton
@@ -49,7 +67,15 @@ func handle(event: InputEvent) -> bool:
 			if r(42, 408, 284, 40).has_point(click.position):
 				close_report()
 		else:
-			opponent_page = not opponent_page
+			if r(25, 108, 318, 144).has_point(click.position) and not detail_page:
+				for i in Loot.SLOTS.size():
+					if r(25, 108 + 18 * i, 318, 18).has_point(click.position):
+						selected_slot = i
+			elif r(25, 418, 150, 17).has_point(click.position) and not opponent_page and not detail_page:
+				loot.craft(selected_slot)
+			else:
+				opponent_page = not opponent_page
+				detail_page = false
 			redraw()
 		return true
 	return false
@@ -74,27 +100,70 @@ func _draw() -> void:
 	fill(15, 40, 338, 414, Color(0.02, 0.02, 0.08, 0.88))
 	if not loot.pending.is_empty():
 		_draw_report()
+	elif detail_page:
+		_draw_history()
 	else:
 		_draw_equipment()
 
 func _draw_equipment() -> void:
 	_bar(51)
-	centred("OPPONENT EQUIPMENT" if opponent_page else "NEAT EQUIPMENT", 1, 6, 184, 54)
+	centred("LEGENDARY OPPONENT" if opponent_page and loot.boss else ("OPPONENT GEAR" if opponent_page else "NEAT EQUIPMENT"), 1, 6, 184, 54)
 	var items := loot.enemy if opponent_page else loot.gear
 	var affinities := loot.enemy_affix if opponent_page else loot.gear_affix
-	_pair("AVERAGE POWER", Loot.format_power(Loot.mean_power(items)), 87)
+	var tiers := loot.enemy_rarity if opponent_page else loot.gear_rarity
+	var masks := loot.enemy_bonus if opponent_page else loot.gear_bonus
+	var sets := loot.enemy_set if opponent_page else loot.gear_set
+	_pair("AVERAGE POWER", Loot.format_power(Loot.mean_power(items)), 85)
 	for i in Loot.SLOTS.size():
-		_pair(Loot.SLOTS[i] + " " + Loot.AFFINITIES[affinities[i]], Loot.format_power(items[i]), 114 + 19 * i)
-	var stat := Loot.stats(items, affinities)
-	var names: Array[String] = ["HEALTH", "ATTACK", "DEFENCE", "REGEN", "CRITICAL"]
-	for i in names.size():
-		_pair(names[i], Loot.format_power(stat[i]), 278 + 19 * i)
-	_pair("EXPERIENCE", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 380)
-	centred("AUTO EQUIP / DISCARD ON", 0, 6, 184, 400)
-	centred("P PRIORITY: " + ("POWER" if loot.priority < 0 else Loot.AFFINITIES[loot.priority]), 0, 6, 184, 415)
-	centred("U CLOSE   TAB SWITCH", 0, 7, 184, 433)
+		var y := 108 + 18 * i
+		if i == selected_slot:
+			fill(25, y, 318, 18, Color(0.25, 0.26, 0.42, 0.9))
+		fill(27, y + 3, 5, 12, RARITY_COLORS[tiers[i]])
+		text(Loot.SLOTS[i] + " " + Loot.AFFINITIES[affinities[i]], 0, 6, 37, y)
+		var value := Loot.format_power(items[i])
+		text(value, 0, 7, 341 - text_width(value, 0), y)
+	var detail := Loot.RARITIES[tiers[selected_slot]]
+	if sets[selected_slot] >= 0:
+		detail += " " + Loot.SETS[sets[selected_slot]]
+	centred(detail, 0, 7, 184, 254)
+	var names: Array[String] = []
+	for bit in Loot.BONUS_NAMES.size():
+		if masks[selected_slot] & (1 << bit):
+			names.append(Loot.BONUS_NAMES[bit])
+	centred("AFFIX " + ("NONE" if names.is_empty() else " ".join(PackedStringArray(names))), 0, 6, 184, 270)
+	var stat := Loot.profile(items, affinities, masks, sets)
+	_pair("HP", Loot.format_power(stat[0]), 286)
+	_pair("ATK", Loot.format_power(stat[1]), 301)
+	_pair("DEF", Loot.format_power(stat[2]), 316)
+	_pair("REGEN", Loot.format_power(stat[3]), 331)
+	_pair("CRIT", Loot.format_power(stat[4]), 346)
+	centred("CRIT %d DRAIN %d PCT" % [roundi((0.05 + stat[5]) * 100), roundi(stat[6] * 100)], 0, 6, 184, 361)
+	var counts := Loot.set_counts(sets)
+	centred("IRON %d FURY %d SPIRIT %d" % [counts[0], counts[1], counts[2]], 0, 6, 184, 376)
+	_pair("MATERIALS", str(loot.materials), 391)
+	centred("P PRIORITY " + ("POWER" if loot.priority < 0 else Loot.AFFINITIES[loot.priority]), 0, 6, 184, 403)
+	centred("C CRAFT %d" % loot.craft_cost(selected_slot) if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
+	if not opponent_page:
+		text("UP DOWN SLOT", 0, 6, 205, 420)
+	centred("U CLOSE TAB SWITCH H HISTORY", 0, 7, 184, 435)
 	if loot.save_error:
 		centred("LOOT SAVE ERROR", 0, 7, 184, 446)
+
+func _draw_history() -> void:
+	_bar(51)
+	centred("LOOT HISTORY", 1, 6, 184, 54)
+	_pair("EQUIPPED / SALVAGED", "%d / %d" % [loot.equipped, loot.discarded], 83)
+	_pair("CRAFTS / BOSS WINS", "%d / %d" % [loot.crafted, loot.boss_wins], 100)
+	_pair("STEALS / PITY", "%d / %d" % [loot.stolen, loot.dry_wins], 117)
+	_pair("EXPERIENCE", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 134)
+	for i in Loot.RARITIES.size():
+		fill(27, 155 + 16 * i, 5, 12, RARITY_COLORS[i])
+		text(Loot.RARITIES[i], 0, 6, 37, 155 + 16 * i)
+		var count := str(loot.rarity_drops[i])
+		text(count, 0, 7, 341 - text_width(count, 0), 155 + 16 * i)
+	for i in mini(8, loot.history.size()):
+		centred(loot.history[i], 0, 7, 184, 272 + 17 * i)
+	centred("H BACK U CLOSE TAB SWITCH", 0, 7, 184, 433)
 
 func _draw_report() -> void:
 	var d := loot.pending
@@ -107,15 +176,16 @@ func _draw_report() -> void:
 	_pair("EXPERIENCE", "0" if xp < 0.0 else Loot.format_power(xp), 176)
 	_pair("DROPS", str(Value.integer(d.get("drops", 0), 0)), 200)
 	_pair("AUTO EQUIPPED", str(Value.integer(d.get("upgrades", 0), 0)), 224)
-	_pair("DISCARDED", str(Value.integer(d.get("discarded", 0), 0)), 248)
+	_pair("SALVAGED", str(Value.integer(d.get("discarded", 0), 0)), 248)
 	_pair("POWER BEFORE", Loot.format_power(Value.number(d.get("before", 0.0), 0.0)), 272)
 	_pair("POWER AFTER", Loot.format_power(Value.number(d.get("after", 0.0), 0.0)), 296)
+	_pair("MATERIALS / RARE", "%d / %d" % [Value.integer(d.get("materials", 0), 0), Value.integer(d.get("rare_drops", 0), 0)], 318)
 	var slot := Value.integer(d.get("slot", -1), -1)
 	if slot >= 0 and slot < Loot.SLOTS.size():
-		centred("BEST DROP", 0, 6, 184, 330)
-		centred(Loot.SLOTS[slot] + " " + Loot.format_power(Value.number(d.get("best", 0.0), 0.0)), 0, 7, 184, 353)
+		centred("BEST " + Loot.RARITIES[clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)], 0, 6, 184, 342)
+		centred(Loot.SLOTS[slot] + " " + Loot.format_power(Value.number(d.get("best", 0.0), 0.0)), 0, 7, 184, 365)
 	else:
-		centred("NO EQUIPMENT FOUND", 0, 6, 184, 340)
+		centred("NO EQUIPMENT FOUND", 0, 6, 184, 365)
 	_bar(408)
 	centred("CONTINUE", 1, 6, 184, 411)
 	centred("PRESS ENTER", 0, 7, 184, 438)

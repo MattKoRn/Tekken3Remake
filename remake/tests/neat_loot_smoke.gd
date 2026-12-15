@@ -48,6 +48,38 @@ func _initialize() -> void:
 	invalid["experience"] = "bad"
 	check(not restored._restore(invalid), "reject malformed numeric save without replacing equipment")
 	check(restored.gear == loot.gear, "invalid restore leaves gear untouched")
+	var legacy := snapshot.duplicate(true)
+	legacy["version"] = 1
+	var migrated := Loot.new(12)
+	check(migrated._restore(legacy), "legacy migration")
+	check(migrated.gear == loot.gear and migrated.gear_affix == loot.gear_affix and migrated.pending == loot.pending, "legacy values preserved")
+	check(migrated.gear_rarity[0] == 0 and migrated.gear_set[0] == -1, "neutral migration metadata")
+	var rpg := Loot.new(8)
+	check(rpg.offer(0, 1.0, 0, 4, 33, 0), "legendary affix item")
+	check(not rpg.offer(0, 0.5, 0, 1), "salvage weaker loot")
+	check(rpg.materials == 2, "salvage materials")
+	rpg.add_materials(100)
+	var cost := rpg.craft_cost(0)
+	var old_power := rpg.gear[0]
+	check(rpg.craft(0) and rpg.gear[0] > old_power and rpg.materials == 102 - cost, "craft preserves gear and charges materials")
+	check(rpg.offer(1, 1.0, 2, 2, 64, 0), "second set item")
+	var bonus := Loot.profile(rpg.gear, rpg.gear_affix, rpg.gear_bonus, rpg.gear_set)
+	check(bonus[0] > Loot.stats(rpg.gear, rpg.gear_affix)[0] and bonus[5] > 0 and bonus[6] > 0, "set and combat affixes")
+	rpg.boss = true
+	rpg.record_result(true)
+	check(rpg.boss_wins == 1, "boss win counted")
+	rpg.boss = false
+	check(rpg.roll_drop(0.0, 2, true), "pity upgrades weakest slot")
+	var saved := rpg._snapshot()
+	var roundtrip := Loot.new(9)
+	check(roundtrip._restore(saved) and roundtrip._snapshot() == saved, "RPG snapshot roundtrip")
+	var corrupt := saved.duplicate(true)
+	var corrupt_tiers := corrupt["rarities"] as Array
+	corrupt_tiers[0] = 99
+	check(not roundtrip._restore(corrupt) and roundtrip._snapshot() == saved, "corrupt metadata rejected transactionally")
+	check(Value.integer(report["rare_drops"], -1) >= 0 and Value.integer(report["materials"], -1) >= 0, "offline RPG rewards")
+	var huge := PackedFloat64Array([1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300])
+	check(is_finite(Loot.mean_power(huge)) and is_finite(Loot.stats(huge)[0]), "extreme logarithmic gear stays finite")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

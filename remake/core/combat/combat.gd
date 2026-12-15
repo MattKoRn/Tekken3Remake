@@ -851,8 +851,11 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			total += slot.damage
 			if loot_enabled and opp.index < 2:
 				var ratio := fight.loot_attack[opp.index] - fight.loot_guard[f.index]
-				# Deterministic 5% critical roll per hit; does not consume the game/NEAT RNG.
-				if slot.guarded == 0 and (fight.vblank * 37 + opp.index * 13 + f.index * 7) % 20 == 0:
+				# Preserve the original 5% sequence and add disjoint deterministic bonus rolls.
+				var roll := (fight.vblank * 37 + opp.index * 13 + f.index * 7) % 100
+				var bonus_chance := fight.loot_critical_chance[opp.index] if fight.loot_critical_chance.size() == 2 else 0.0
+				var bonus_roll := roll - roll / 20 - 1
+				if slot.guarded == 0 and (roll % 20 == 0 or bonus_roll < roundi(bonus_chance * 100.0)):
 					ratio += maxf(0.0, fight.loot_critical[opp.index] - fight.loot_critical[f.index]) + 0.176091259
 				scaled += loot_damage(slot.damage, f.health, ratio)
 	if f.got_hit != 0:
@@ -894,6 +897,8 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			var extra_ratio := fight.loot_attack[1 - f.index] - fight.loot_guard[f.index]
 			scaled += loot_damage(extra, old, extra_ratio)
 			f.health = clampi(old - roundi(scaled), 0, f.health_max)
+			if fight.loot_lifesteal.size() == 2 and opp.health > 0 and old > f.health:
+				opp.health = mini(opp.health_max, opp.health + roundi(float(old - f.health) * fight.loot_lifesteal[opp.index]))
 		else:
 			f.health = Fx.w32(old - (extra + total) * 0x10000)
 	if fight.mode == GameMode.BALL and opp.index != TekkenBall.THIRD:
