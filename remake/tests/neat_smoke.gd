@@ -33,6 +33,7 @@ func _initialize() -> void:
 	_check_trial_evolution()
 	_check_fighter_context()
 	_check_advanced_neat()
+	_check_revision_five()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -272,7 +273,7 @@ func _check_fighter_context() -> void:
 	base.resize(Population.LEGACY_FEATURE_COUNT)
 	base[8] = 1.0
 	var features := FighterContext.append_to(base, own, enemy)
-	check(features.size() == Population.FEATURE_COUNT and Population.PREVIOUS_FEATURE_COUNT == 220 and Population.FEATURE_COUNT == 232, "fighter context feature count")
+	check(features.size() == Population.FEATURE_COUNT and Population.PREVIOUS_FEATURE_COUNT == 220 and Population.REV4_FEATURE_COUNT == 232 and Population.FEATURE_COUNT == 240, "fighter context feature count")
 	var start := Population.LEGACY_FEATURE_COUNT
 	check(features[start + Character.PAUL] == 1.0 and features[start + Character.KING] == 0.0, "own identity is one-hot")
 	check(features[start + Population.CONTEXT_PER_FIGHTER + Character.JIN] == 1.0, "opponent identity independent")
@@ -381,3 +382,46 @@ func _check_advanced_neat() -> void:
 		check(p.peer_for(2) == historical_peer, "historical peer sampled")
 	var resumed := Population.new(7)
 	check(resumed.restore(p.snapshot()) and resumed.snapshot() == p.snapshot(), "advanced state round trip")
+
+func _check_revision_five() -> void:
+	var p := Population.new(55)
+	var input := PackedFloat32Array()
+	input.resize(Population.INPUTS)
+	input[8] = 1.0
+	var g := {"edges": {0: [8, Population.INPUTS, 0.5, true]}, "score": 0.0, "plasticity": 0.08}
+	var copy := g.duplicate(true)
+	var memory: Dictionary = {}
+	var first := p.evaluate(g, input, memory)
+	var second := p.evaluate(g, input, memory)
+	check(second[0] > first[0], "Hebbian plasticity adapts within a match")
+	check(g == copy and p.evaluate(g, input) == first, "plasticity does not alter genome or another controller")
+	memory.clear()
+	check(p.evaluate(g, input, memory) == first, "plastic traces reset")
+	var hidden := Population.FIRST_HIDDEN
+	p.ranks[hidden] = 0.5
+	var gated := {"edges": {0: [8, hidden, 1.0, true], 1: [hidden, Population.INPUTS, 1.0, true]}, "score": 0.0, "retention": 0.8}
+	memory.clear()
+	p.evaluate(gated, input, memory)
+	input[8] = 0.0
+	check(p.evaluate(gated, input, memory)[0] > 0.0, "gated hidden node remembers prior evidence")
+	memory.clear()
+	check(p.evaluate(gated, input, memory)[0] == 0.0, "gated memory resets")
+	var child := p._offspring_seed(gated)
+	check(Value.number(child["retention"]) == 0.8, "memory gene inherited")
+	var bad := p.snapshot().duplicate(true)
+	(bad["population"] as Array)[0]["plasticity"] = 1.0
+	check(not p.restore(bad), "unbounded plasticity checkpoint rejected")
+	var legacy := p.snapshot().duplicate(true)
+	legacy["revision"] = 4
+	var restored := Population.new(2)
+	check(restored.restore(legacy), "revision four checkpoint migrates")
+	p.cursor = 2
+	var anchor := p.peer_for(1)
+	p.cursor = 3
+	check(p.peer_for(1) == anchor, "common peer anchor across non-anchor genomes")
+	var history := PackedFloat32Array()
+	history.resize(Population.FEATURE_COUNT)
+	history[Population.REV4_FEATURE_COUNT] = 1.0
+	var pattern := {"edges": {0: [Population.HISTORY_BASE + Population.OLD_HISTORY_INPUTS, Population.INPUTS, 1.0, true]}}
+	check(p.evaluate(pattern, history)[0] > 0.7, "opponent pattern input drives decision")
+	check(p.evaluate(pattern, history.slice(0, Population.REV4_FEATURE_COUNT))[0] == 0.0, "revision four input ABI accepted")

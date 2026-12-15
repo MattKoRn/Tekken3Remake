@@ -63,6 +63,16 @@ var _last_frame_distance := -1
 var _frame_delta := 0.0
 var _slow_attack_rate := 0.0
 var _slow_guard_rate := 0.0
+var _enemy_last_slot := -1
+var _enemy_last_attack_slot := -1
+var _enemy_repeat_rate := 0.0
+var _enemy_switch_rate := 0.0
+var _enemy_approach_rate := 0.0
+var _enemy_retreat_rate := 0.0
+var _enemy_crouch_rate := 0.0
+var _enemy_whiff_rate := 0.0
+var _enemy_recovery_rate := 0.0
+var _enemy_attack_interval := 120
 var _trial_group := 1
 var _trial_level := 0
 var _decision_left := 0
@@ -217,6 +227,16 @@ func _reset_policy() -> void:
 	_frame_delta = 0.0
 	_slow_attack_rate = 0.0
 	_slow_guard_rate = 0.0
+	_enemy_last_slot = -1
+	_enemy_last_attack_slot = -1
+	_enemy_repeat_rate = 0.0
+	_enemy_switch_rate = 0.0
+	_enemy_approach_rate = 0.0
+	_enemy_retreat_rate = 0.0
+	_enemy_crouch_rate = 0.0
+	_enemy_whiff_rate = 0.0
+	_enemy_recovery_rate = 0.0
+	_enemy_attack_interval = 120
 	_last_dodge = -1000
 
 static func _health(f: FighterState) -> float:
@@ -255,6 +275,18 @@ func pad(f: FightState) -> int:
 	_enemy_guard_rate = lerpf(_enemy_guard_rate, 1.0 if enemy.guard != 0 else 0.0, 0.06)
 	_slow_attack_rate = lerpf(_slow_attack_rate, 1.0 if _old_enemy_attack else 0.0, 0.012)
 	_slow_guard_rate = lerpf(_slow_guard_rate, 1.0 if enemy.guard != 0 else 0.0, 0.012)
+	_enemy_switch_rate = lerpf(_enemy_switch_rate, 1.0 if _enemy_last_slot >= 0 and enemy.cur_slot != _enemy_last_slot else 0.0, 0.05)
+	_enemy_last_slot = enemy.cur_slot
+	if _old_enemy_attack and (not _enemy_was_attacking or enemy.cur_slot != _enemy_last_attack_slot):
+		_enemy_repeat_rate = lerpf(_enemy_repeat_rate, 1.0 if enemy.cur_slot == _enemy_last_attack_slot else 0.0, 0.25)
+		_enemy_last_attack_slot = enemy.cur_slot
+		_enemy_attack_interval = _enemy_attack_age
+	var enemy_motion := float(enemy.vel_x * self_f.dir_x + enemy.vel_z * self_f.dir_z) / (maxf(1.0, float(_old_dist)) * 200.0)
+	_enemy_approach_rate = lerpf(_enemy_approach_rate, clampf(-enemy_motion, 0.0, 1.0), 0.04)
+	_enemy_retreat_rate = lerpf(_enemy_retreat_rate, clampf(enemy_motion, 0.0, 1.0), 0.04)
+	_enemy_crouch_rate = lerpf(_enemy_crouch_rate, 1.0 if enemy.crouch_move != 0 else 0.0, 0.04)
+	_enemy_whiff_rate = lerpf(_enemy_whiff_rate, 1.0 if _old_enemy_whiff else 0.0, 0.04)
+	_enemy_recovery_rate = lerpf(_enemy_recovery_rate, 1.0 if _old_enemy_recovery else 0.0, 0.04)
 	_enemy_attack_age = 0 if _old_enemy_attack and not _enemy_was_attacking else mini(120, _enemy_attack_age + 1)
 	_enemy_was_attacking = _old_enemy_attack
 	if _decision_left <= 0:
@@ -311,7 +343,9 @@ func pad(f: FightState) -> int:
 				clampf(float(self_f.vel_x * self_f.dir_z - self_f.vel_z * self_f.dir_x) / (scale * 200.0), -1.0, 1.0),
 				clampf(float(enemy.vel_x * self_f.dir_z - enemy.vel_z * self_f.dir_x) / (scale * 200.0), -1.0, 1.0),
 				1.0 if enemy.recover_frames > 0 and enemy.attack == 0 else 0.0,
-				1.0 if self_f.recover_frames > 0 and self_f.attack == 0 else 0.0])
+				1.0 if self_f.recover_frames > 0 and self_f.attack == 0 else 0.0,
+				_enemy_repeat_rate, _enemy_switch_rate, _enemy_approach_rate, _enemy_retreat_rate,
+				_enemy_crouch_rate, _enemy_whiff_rate, _enemy_recovery_rate, float(_enemy_attack_interval) / 120.0])
 			features = FighterContext.append_to(features, self_f, enemy, history)
 			_previous_delta = delta
 			var genome := policy_override if not policy_override.is_empty() else (engine.current() if training else engine.best())
@@ -446,6 +480,11 @@ func match_fitness(f: FightState) -> float:
 	var spacing := float(_spacing_frames) / float(maxi(1, frames))
 	fitness += effectiveness * (8.0 * precision + 5.0 * spacing + minf(6.0, float(_combo_hits)))
 	fitness -= minf(5.0, 0.08 * float(_whiff_events))
+	# Prefer converting attack decisions into damage rather than repeated empty inputs.
+	fitness += minf(8.0, 80.0 * _damage_dealt / float(maxi(1, _attack_decisions)))
+	# Excess passive reward cannot outweigh losing the damage exchange.
+	if _damage_dealt < _damage_taken:
+		fitness -= minf(6.0, float(_defense_events) * 0.08)
 	return fitness
 
 func match_report(f: FightState) -> Dictionary:

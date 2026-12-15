@@ -88,8 +88,8 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 		peer.begin_match()
 	setup.seed = (seed_value + trial_index * 104729) & 0x7FFFFFFF
 	# Identical roster/seed schedule for every genome in a generation.
-	setup.chars[0] = posmod(seed_value + trial_index * 3, 10)
-	setup.chars[1] = posmod(seed_value + trial_index * 3 + 1, 10)
+	setup.chars[0] = posmod(seed_value + agent.engine.generation * 2 + trial_index * 3, 10)
+	setup.chars[1] = posmod(seed_value + agent.engine.generation * 2 + trial_index * 3 + 1, 10)
 	var sim := FightSimulation.new(content, setup, RuleSet.original())
 	agent.begin_match()
 	var clock := RealtimeClock.new()

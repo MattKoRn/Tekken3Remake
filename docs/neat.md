@@ -191,3 +191,13 @@ bounded outputs, checkpoint serialization, invalid-state rejection, deterministi
 Manual checks: verify three completed matches advance the genome, restart after one or two and verify partial persistence,
 play matches and check difficulty changes, then launch the original game and confirm its normal
 modes still work. Run the existing quick tests for regression coverage.
+
+## Revision 5: adaptive neural dynamics
+
+The competitive trainer retains CPU, frozen current-peer and historical-peer trials. Current-peer selection uses a common generation anchor except when evaluating the anchor itself; character pairings rotate across generations in the existing ten-fighter benchmark roster. The Arcade ladder and roulette remain uncontrolled, and scores across modes are still estimates, not a fully balanced tournament. A bounded worst-trial penalty favors robustness. Fitness also includes a small damage-per-attack bonus and a penalty for passive defense while losing the damage exchange.
+
+The append-only observation ABI now has 240 inputs (32/42/220/232 still accepted). Eight causal features track repeated enemy attack slots, move switching, approach/retreat velocity, crouching, whiffs, recovery and attack interval. No future input is exposed. Two optional inherited genome traits evolve bounded signed Hebbian plasticity and evidence-gated hidden-node retention. Plastic traces decay and stay within ±0.5; inherited weights never change during play. Each controller has independent traces and activations, reset at round boundaries. Legacy policies default to zero for both traits. Crossover blends these traits and compatibility distance includes them. Revision-4 checkpoints migrate in place with reevaluation, preserving the existing frozen champion and innovation registry.
+
+Offspring-only complexity management gradually removes weak redundant links under a soft edge budget that expands during stagnation. The hard edge limit stays 384. Additional style elites are selected from the stronger half of the generation for aggression, counter-defense and evasive spacing; they remain part of one shared population. Low-diversity stagnant populations can trigger recovery earlier. Existing Windows setup and shortcuts remain unchanged.
+
+Run `godot --headless --path remake --script res://tests/neat_smoke.gd` for added plasticity, gated memory, checkpoint bounds and compatibility tests. Runtime performance and learning strength require real training runs; the revision does not claim improved win rates without measurement.
