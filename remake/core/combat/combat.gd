@@ -854,7 +854,7 @@ static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> fl
 static func loot_hit_cap(scaled: float, maximum: int) -> float:
 	if is_nan(scaled) or maximum <= 0:
 		return 0.0
-	return clampf(scaled, -floor(float(maximum) * 0.03), maxf(1.0, floor(float(maximum) * 0.45)))
+	return clampf(scaled, -floorf(float(maximum) * 0.03), maxf(1.0, floorf(float(maximum) * 0.45)))
 
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
