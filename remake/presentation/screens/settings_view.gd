@@ -27,6 +27,9 @@ extends Control
 
 signal closed
 
+const Native = preload("res://presentation/screens/neat_native_theme.gd")
+var native_hud: HudData
+
 const ROWS := [
 	["SETTINGS_GAME", ""], ["gameplay_fixes", "SETTINGS_FIXES_HELP"], ["game_texts", "SETTINGS_TEXTS_HELP"],
 	["language", "SETTINGS_LANGUAGE_HELP"], ["memory_card", "SETTINGS_CARD_HELP"],
@@ -115,13 +118,13 @@ const LABEL_SHARE := 0.55              ## of a row's width: the label, then the 
 const BAR_SHARE := 0.72                ## of the value's width: a volume's bar
 const BAR_SLACK := 0.4                 ## of the row height: taps this far beside a bar still set it
 const DIM := Color(0, 0, 0, 0.72)
-const PANEL := Color(0.07, 0.08, 0.12, 0.94)
-const EDGE := Color(0.55, 0.6, 0.75, 0.6)
-const TEXT := Color(0.88, 0.9, 0.95)
-const MUTED := Color(0.6, 0.63, 0.72)
-const GROUP := Color(1.0, 0.78, 0.35)
-const FOCUS := Color(0.3, 0.45, 0.85, 0.55)
-const TAB_ON := Color(0.3, 0.45, 0.85, 0.3)
+const PANEL := Native.PANEL
+const EDGE := Native.EDGE
+const TEXT := Native.INK
+const MUTED := Native.MUTED
+const GROUP := Native.GOLD
+const FOCUS := Native.SELECT
+const TAB_ON := Native.ROW
 const BOX := Color(1, 1, 1, 0.08)
 const LEADER := Color(1, 1, 1, 0.3)
 const VALUE := Color(1, 1, 1)
@@ -876,14 +879,13 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), DIM)
 	var row := _row
 	var text_size := int(row * 0.56)
-	draw_rect(_panel, PANEL)
-	draw_rect(_panel, EDGE, false, 1.5)
+	Native.bevel(self, _panel, PANEL, 1.5, EDGE)
 	_draw_cross()
 	var pad := row * 0.6
 	var x := _panel.position.x + pad
 	var width := _panel.size.x - 2.0 * pad
-	draw_string(font, Vector2(x, _panel.position.y + row * 1.1), tr("SETTINGS_TITLE"), HORIZONTAL_ALIGNMENT_CENTER,
-		width, int(row * 0.8), VALUE)
+	_native_line(Vector2(x, _panel.position.y + row * 1.1), tr("SETTINGS_TITLE"), HORIZONTAL_ALIGNMENT_CENTER,
+		width, int(row * 0.8), VALUE, 1)
 	var strip := Rect2()
 	for t in _tab_rects.size():
 		var r := _tab_rects[t]
@@ -891,9 +893,9 @@ func _draw() -> void:
 			continue
 		strip = r if strip.size == Vector2.ZERO else strip.merge(r)
 		if t == tab:
-			draw_rect(r, TAB_ON)
-		draw_string(font, Vector2(r.position.x, r.position.y + row * 0.62), tr(str(TABS[t])), HORIZONTAL_ALIGNMENT_CENTER,
-			r.size.x, int(row * 0.5), VALUE if t == tab else MUTED)
+			Native.bevel(self, r, TAB_ON, 1.0, EDGE)
+		_native_line(Vector2(r.position.x + 2.0, r.position.y + row * 0.62), tr(str(TABS[t])), HORIZONTAL_ALIGNMENT_CENTER,
+			maxf(1.0, r.size.x - 4.0), int(row * 0.5), VALUE if t == tab else MUTED)
 	# One line under every tab sets the tabs apart from the rows.
 	if strip.size != Vector2.ZERO:
 		draw_rect(Rect2(strip.position.x, strip.end.y - 2.0, strip.size.x, 2.0), GROUP)
@@ -908,12 +910,12 @@ func _draw() -> void:
 		var inner := r.size.x - pad * 0.8
 		var base := r.position.y + row * 0.68
 		if _is_group(i):
-			draw_string(font, Vector2(left, base), tr(key), HORIZONTAL_ALIGNMENT_LEFT, inner, int(row * 0.5), GROUP)
+			_native_line(Vector2(left, base), tr(key), HORIZONTAL_ALIGNMENT_LEFT, inner, int(row * 0.5), GROUP)
 			continue
 		if i == cursor:
 			draw_rect(r, FOCUS)
 		var label := tr("SETTINGS_BACK") if key == "back" else tr("SETTING_" + key.to_upper())
-		draw_string(font, Vector2(left + row * 0.4, base), label, HORIZONTAL_ALIGNMENT_LEFT, inner * LABEL_SHARE,
+		_native_line(Vector2(left + row * 0.4, base), label, HORIZONTAL_ALIGNMENT_LEFT, maxf(1.0, inner * LABEL_SHARE - row * 0.5),
 			text_size, TEXT)
 		if _is_setting(i):
 			_draw_value(key, i, Vector2(left + inner * LABEL_SHARE, r.position.y), inner * (1.0 - LABEL_SHARE), row,
@@ -938,6 +940,24 @@ func _draw() -> void:
 	var keys := tr("SETTINGS_KEYS")
 	draw_string(font, Vector2(x, _panel.end.y - row * 0.35), keys, HORIZONTAL_ALIGNMENT_CENTER, width,
 		_fitted(keys, width, int(row * 0.42)), MUTED)
+
+
+## Keep Unicode translations and editable network fields legible. English
+## menu labels use the converted Tekken glyph sheet; help text and input fields
+## keep the existing localized font and native input mechanics.
+func _native_line(at: Vector2, value: String, align: HorizontalAlignment, width: float, text_size: int, tint: Color, font_index: int = 0) -> void:
+	var supported := native_hud != null
+	for i in value.length():
+		var code := value.unicode_at(i)
+		if code < 32 or code > 126:
+			supported = false
+			break
+	if not supported:
+		draw_string(font, at, value, align, width, _fitted(value, width, text_size), tint)
+		return
+	var extent := float(maxi(1, text_size))
+	var pixel := Vector2.ONE * maxf(0.1, extent / 14.0)
+	Native.draw_cell(self, native_hud, value, Rect2(at.x, at.y - extent, width, extent * 1.15), pixel, font_index, 6, tint, align)
 
 
 ## The closing cross: a box with an X in it.
