@@ -3,11 +3,22 @@ extends RefCounted
 ## uses a frozen champion and adjusts reaction speed/noise only between matches.
 
 const Population = preload("res://core/ai/neat_population.gd")
-const SAVE := "user://neat_population.dat"
-const VERSION := 1
-const ACTIONS := [0, 1, 2, PadState.DOWN, PadState.UP, PadState.SQUARE,
-	PadState.TRIANGLE, PadState.CROSS, PadState.CIRCLE, 1 | PadState.SQUARE,
-	2 | PadState.TRIANGLE, PadState.DOWN | PadState.CROSS, PadState.SQUARE | PadState.CROSS]
+const SAVE := "user://neat_population_v2.dat"
+const VERSION := 2
+# Relative 1=forward, 2=back. These are physical pad words, not injected moves.
+# Multiple entries are executed in order; a final output evolves each phase's duration.
+const ACTIONS := [
+	[0], [1], [2], [PadState.DOWN], [PadState.UP], [PadState.SQUARE],
+	[PadState.TRIANGLE], [PadState.CROSS], [PadState.CIRCLE], [1 | PadState.SQUARE],
+	[2 | PadState.TRIANGLE], [PadState.DOWN | PadState.CROSS], [PadState.SQUARE | PadState.CROSS],
+	[1 | PadState.TRIANGLE], [1 | PadState.CROSS], [1 | PadState.CIRCLE],
+	[2 | PadState.SQUARE], [2 | PadState.CROSS], [2 | PadState.CIRCLE],
+	[PadState.DOWN | PadState.SQUARE], [PadState.DOWN | PadState.TRIANGLE],
+	[PadState.DOWN | PadState.CIRCLE], [PadState.SQUARE | PadState.TRIANGLE],
+	[PadState.CROSS | PadState.CIRCLE], [PadState.TRIANGLE | PadState.CIRCLE],
+	[1, 0, 1], [2, 0, 2], [PadState.DOWN, 0, 1 | PadState.DOWN, 1],
+	[PadState.UP, 0, PadState.SQUARE], [PadState.SQUARE, 0, PadState.TRIANGLE, 0, PadState.CROSS]]
+
 
 var engine: Population
 var training := false
@@ -22,6 +33,19 @@ var skill := 0.5
 var frames := 0
 var score := 0.0
 var _decision_left := 0
+var _memory: Dictionary = {}
+var _phase := 0
+var _phase_length := 4
+var _prior_distance := -1
+var _seen_round := -1
+var _repeat := 0
+var _old_enemy_attack := false
+var _old_enemy_recovery := false
+var _old_enemy_whiff := false
+var _old_enemy_air := false
+var _last_dealt := 0.0
+var _last_taken := 0.0
+var _last_dodge := -1000
 var _action := 0
 var _last_hit := -1000
 var _last_guard := false
@@ -52,6 +76,22 @@ func begin_match() -> void:
 	_last_guard = false
 	_active = false
 	_last_word = 0
+	_reset_policy()
+	_seen_round = -1
+	_last_dodge = -1000
+
+func _reset_policy() -> void:
+	_memory.clear()
+	_decision_left = 0
+	_phase = 0
+	_action = 0
+	_last_word = 0
+	_prior_distance = -1
+	_repeat = 0
+	_last_dealt = 0.0
+	_last_taken = 0.0
+	_last_hit = -1000
+	_last_guard = false
 
 static func _health(f: FighterState) -> float:
 	return clampf(float(f.health) / float(maxi(1, f.health_max)), 0.0, 1.0)
@@ -62,9 +102,11 @@ static func _combat(f: FightState) -> bool:
 func pad(f: FightState) -> int:
 	_active = _combat(f)
 	if not _active:
-		_decision_left = 0
-		_last_word = 0
+		# Pauses and hit freezes must not consume a macro or recurrent decision.
 		return 0
+	if _seen_round != f.rounds_played:
+		_reset_policy()
+		_seen_round = f.rounds_played
 	var self_f := f.fighters[side]
 	var enemy := f.fighters[1 - side]
 	_old_health = _health(self_f)
@@ -72,24 +114,66 @@ func pad(f: FightState) -> int:
 	_old_dist = f.fighter_distance
 	_old_round = f.rounds_played
 	_old_clock = f.fight_clock
+	_old_enemy_attack = enemy.attack != 0 or enemy.attack_pending != 0
+	_old_enemy_recovery = enemy.recover_frames > 0
+	_old_enemy_whiff = enemy.whiffed != 0
+	_old_enemy_air = enemy.in_air != 0
 	if _decision_left <= 0:
-		var features := PackedFloat32Array([_old_health, _old_enemy,
-			clampf(float(_old_dist) / 3500.0, 0.0, 1.0),
-			1.0 if enemy.attack != 0 else 0.0,
-			1.0 if self_f.in_reaction != 0 else 0.0,
-			1.0 if enemy.in_reaction != 0 else 0.0,
-			1.0 if self_f.in_air != 0 else 0.0,
-			1.0 if enemy.in_air != 0 else 0.0, 1.0])
-		var outputs := engine.evaluate(engine.current() if training else engine.best(), features)
-		_action = 0
-		for i in range(1, outputs.size()):
-			if outputs[i] > outputs[_action]:
-				_action = i
-		if not training and _rng.randf() < lerpf(0.40, 0.02, difficulty):
-			_action = _rng.randi_range(0, ACTIONS.size() - 1)
-		_decision_left = 4 if training else roundi(lerpf(12.0, 2.0, difficulty))
+		var phases: Array = ACTIONS[_action]
+		if _phase + 1 < phases.size():
+			_phase += 1
+		else:
+			var delta := 0.0 if _prior_distance < 0 else clampf(float(_old_dist - _prior_distance) / 350.0, -1.0, 1.0)
+			var scale := maxf(1.0, float(_old_dist))
+			var features := PackedFloat32Array([_old_health, _old_enemy,
+				clampf(float(_old_dist) / 3500.0, 0.0, 1.0),
+				1.0 if enemy.attack != 0 else 0.0,
+				1.0 if self_f.in_reaction != 0 else 0.0,
+				1.0 if enemy.in_reaction != 0 else 0.0,
+				1.0 if self_f.in_air != 0 else 0.0,
+				1.0 if enemy.in_air != 0 else 0.0, 1.0,
+				1.0 if self_f.attack != 0 else 0.0,
+				1.0 if enemy.attack_pending != 0 else 0.0,
+				1.0 if self_f.attack_pending != 0 else 0.0,
+				clampf(float(enemy.recover_frames) / 30.0, 0.0, 1.0),
+				clampf(float(self_f.recover_frames) / 30.0, 0.0, 1.0),
+				clampf(float(enemy.move_frame) / 60.0, 0.0, 1.0),
+				clampf(float(self_f.move_frame) / 60.0, 0.0, 1.0),
+				clampf(float(enemy.active_segs) / 4.0, 0.0, 1.0),
+				clampf(float(self_f.active_segs) / 4.0, 0.0, 1.0),
+				1.0 if enemy.guard != 0 else 0.0,
+				1.0 if self_f.guard != 0 else 0.0, delta,
+				clampf(float(enemy.vel_x * self_f.dir_x + enemy.vel_z * self_f.dir_z) / (scale * 200.0), -1.0, 1.0),
+				clampf(float(self_f.vel_x * self_f.dir_x + self_f.vel_z * self_f.dir_z) / (scale * 200.0), -1.0, 1.0),
+				clampf(float(self_f.rel_angle) / 32768.0, 0.0, 1.0),
+				clampf(float(enemy.rel_angle) / 32768.0, 0.0, 1.0),
+				clampf(float(f.timer) / 3600.0, 0.0, 1.0),
+				clampf(float(f.round_frame) / 2400.0, 0.0, 1.0),
+				1.0 if enemy.whiffed != 0 else 0.0,
+				float(_action) / float(ACTIONS.size() - 1),
+				clampf(_last_dealt * 5.0, 0.0, 1.0),
+				clampf(_last_taken * 5.0, 0.0, 1.0),
+				1.0 if enemy.crouch_move != 0 else 0.0])
+			var outputs := engine.evaluate(engine.current() if training else engine.best(), features, _memory)
+			var previous := _action
+			_action = 0
+			for i in range(1, ACTIONS.size()):
+				if outputs[i] > outputs[_action]:
+					_action = i
+			if not training and _rng.randf() < lerpf(0.40, 0.02, difficulty):
+				_action = _rng.randi_range(0, ACTIONS.size() - 1)
+			_repeat = _repeat + 1 if previous == _action else 0
+			_phase = 0
+			var duration := (outputs[ACTIONS.size()] + 1.0) * 0.5
+			_phase_length = clampi(roundi(lerpf(2.0, 8.0, duration)), 2, 8)
+			if not training:
+				_phase_length = clampi(roundi(float(_phase_length) * lerpf(2.0, 0.75, difficulty)), 2, 16)
+			_prior_distance = _old_dist
+			_last_dealt = 0.0
+			_last_taken = 0.0
+		_decision_left = _phase_length
 	_decision_left -= 1
-	var raw := int(ACTIONS[_action])
+	var raw := int(ACTIONS[_action][_phase])
 	var forward := PadState.RIGHT if self_f.screen_x < enemy.screen_x else PadState.LEFT
 	var back := PadState.LEFT if forward == PadState.RIGHT else PadState.RIGHT
 	_word = raw & ~3
@@ -97,7 +181,6 @@ func pad(f: FightState) -> int:
 		_word |= forward
 	if raw & 2:
 		_word |= back
-	# A released frame between repeated face-button decisions permits fresh presses.
 	if _decision_left == 0 and (_last_word & _word & PadState.FACE_BUTTONS) != 0:
 		_word &= ~PadState.FACE_BUTTONS
 	_last_word = _word
@@ -114,14 +197,27 @@ func observe(f: FightState) -> void:
 		return
 	frames += 1
 	score += dealt * 100.0 - taken * 75.0
+	_last_dealt += dealt
+	_last_taken += taken
 	if dealt > 0.0:
-		if frames - _last_hit <= 45:
+		# Counter-hit and juggle state are recorded on the defender by Combat.
+		if enemy.counter_hit != 0:
+			score += dealt * 25.0
+		if _old_enemy_recovery or _old_enemy_whiff:
+			score += dealt * 18.0
+		if frames - _last_hit <= 45 and (enemy.juggle_count > 0 or _old_enemy_air or enemy.in_reaction != 0):
 			score += dealt * 20.0
 		_last_hit = frames
 	var guarding := me.guarded != 0
 	if guarding and not _last_guard:
-		score += 0.25
+		score += 0.45
 	_last_guard = guarding
+	# A nearby attack that actually whiffs while we move and take no damage.
+	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and frames - _last_dodge > 30:
+		score += 0.35
+		_last_dodge = frames
+	if _repeat >= 4 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
+		score -= minf(0.04, 0.004 * float(_repeat))
 	if _old_dist > 1500 and f.fighter_distance < _old_dist:
 		score += minf(float(_old_dist - f.fighter_distance) / 4000.0, 0.03)
 	if _word == 0 and dealt == 0.0:
@@ -130,15 +226,20 @@ func observe(f: FightState) -> void:
 	if frames <= 3600:
 		score += 0.001 * _health(me)
 
-func finish(f: FightState) -> void:
-	if frames == 0 or f.match_result == 0:
-		return
+func match_fitness(f: FightState) -> float:
 	var result := f.match_result
 	var fitness := score + 35.0 * float(f.fighters[side].round_wins - f.fighters[1 - side].round_wins)
 	if result == side + 1:
 		fitness += 100.0
 	elif result == 2 - side:
 		fitness -= 60.0
+	return fitness
+
+func finish(f: FightState) -> void:
+	if frames == 0 or f.match_result == 0:
+		return
+	var result := f.match_result
+	var fitness := match_fitness(f)
 	if training:
 		engine.record(fitness)
 		if arcade_training:
@@ -151,7 +252,7 @@ func finish(f: FightState) -> void:
 	if persistent:
 		_save()
 	Log.info("NEAT: fitness %.2f, generation %d, next genome %d/%d, difficulty %.2f" %
-		[fitness, engine.generation, engine.cursor + 1, Population.SIZE, difficulty])
+		[fitness, engine.generation, engine.cursor + 1, engine.population.size(), difficulty])
 
 func record_arcade_result(won: float) -> void:
 	arcade_skill = lerpf(arcade_skill, clampf(won, 0.0, 1.0), 0.18)
@@ -160,9 +261,15 @@ func record_arcade_result(won: float) -> void:
 
 func status() -> String:
 	if arcade_training:
-		return "NEAT Arcade | gen %d | genome %d/%d | fitness %.1f | COM %d%% | matches %d" % [engine.generation, engine.cursor + 1, Population.SIZE, score, arcade_difficulty * 100.0, arcade_matches]
-	return "NEAT %s | gen %d | genome %d/%d | fitness %.1f | difficulty %.0f%%" % [
-		"training" if training else "play", engine.generation, engine.cursor + 1, Population.SIZE, score, difficulty * 100.0]
+		return "NEAT Arcade | gen %d | genome %d/%d | fitness %.1f | COM %d%% | matches %d" % [engine.generation, engine.cursor + 1, engine.population.size(), score, arcade_difficulty * 100.0, arcade_matches]
+	return "NEAT %s | gen %d | genome %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx" % [
+		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), score, difficulty * 100.0, engine.species_count, engine.mutation_scale]
+
+## Only the coordinator calls this; evaluation workers never write checkpoints.
+func record_training_fitness(fitness: float) -> void:
+	engine.record(fitness)
+	if persistent:
+		_save()
 
 func _read(path: String) -> bool:
 	if not FileAccess.file_exists(path):

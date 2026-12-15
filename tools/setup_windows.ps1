@@ -313,11 +313,12 @@ try {
         @{ Name = 'Tekken 3 Remake'; Args = '' },
         @{ Name = 'Tekken 3 NEAT'; Args = '-- --neat-arcade' },
         @{ Name = 'Tekken 3 NEAT Champion Challenge'; Args = '-- --fight --neat' },
-        @{ Name = 'Tekken 3 NEAT Training'; Args = '-- --fight --neat-train' }
+        @{ Name = 'Tekken 3 NEAT Training'; Args = '-- --fight --neat-train' },
+        @{ Name = 'Tekken 3 NEAT Headless Training'; Args = '--headless --script res://app/neat_headless.gd -- --workers=1'; Console = $true }
     )
     foreach ($link in $links) {
         $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
-        $shortcut.TargetPath = $godot
+        $shortcut.TargetPath = if ($link.Console) { $godotConsole } else { $godot }
         $shortcut.Arguments = ('--path "' + $project + '" ' + $link.Args).Trim()
         $shortcut.WorkingDirectory = $project
         $shortcut.IconLocation = $godot + ',0'

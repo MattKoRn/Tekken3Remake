@@ -12,13 +12,14 @@ creates a local virtual environment, installs the converter dependencies, automa
 tries to install missing dependencies via Windows Package Manager (winget), and automatically searches the Windows Documents/Tekken3 folder (including subfolders and redirected Documents) for your PlayStation disc image. Any filename is accepted, with case-insensitive CUE, CHD, ISO, BIN or ECM extensions. The converter probes disc contents, not names, in that format order and continues past unrelated games, broken CUE sheets and unreadable images. It uses the first supported Tekken 3 disc (Japan Rev.1, Japan original or USA), with deterministic path ordering within each format. Keep CUE track references valid when renaming files. Unsupported or missing images produce an actionable error. FFmpeg is attempted but the converter can fall back for
 uncompressed media. CHD requires chdman on PATH. Extract compressed archives first; a MAME arcade-only ZIP cannot run this PlayStation-specific mod.
 Godot setup does not require winget or a manual executable path. Setup checks official releases for the newest stable 4.8 patch, reuses a compatible engine when found, or downloads the architecture-specific standard build (x64, x86 or ARM64), verifies its archive checksum and version, and stores it in `.tools/godot/`. If the release API is unavailable, it falls back to the pinned 4.8 stable release or a compatible cached installation. Existing Godot versions are not uninstalled. Python and FFmpeg may still use winget.
-The installer converts the disc, imports the Godot project, and creates four desktop shortcuts, then launches autonomous Arcade:
+The installer converts the disc, imports the Godot project, and creates five desktop shortcuts, then launches autonomous Arcade:
 
 - Tekken 3 Remake: the original game.
 - Tekken 3 NEAT: autonomous Arcade runs with random fighters and adaptive original COM.
 - Tekken 3 NEAT Champion Challenge: human player 1 versus the NEAT champion, adaptive difficulty.
 - Tekken 3 NEAT Training: original CPU on player 1 versus the evolving population on player 2,
   automatically starting the next match. Close the window to stop.
+- Tekken 3 NEAT Headless Training: render-free VS training in a console (close it to stop).
 
 Do not move or delete the installation folder without rerunning setup. No administrator
 access is requested by the scripts themselves; package installers may prompt for elevation.
@@ -38,7 +39,7 @@ godot --path remake -- --neat-arcade
 
 The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run selects a random fighter from the unlocked roster (all available in this isolated training session), avoiding the previous pick where possible. One fighter stays for the whole run. It continues twice per lost stage, then allows Game Over and starts a new run. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently.
 
-The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. The checkpoint remains compatible with older VS populations. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
+The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the new version-2 population. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
 
 ### Original VS training and champion challenge
 
@@ -52,29 +53,43 @@ godot --path remake -- --fight --neat-train --speed=4 --quit-after-match
 Training uses a finite 40-second round timer, and the same original-CPU seed for each genome
 within a generation by default. An explicit seed fixes it across generations. Use `--neat-fresh`
 to ignore checkpoints and disable saves for an experimental session. F3 toggles the status.
-Training is rendered rather than headless-batched; speed depends on the system.
+Rendered training is still available. For render-free training, run:
+
+```sh
+godot --headless --path remake --script res://app/neat_headless.gd -- --workers=1
+godot --headless --path remake --script res://app/neat_headless.gd -- --workers=4 --matches=100 --seed=123
+```
+
+The headless trainer runs the real VS simulator without a view or audio director, using default
+characters, costumes, stage, two-round wins and a 40-second timer. Workers (1–8, bounded by
+logical CPU count) are isolated processes evaluating distinct genomes from one generation.
+The coordinator applies fitness in genome order and alone writes the checkpoint.
+Parallel batches are discarded on worker failure or timeout; interrupted serial matches
+or uncommitted batches are repeated. Parallel speedup depends on CPU, RAM and loading cost.
+`--matches=N` stops after N completed matches; zero runs continuously. `--neat-fresh` disables
+checkpoint reads/writes. Do not start a second coordinator, rendered training or Arcade concurrently.
 
 ## Evolution and scoring
 
-24 genomes per generation, 9 inputs (including bias), 13 discrete physical-pad actions.
-The network is feed-forward: connections have historical innovation IDs; structural mutation
-adds connections or splits an existing one into a hidden neuron. Weight mutation, enable/disable,
-compatibility grouping, shared fitness, crossover and one elite are implemented. A champion is
-preserved independently of the active population. This is a compact NEAT variant, not a
-bit-for-bit implementation of a particular NEAT library. It has no recurrent edges or
-multi-opponent tournament evaluation yet.
+24–64 genomes per generation, 32 normalized observations, 30 physical-pad actions and one
+phase-duration output. The network evolves feed-forward and recurrent connections, including
+self-loops; backward/same-rank connections use the previous decision's activation. Memory is
+per controller and resets on each round/match. Historical markings, crossover, fitness sharing,
+species and an elite remain. After four stagnant generations the population grows by eight
+(up to 64); improvements shrink it toward 24. Mutation strength increases with stagnation
+(up to 2.5x), and compatibility threshold tracks a target of 4–8 species.
 
-Inputs describe normalized health and spacing plus attacking, reacting and airborne flags.
-Actions include neutral, relative movement, face buttons and several directional/combined
-attacks. A repeated held attack is released periodically to allow a new press.
+Inputs include health, spacing, movement, attack/pending states, guard, recovery, animation
+timing, relative angle, timer, previous decision and recent damage. Actions use actual physical
+pad words, including directional attacks, simultaneous buttons, dashes, backdashes and timed
+multi-press sequences. The duration output chooses 2–8 frames per phase in training.
+These sequences are not guaranteed character-specific moves; the simulation decides what executes.
 
-Fitness uses normalized actual health damage (+100 per full bar dealt, -75 per full bar lost),
-a small bonus for closely spaced consecutive hits (not a verified combo counter),
-guard events, approaching from long range, a small capped survival reward and an idle penalty.
-Round advantage (+35 per net round win) and match outcome (+100 win, -60 loss) dominate.
-The policy observes active combat only; intros, replays, round resets and incomplete matches
-do not earn a completed evaluation. One match per genome is the initial evaluation budget.
-Training scores can be noisy, especially when characters or stages change.
+Fitness uses actual normalized damage (+100 dealt, -75 taken per full bar), match and round
+outcomes, damage-linked counter-hit, recovery/whiff punishment and follow-up bonuses,
+plus small guard/nearby whiff-avoidance rewards and idle/repeated attack penalties.
+The latter are behavioral proxies, not a verified combo or dodge classifier. One match per
+genome remains the initial budget, so scores across different opponents/settings can be noisy.
 
 Adaptive play does not evolve or change the champion. A smoothed player win estimate adjusts
 the reaction interval (2–12 frames) and random action probability (2–40%) between completed
@@ -83,12 +98,12 @@ initial genome is used instead. This does not guarantee a strong or balanced opp
 
 ## Persistent memory
 
-A versioned, object-free Godot binary checkpoint `user://neat_population.dat` contains population,
+A versioned, object-free Godot binary checkpoint `user://neat_population_v2.dat` contains population,
 innovations, topology ranks, champion, generation, cursor, random state and adaptive difficulty.
 It is written after completed matches via a temporary file; the previous valid checkpoint is
 retained as `.bak`. Invalid/missing primary data attempts backup recovery. On Windows the
 default user data folder is `%APPDATA%\Godot\app_userdata\Tekken 3 Remake\`.
-To reset permanently, close the game and move both checkpoint files away. To resume, relaunch
+Version 1 checkpoints (neat_population.dat and its backup) are deliberately left untouched: the expanded input/output schema and new fitness scale start a new population rather than comparing incompatible scores. To reset version 2 permanently, close the game and move both version-2 checkpoint files away. To resume, relaunch
 training. A closed or reset unfinished match is evaluated again from its beginning.
 
 ## Validation
@@ -101,7 +116,7 @@ godot --path remake -- --fight --neat-train --quit-after-match --speed=4
 godot --path remake -- --fight --neat
 ```
 
-The standalone smoke test checks seeded inference, topology evolution, champion retention,
+The standalone smoke test checks seeded inference, recurrent feedback/reset, adaptive population growth, topology evolution, champion retention,
 bounded outputs, checkpoint serialization, invalid-state rejection and deterministic resume.
 Manual checks: verify one completed match advances the genome, restart and verify persistence,
 play matches and check difficulty changes, then launch the original game and confirm its normal

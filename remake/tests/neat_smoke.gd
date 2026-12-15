@@ -2,6 +2,7 @@ extends SceneTree
 ## Standalone smoke test: godot --headless --path remake --script res://tests/neat_smoke.gd
 const Population = preload("res://core/ai/neat_population.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
+const Opponent = preload("res://app/neat_opponent.gd")
 var failures := 0
 
 func check(condition: bool, message: String) -> void:
@@ -12,18 +13,32 @@ func check(condition: bool, message: String) -> void:
 func _initialize() -> void:
 	var a := Population.new(12345)
 	var b := Population.new(12345)
-	var input := PackedFloat32Array([1.0, 0.5, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+	var input := PackedFloat32Array()
+	input.resize(Population.INPUTS)
+	input[0] = 1.0
+	input[8] = 1.0
 	check(a.evaluate(a.current(), input) == b.evaluate(b.current(), input), "same seed yields same outputs")
 	check(a.evaluate(a.current(), input).size() == Population.OUTPUTS, "output count")
-	for i in Population.SIZE * 8:
-		var score := float(i % Population.SIZE) - 12.0
-		a.record(score)
-		b.record(score)
+	check(Opponent.ACTIONS.size() + 1 == Population.OUTPUTS, "action and duration outputs")
+	var recurrent := {"edges": {0: [8, Population.INPUTS, 0.5, true], 1: [Population.INPUTS, Population.INPUTS, 0.8, true]}}
+	var memory: Dictionary = {}
+	var first := a.evaluate(recurrent, input, memory)
+	var second := a.evaluate(recurrent, input, memory)
+	check(second[0] > first[0], "recurrent feedback affects next decision")
+	memory.clear()
+	check(a.evaluate(recurrent, input, memory) == first, "memory reset restores first decision")
+	for generation_index in 8:
+		var count := a.population.size()
+		for i in count:
+			var score := float(i % Population.SIZE) - 12.0
+			a.record(score)
+			b.record(score)
 	check(a.generation == 8 and a.cursor == 0, "generation and cursor")
 	check(a.champion_score == 11.0, "champion preserves best fitness")
 	check(a.snapshot() == b.snapshot(), "deterministic evolution")
 	check(a.next_node > Population.FIRST_HIDDEN, "node splitting occurred")
-	check(a.population.size() == Population.SIZE, "population size stays constant")
+	check(a.population.size() > Population.SIZE and a.population.size() <= Population.MAX_SIZE, "stagnation expands population within bounds")
+	check(a.mutation_scale > 1.0, "stagnation increases mutation")
 	var c := Population.new(987)
 	# Round trip through Godot's local, object-free binary format.
 	var serialized := var_to_bytes(a.snapshot())
@@ -33,7 +48,7 @@ func _initialize() -> void:
 		check(c.restore(restored as Dictionary), "checkpoint restored")
 		check(a.snapshot() == c.snapshot(), "checkpoint preserves population and RNG")
 		check(a.evaluate(a.best(), input) == c.evaluate(c.best(), input), "champion inference survives reload")
-		for i in Population.SIZE:
+		for i in a.population.size():
 			a.record(float(i))
 			c.record(float(i))
 		check(a.snapshot() == c.snapshot(), "resumed evolution is deterministic")

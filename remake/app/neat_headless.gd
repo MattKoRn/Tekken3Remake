@@ -1,0 +1,164 @@
+extends SceneTree
+## Render-free VS training. Optional isolated subprocesses evaluate disjoint genomes;
+## only the coordinator records results in cursor order and writes the checkpoint.
+const Opponent = preload("res://app/neat_opponent.gd")
+const MAX_STEPS := 24000
+var content: FightContent
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+func _option(args: PackedStringArray, key: String, fallback: String) -> String:
+	for arg in args:
+		if arg.begins_with(key + "="):
+			return arg.substr(key.length() + 1)
+	return fallback
+
+func _run() -> void:
+	var args := OS.get_cmdline_user_args()
+	if not Assets.is_available() or Assets.arcade_only():
+		printerr("NEAT headless: converted PlayStation assets required")
+		quit(1)
+		return
+	content = FightContent.load_from(AssetCatalog.ROOT)
+	var job := _option(args, "--worker-job", "")
+	if not job.is_empty():
+		quit(_worker(job, _option(args, "--worker-index", "0").to_int()))
+		return
+	var seed_text := _option(args, "--seed", "")
+	var seed_value := Time.get_ticks_usec() & 0x7FFFFFFF if seed_text.is_empty() else seed_text.to_int() & 0x7FFFFFFF
+	var agent := Opponent.new(true, seed_value, not ("--neat-fresh" in args))
+	var workers := clampi(_option(args, "--workers", "1").to_int(), 1, mini(8, maxi(1, OS.get_processor_count())))
+	var limit := maxi(0, _option(args, "--matches", "0").to_int())
+	var done := 0
+	var started := Time.get_ticks_msec()
+	while limit == 0 or done < limit:
+		var count := agent.engine.population.size() - agent.engine.cursor
+		if limit > 0:
+			count = mini(count, limit - done)
+		var match_seed := (int(agent.engine.rng.seed) + agent.engine.generation) & 0x7FFFFFFF if seed_text.is_empty() else seed_value
+		var scores: Array[float] = []
+		if workers == 1 or count == 1:
+			# Commit after every match, preserving deterministic resume.
+			var fitness := _evaluate(agent, match_seed)
+			if not is_finite(fitness):
+				printerr("NEAT headless: incomplete match; checkpoint unchanged")
+				quit(1)
+				return
+			scores.append(fitness)
+		else:
+			scores = _parallel(agent, match_seed, count, mini(workers, count))
+			if scores.size() != count:
+				printerr("NEAT headless: worker failure; batch not recorded")
+				quit(1)
+				return
+		for fitness in scores:
+			agent.record_training_fitness(fitness)
+			done += 1
+			print("%s | last %.2f | completed %d | %.2f matches/min" % [agent.status(), fitness, done, float(done) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - started))])
+		await process_frame
+	quit(0)
+
+func _evaluate(agent: Opponent, seed_value: int) -> float:
+	var setup := FightSetup.new()
+	setup.cpu[0] = 1
+	setup.seed = seed_value
+	var sim := FightSimulation.new(content, setup, RuleSet.original())
+	agent.begin_match()
+	for i in MAX_STEPS:
+		sim.step(PackedInt32Array([0, agent.pad(sim.fight)]))
+		agent.observe(sim.fight)
+		if sim.finished and sim.fight.match_result != 0 and agent.frames > 0:
+			return agent.match_fitness(sim.fight)
+		if sim.exit_requested:
+			break
+	return NAN
+
+func _write(path: String, value: Variant) -> bool:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_var(value, false)
+	file.flush()
+	var ok := file.get_error() == OK
+	file.close()
+	return ok
+
+func _read(path: String) -> Variant:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() > 16 * 1024 * 1024:
+		return null
+	return file.get_var(false)
+
+func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Array[float]:
+	var job := ProjectSettings.globalize_path("user://neat_job_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	if not _write(job, {"engine": agent.engine.snapshot(), "seed": seed_value, "count": count, "workers": workers}):
+		return []
+	var pids: Array[int] = []
+	var failed := false
+	for i in workers:
+		var pid := OS.create_process(OS.get_executable_path(), PackedStringArray([
+			"--headless", "--path", ProjectSettings.globalize_path("res://"), "--script",
+			"res://app/neat_headless.gd", "--", "--worker-job=" + job, "--worker-index=" + str(i)]))
+		if pid < 0:
+			failed = true
+			break
+		pids.append(pid)
+	var deadline := Time.get_ticks_msec() + 3600000
+	for pid in pids:
+		while not failed and OS.is_process_running(pid):
+			if Time.get_ticks_msec() >= deadline:
+				failed = true
+				break
+			OS.delay_msec(50)
+	if failed:
+		for pid in pids:
+			if OS.is_process_running(pid):
+				OS.kill(pid)
+	var merged: Dictionary = {}
+	for i in workers:
+		var result_path := job + ".%d" % i
+		var result: Variant = _read(result_path)
+		if not result is Dictionary:
+			failed = true
+		else:
+			for index: Variant in result:
+				if not index is int or merged.has(index) or not is_finite(float(result[index])):
+					failed = true
+				else:
+					merged[index] = float(result[index])
+		if FileAccess.file_exists(result_path):
+			DirAccess.remove_absolute(result_path)
+	DirAccess.remove_absolute(job)
+	var scores: Array[float] = []
+	if failed or merged.size() != count:
+		return scores
+	for i in count:
+		var index := agent.engine.cursor + i
+		if not merged.has(index):
+			scores.clear()
+			return scores
+		scores.append(float(merged[index]))
+	return scores
+
+func _worker(job: String, index: int) -> int:
+	var raw: Variant = _read(job)
+	if not raw is Dictionary:
+		return 1
+	var data: Dictionary = raw as Dictionary
+	var agent := Opponent.new(true, 1, false)
+	if not agent.engine.restore(data["engine"] as Dictionary):
+		return 1
+	var first := agent.engine.cursor
+	var count := int(data["count"])
+	var workers := int(data["workers"])
+	if workers < 1 or index < 0 or index >= workers or count < 1 or first + count > agent.engine.population.size():
+		return 1
+	var scores: Dictionary = {}
+	for i in range(index, count, workers):
+		agent.engine.cursor = first + i
+		var score := _evaluate(agent, int(data["seed"]))
+		if not is_finite(score):
+			return 1
+		scores[first + i] = score
+	return 0 if _write(job + ".%d" % index, scores) else 1
