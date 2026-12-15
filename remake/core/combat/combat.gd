@@ -841,20 +841,20 @@ static func loot_damage(raw: int, health: int, log_ratio: float) -> float:
 static func loot_heal(damage: int, max_health: int, rate: float) -> int:
 	if damage <= 0 or max_health <= 0 or not is_finite(rate):
 		return 0
-	return floori(minf(float(max_health) * 0.03, float(damage) * clampf(rate, 0.0, 0.15)))
+	return floori(minf(float(max_health) * 0.06, float(damage) * clampf(rate, 0.0, 0.30)))
 
 ## Clamp only the loot modifier, not original Tekken hit data or non-loot modes.
 static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> float:
 	var base := attack - guard
 	if is_nan(base):
 		base = 0.0
-	var bonus := 0.0 if is_nan(critical) else clampf(critical, 0.0, 0.30)
-	return clampf(clampf(base, -0.60, 0.60) + bonus, -0.60, 0.75)
+	var bonus := 0.0 if is_nan(critical) else clampf(critical, 0.0, 0.75)
+	return clampf(clampf(base, -1.20, 1.20) + bonus, -1.20, 1.50)
 
 static func loot_hit_cap(scaled: float, maximum: int) -> float:
 	if is_nan(scaled) or maximum <= 0:
 		return 0.0
-	return clampf(scaled, -floorf(float(maximum) * 0.03), maxf(1.0, floorf(float(maximum) * 0.45)))
+	return clampf(scaled, -floorf(float(maximum) * 0.03), maxf(1.0, floorf(float(maximum) * 0.65)))
 
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
@@ -863,6 +863,7 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var loot_enabled := fight.loot_attack.size() == 2 and fight.loot_guard.size() == 2 and fight.fighters.size() >= 2 and f.index >= 0 and f.index < 2
 	var scaled := 0.0
 	var direct_damage := 0.0
+	var critical_hits := 0
 	for slot in f.hit_slots:
 		if slot.used != 0:
 			f.fixed_facing = 0
@@ -879,10 +880,11 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 				if not is_finite(bonus_chance):
 					bonus_chance = 0.0
 				var bonus_roll := roll - roll / 20 - 1
-				if slot.guarded == 0 and (roll % 20 == 0 or bonus_roll < roundi(clampf(bonus_chance, 0.0, 0.30) * 100.0)):
+				if slot.guarded == 0 and slot.damage > 0 and opp.index == 1 - f.index and (roll % 20 == 0 or bonus_roll < roundi(clampf(bonus_chance, 0.0, 0.45) * 100.0)):
 					critical_bonus = 0.176091259
 					if fight.loot_critical.size() == 2:
-						critical_bonus += maxf(0.0, fight.loot_critical[opp.index] - fight.loot_critical[f.index])
+						critical_bonus += maxf(0.0, fight.loot_critical[opp.index])
+					critical_hits += 1
 				var ratio := loot_ratio(fight.loot_attack[opp.index], fight.loot_guard[f.index], critical_bonus)
 				var hit_damage := loot_damage(slot.damage, f.health, ratio)
 				scaled += hit_damage
@@ -927,12 +929,25 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			var extra_ratio := loot_ratio(fight.loot_attack[1 - f.index], fight.loot_guard[f.index])
 			scaled += loot_damage(extra, old, extra_ratio)
 			f.health = clampi(old - roundi(loot_hit_cap(scaled, f.health_max)), 0, f.health_max)
+			# Record actual post-cap damage, not the raw move value.
+			var applied := old - f.health
+			if applied > 0:
+				fight.loot_damage_total[f.index] += applied
+				fight.loot_last_hit[f.index] = applied
+				fight.loot_hit_count[f.index] += 1
+				fight.loot_last_critical[f.index] = int(critical_hits > 0)
+				if critical_hits > 0:
+					fight.loot_critical_hits[1 - f.index] += critical_hits
+			elif applied < 0:
+				fight.loot_heal_total[f.index] += -applied
 			# Do not drain life from self-damage, signed extra events or guarded chip.
 			var attacker := fight.fighters[1 - f.index]
-			if fight.loot_lifesteal.size() == 2 and attacker.health > 0 and old > f.health and direct_damage > 0.0:
-				var attributable := floori(minf(float(old - f.health), direct_damage))
+			if fight.loot_lifesteal.size() == 2 and attacker.health > 0 and applied > 0 and direct_damage > 0.0:
+				var attributable := floori(minf(float(applied), direct_damage))
 				var room := maxi(0, attacker.health_max - attacker.health)
-				attacker.health += mini(room, loot_heal(attributable, attacker.health_max, fight.loot_lifesteal[1 - f.index]))
+				var healed := mini(room, loot_heal(attributable, attacker.health_max, fight.loot_lifesteal[1 - f.index]))
+				attacker.health += healed
+				fight.loot_heal_total[1 - f.index] += healed
 		else:
 			f.health = Fx.w32(old - (extra + total) * 0x10000)
 	if fight.mode == GameMode.BALL and opp.index != TekkenBall.THIRD:
