@@ -700,7 +700,10 @@ func _switch_card() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	var loot_was_open := _neat_loot_view != null and _neat_loot_view.visible
 	if _neat_loot_view != null and _neat_loot_view.handle(event):
+		if loot_was_open and not _neat_loot_view.visible and _neat_arcade != null and flow != null:
+			_neat_arcade.refresh_loot_profile(flow)
 		get_viewport().set_input_as_handled()
 		return
 	super._input(event)
