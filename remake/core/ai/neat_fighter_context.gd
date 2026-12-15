@@ -45,8 +45,10 @@ static func encode(fighter: FighterState) -> PackedFloat32Array:
 	out[offset + 11] = 1.0 if row.branches >= 0 and row.branches != MoveRow.NO_LIST else 0.0
 	return out
 
-static func append_to(base: PackedFloat32Array, own: FighterState, enemy: FighterState) -> PackedFloat32Array:
+static func append_to(base: PackedFloat32Array, own: FighterState, enemy: FighterState, history: PackedFloat32Array = PackedFloat32Array()) -> PackedFloat32Array:
 	var result := base.duplicate()
 	result.append_array(encode(own))
 	result.append_array(encode(enemy))
+	for i in Population.HISTORY_INPUTS:
+		result.append(history[i] if i < history.size() else 0.0)
 	return result

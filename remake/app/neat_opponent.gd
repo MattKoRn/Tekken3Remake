@@ -1,6 +1,6 @@
 extends RefCounted
-## Opt-in player-2 pad controller. Training uses the original CPU on player 1; play
-## uses a frozen champion and adjusts reaction speed/noise only between matches.
+## Opt-in physical-pad neural controller. Training can use CPU or frozen NEAT peers.
+## Each controller owns its recurrent memory, history and match observations.
 
 const Population = preload("res://core/ai/neat_population.gd")
 const Value = preload("res://core/ai/neat_value.gd")
@@ -22,10 +22,11 @@ const ACTIONS := [
 	[PadState.DOWN | PadState.CIRCLE], [PadState.SQUARE | PadState.TRIANGLE],
 	[PadState.CROSS | PadState.CIRCLE], [PadState.TRIANGLE | PadState.CIRCLE],
 	[1, 0, 1], [2, 0, 2], [PadState.DOWN, 0, 1 | PadState.DOWN, 1],
-	[PadState.UP, 0, PadState.SQUARE], [PadState.SQUARE, 0, PadState.TRIANGLE, 0, PadState.CROSS]]
+	[PadState.UP | PadState.SQUARE], [1 | PadState.SQUARE | PadState.TRIANGLE]]
 
 
 var engine: Population
+var policy_override: Dictionary = {}
 var training := false
 var side := 1
 var arcade_training := false
@@ -47,6 +48,21 @@ var _decision_serial := 0
 var _last_hit_serial := -1000
 var _last_hit_action := -1
 var _last_hit_damage := 0.0
+var _hit_chain := PackedInt32Array()
+var _chain_damage := 0.0
+var _decisions := 0
+var _attack_decisions := 0
+var _action_switches := 0
+var _spacing_frames := 0
+var _distance_sum := 0.0
+var _counter_events := 0
+var _punish_events := 0
+var _whiff_events := 0
+var _combo_hits := 0
+var _last_frame_distance := -1
+var _frame_delta := 0.0
+var _slow_attack_rate := 0.0
+var _slow_guard_rate := 0.0
 var _trial_group := 1
 var _trial_level := 0
 var _decision_left := 0
@@ -151,6 +167,15 @@ func begin_match() -> void:
 	_damage_taken = 0.0
 	_health_sum = 0.0
 	_defense_events = 0
+	_decisions = 0
+	_attack_decisions = 0
+	_action_switches = 0
+	_spacing_frames = 0
+	_distance_sum = 0.0
+	_counter_events = 0
+	_punish_events = 0
+	_whiff_events = 0
+	_combo_hits = 0
 	_trial_group = 1
 	_trial_level = 0
 	_decision_left = 0
@@ -186,6 +211,13 @@ func _reset_policy() -> void:
 	_last_hit_serial = -1000
 	_last_hit_action = -1
 	_last_hit_damage = 0.0
+	_hit_chain.clear()
+	_chain_damage = 0.0
+	_last_frame_distance = -1
+	_frame_delta = 0.0
+	_slow_attack_rate = 0.0
+	_slow_guard_rate = 0.0
+	_last_dodge = -1000
 
 static func _health(f: FighterState) -> float:
 	return clampf(float(f.health) / float(maxi(1, f.health_max)), 0.0, 1.0)
@@ -209,6 +241,8 @@ func pad(f: FightState) -> int:
 	_old_health = _health(self_f)
 	_old_enemy = _health(enemy)
 	_old_dist = f.fighter_distance
+	_frame_delta = 0.0 if _last_frame_distance < 0 else clampf(float(_old_dist - _last_frame_distance) / 80.0, -1.0, 1.0)
+	_last_frame_distance = _old_dist
 	_old_round = f.rounds_played
 	_old_clock = f.fight_clock
 	_old_enemy_attack = enemy.attack != 0 or enemy.attack_pending != 0
@@ -219,6 +253,8 @@ func pad(f: FightState) -> int:
 	# Causal rolling observations update every active frame, including during macros.
 	_enemy_attack_rate = lerpf(_enemy_attack_rate, 1.0 if _old_enemy_attack else 0.0, 0.06)
 	_enemy_guard_rate = lerpf(_enemy_guard_rate, 1.0 if enemy.guard != 0 else 0.0, 0.06)
+	_slow_attack_rate = lerpf(_slow_attack_rate, 1.0 if _old_enemy_attack else 0.0, 0.012)
+	_slow_guard_rate = lerpf(_slow_guard_rate, 1.0 if enemy.guard != 0 else 0.0, 0.012)
 	_enemy_attack_age = 0 if _old_enemy_attack and not _enemy_was_attacking else mini(120, _enemy_attack_age + 1)
 	_enemy_was_attacking = _old_enemy_attack
 	if _decision_left <= 0:
@@ -265,25 +301,37 @@ func pad(f: FightState) -> int:
 				1.0 if enemy.attack_alert != 0 else 0.0,
 				clampf(float(self_f.char_id) / 31.0, 0.0, 1.0),
 				clampf(float(enemy.char_id) / 31.0, 0.0, 1.0)])
-			features = FighterContext.append_to(features, self_f, enemy)
+			var history := PackedFloat32Array([
+				_frame_delta, _slow_attack_rate, _slow_guard_rate,
+				clampf(float(frames - _last_block_frame) / 120.0, 0.0, 1.0),
+				clampf(float(_repeat) / 8.0, 0.0, 1.0),
+				clampf(float(_hit_chain.size()) / float(Trial.MAX_COMBO_LENGTH), 0.0, 1.0),
+				clampf(float(self_f.vel_y) / 256.0, -1.0, 1.0),
+				clampf(float(enemy.vel_y) / 256.0, -1.0, 1.0),
+				clampf(float(self_f.vel_x * self_f.dir_z - self_f.vel_z * self_f.dir_x) / (scale * 200.0), -1.0, 1.0),
+				clampf(float(enemy.vel_x * self_f.dir_z - enemy.vel_z * self_f.dir_x) / (scale * 200.0), -1.0, 1.0),
+				1.0 if enemy.recover_frames > 0 and enemy.attack == 0 else 0.0,
+				1.0 if self_f.recover_frames > 0 and self_f.attack == 0 else 0.0])
+			features = FighterContext.append_to(features, self_f, enemy, history)
 			_previous_delta = delta
-			var outputs := engine.evaluate(engine.current() if training else engine.best(), features, _memory)
+			var genome := policy_override if not policy_override.is_empty() else (engine.current() if training else engine.best())
+			var outputs := engine.evaluate(genome, features, _memory)
 			var previous := _action
 			_action = 0
 			for i in range(1, ACTIONS.size()):
 				if outputs[i] > outputs[_action]:
 					_action = i
-			# A confirmed hit may suggest a continuation; the neural output
-			# must still be competitive. Never bypass physical pad inputs.
-			if _last_hit_serial == _decision_serial and frames - _last_hit <= 45 and (enemy.in_reaction != 0 or enemy.in_air != 0):
-				var hint := engine.combo_hint(self_f.char_id, _last_hit_action)
-				if hint >= 0 and outputs[hint] + 0.15 > outputs[_action]:
-					_action = hint
+			# Combo archives are observational only: the policy chooses every attack.
 			_decision_serial += 1
 			if not training and _rng.randf() < lerpf(0.40, 0.02, difficulty):
 				_action = _rng.randi_range(0, ACTIONS.size() - 1)
 			if _histogram.size() == ACTIONS.size():
 				_histogram[_action] += 1.0
+			_decisions += 1
+			if previous != _action:
+				_action_switches += 1
+			if (Value.integer((ACTIONS[_action] as Array)[0]) & PadState.FACE_BUTTONS) != 0:
+				_attack_decisions += 1
 			_repeat = _repeat + 1 if previous == _action else 0
 			_phase = 0
 			var duration := (outputs[ACTIONS.size()] + 1.0) * 0.5
@@ -319,6 +367,9 @@ func observe(f: FightState) -> void:
 	if f.fight_clock <= _old_clock and dealt == 0.0 and taken == 0.0:
 		return
 	frames += 1
+	_distance_sum += clampf(float(_old_dist) / 3500.0, 0.0, 1.0)
+	if _old_dist >= 450 and _old_dist <= 1500:
+		_spacing_frames += 1
 	_damage_dealt += dealt
 	_damage_taken += taken
 	_health_sum += _health(me)
@@ -329,17 +380,32 @@ func observe(f: FightState) -> void:
 		_last_taken_frame = frames
 	if not _old_self_whiff and me.whiffed != 0 and dealt == 0.0:
 		score -= 0.30
+		_whiff_events += 1
 	if dealt > 0.0:
 		# Counter-hit and juggle state are recorded on the defender by Combat.
 		if enemy.counter_hit != 0:
 			score += dealt * 25.0
+			_counter_events += 1
 		if _old_enemy_recovery or _old_enemy_whiff:
 			score += dealt * 18.0
-		if frames - _last_hit <= 45 and (enemy.juggle_count > 0 or _old_enemy_air or enemy.in_reaction != 0):
+			_punish_events += 1
+		# A chain requires real damage on consecutive decisions while the target
+		# is in hit reaction or airborne; it is never replayed as a script.
+		var chained := frames - _last_hit <= 45 and _last_hit_serial + 1 == _decision_serial and (_old_enemy_air or enemy.juggle_count > 0 or enemy.in_reaction != 0)
+		if chained and not _hit_chain.is_empty():
 			score += dealt * 20.0
-			# Consecutive distinct decisions with actual damage during hit reactions.
-			if _last_hit_serial + 1 == _decision_serial and _last_hit_action >= 0 and _last_hit_action != _action:
-				Trial.remember_combo(_trial_combos, {"actions": PackedInt32Array([_last_hit_action, _action]), "damage": minf(2.0, _last_hit_damage + dealt)})
+			_combo_hits += 1
+			if _hit_chain.size() >= Trial.MAX_COMBO_LENGTH:
+				_hit_chain = PackedInt32Array([_last_hit_action])
+				_chain_damage = _last_hit_damage
+			_hit_chain.append(_action)
+			_chain_damage = minf(2.0, _chain_damage + dealt)
+			Trial.remember_combo(_trial_combos, {"actions": _hit_chain.duplicate(), "damage": _chain_damage})
+		elif _last_hit_serial == _decision_serial and not _hit_chain.is_empty():
+			_chain_damage = minf(2.0, _chain_damage + dealt)
+		else:
+			_hit_chain = PackedInt32Array([_action])
+			_chain_damage = dealt
 		_last_hit_serial = _decision_serial
 		_last_hit_action = _action
 		_last_hit_damage = dealt
@@ -374,6 +440,12 @@ func match_fitness(f: FightState) -> float:
 		fitness += 100.0
 	elif result == 2 - side:
 		fitness -= 60.0
+	# Bounded efficiency shaping, gated by actual damage to avoid farming movement.
+	var effectiveness := clampf(_damage_dealt, 0.0, 1.0)
+	var precision := clampf(float(_counter_events + _punish_events) / float(maxi(1, _attack_decisions)), 0.0, 1.0)
+	var spacing := float(_spacing_frames) / float(maxi(1, frames))
+	fitness += effectiveness * (8.0 * precision + 5.0 * spacing + minf(6.0, float(_combo_hits)))
+	fitness -= minf(5.0, 0.08 * float(_whiff_events))
 	return fitness
 
 func match_report(f: FightState) -> Dictionary:
@@ -383,6 +455,17 @@ func match_report(f: FightState) -> Dictionary:
 		total += n
 	for i in descriptor.size():
 		descriptor[i] /= maxf(1.0, total)
+	var decisions := float(maxi(1, _decisions))
+	var duration := float(maxi(1, frames))
+	descriptor.append_array(PackedFloat32Array([
+		clampf(float(_attack_decisions) / decisions, 0.0, 1.0),
+		clampf(float(_action_switches) / decisions, 0.0, 1.0),
+		clampf(_distance_sum / duration, 0.0, 1.0),
+		clampf(float(_spacing_frames) / duration, 0.0, 1.0),
+		clampf(float(_defense_events) * 60.0 / duration, 0.0, 1.0),
+		clampf(float(_counter_events + _punish_events) / decisions, 0.0, 1.0),
+		clampf(float(_combo_hits) / decisions, 0.0, 1.0),
+		clampf(float(_whiff_events) / decisions, 0.0, 1.0)]))
 	var rounds := maxf(1.0, float(f.fighters[side].round_wins + f.fighters[1 - side].round_wins))
 	var objectives := PackedFloat32Array([
 		clampf(_damage_dealt / rounds, 0.0, 1.0),
@@ -390,7 +473,8 @@ func match_report(f: FightState) -> Dictionary:
 		clampf(_health_sum / float(maxi(1, frames)), 0.0, 1.0)])
 	return {"score": match_fitness(f), "character": clampi(f.fighters[side].char_id, 0, 63),
 		"group": _trial_group, "level": _trial_level, "descriptor": descriptor,
-		"objectives": objectives, "combos": _trial_combos.duplicate(true)}
+		"objectives": objectives, "combos": _trial_combos.duplicate(true),
+		"outcome": 1.0 if f.match_result == side + 1 else (0.5 if f.match_result == 3 else 0.0)}
 
 func finish(f: FightState) -> void:
 	if frames == 0 or f.match_result == 0:

@@ -32,6 +32,7 @@ func _initialize() -> void:
 	_check_controller()
 	_check_trial_evolution()
 	_check_fighter_context()
+	_check_advanced_neat()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -271,7 +272,7 @@ func _check_fighter_context() -> void:
 	base.resize(Population.LEGACY_FEATURE_COUNT)
 	base[8] = 1.0
 	var features := FighterContext.append_to(base, own, enemy)
-	check(features.size() == Population.FEATURE_COUNT and Population.FEATURE_COUNT == 220, "fighter context feature count")
+	check(features.size() == Population.FEATURE_COUNT and Population.PREVIOUS_FEATURE_COUNT == 220 and Population.FEATURE_COUNT == 232, "fighter context feature count")
 	var start := Population.LEGACY_FEATURE_COUNT
 	check(features[start + Character.PAUL] == 1.0 and features[start + Character.KING] == 0.0, "own identity is one-hot")
 	check(features[start + Population.CONTEXT_PER_FIGHTER + Character.JIN] == 1.0, "opponent identity independent")
@@ -336,3 +337,42 @@ func _check_fighter_context() -> void:
 	check(((restored.current()["edges"] as Dictionary)[0] as Array) == ((old_population[0]["edges"] as Dictionary)[0] as Array), "original connection weight retained")
 	var again := Population.new(789)
 	check(again.restore(restored.snapshot()) and again.snapshot() == restored.snapshot(), "new context persists in one checkpoint")
+
+func _check_advanced_neat() -> void:
+	var p := Population.new(912)
+	check(p.peer_for(0).is_empty(), "CPU anchor has no neural peer")
+	var peer := p.peer_for(1)
+	check(not peer.is_empty() and peer["edges"] != p.current()["edges"], "self-play chooses a different genome")
+	var stable := p.peer_for(1)
+	p.champion = p.current().duplicate(true)
+	check(p.peer_for(1) == stable, "peer choice independent of changing champion")
+	peer["edges"].clear()
+	check(not (p.peer_for(1)["edges"] as Dictionary).is_empty(), "peer graph is isolated")
+	var own := FighterState.new()
+	var enemy := FighterState.new()
+	var base := PackedFloat32Array()
+	base.resize(Population.LEGACY_FEATURE_COUNT)
+	var history := PackedFloat32Array([0.75])
+	var features := FighterContext.append_to(base, own, enemy, history)
+	var g := {"edges": {0: [Population.HISTORY_BASE, Population.INPUTS, 1.0, true]}}
+	check(p.evaluate(g, features)[0] > 0.6, "new temporal input drives network")
+	check(p.evaluate(g, features.slice(0, Population.PREVIOUS_FEATURE_COUNT))[0] == 0.0, "220-input policy ABI accepted")
+	var a := PackedFloat32Array()
+	a.resize(Trial.DESCRIPTOR_SIZE)
+	var b := a.duplicate()
+	b[Trial.ACTIONS] = 1.0
+	check(Trial.descriptor_valid(a) and Trial.distance(a, b) > 0.0, "same action counts can have distinct combat styles")
+	var combo := {"actions": PackedInt32Array([5, 6, 5, 7, 8]), "damage": 0.8}
+	check(Trial.combo_valid(combo), "five-decision hit chain is valid")
+	check(not Trial.combo_valid({"actions": PackedInt32Array([5, 6, 7, 8, 9, 10]), "damage": 1.0}), "chain length bounded")
+	check((Opponent.ACTIONS[28] as Array).size() == 1 and (Opponent.ACTIONS[29] as Array).size() == 1, "attack macros removed")
+	var report := {"score": 30.0, "character": 0, "group": 0, "level": 0, "descriptor": a, "objectives": PackedFloat32Array([0.5, 0.5, 0.5]), "combos": [], "outcome": 1.0}
+	var start := p.curriculum
+	for i in p.population.size() * Trial.MATCHES:
+		var r := report.duplicate(true)
+		r["peer"] = i % Trial.MATCHES != 0
+		check(p.record_trial(r), "mixed curriculum trial accepted")
+	check(p.curriculum > start and p.curriculum_count == 0, "CPU wins increase curriculum only at generation boundary")
+	check(not p.archive.is_empty() and p.peer_for(2) == p.archive[p.generation % p.archive.size()], "historical peer sampled")
+	var resumed := Population.new(7)
+	check(resumed.restore(p.snapshot()) and resumed.snapshot() == p.snapshot(), "advanced state round trip")

@@ -72,18 +72,41 @@ func _run() -> void:
 
 func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary:
 	var setup := FightSetup.new()
-	setup.cpu[0] = 1
+	var peer_genome := agent.engine.peer_for(trial_index)
+	agent.side = 0 if trial_index == 2 else 1
+	var peer: Opponent = null
+	if peer_genome.is_empty():
+		setup.cpu[1 - agent.side] = 1
+		var difficulty := agent.engine.curriculum_parameters(trial_index)
+		setup.ai_difficulty = difficulty.x
+		setup.ai_level = difficulty.y
+	else:
+		peer = Opponent.new(true, seed_value, false)
+		peer.engine = agent.engine
+		peer.side = 1 - agent.side
+		peer.policy_override = peer_genome
+		peer.begin_match()
 	setup.seed = (seed_value + trial_index * 104729) & 0x7FFFFFFF
-	setup.ai_level = trial_index * 2
+	# Identical roster/seed schedule for every genome in a generation.
+	setup.chars[0] = posmod(seed_value + trial_index * 3, 10)
+	setup.chars[1] = posmod(seed_value + trial_index * 3 + 1, 10)
 	var sim := FightSimulation.new(content, setup, RuleSet.original())
 	agent.begin_match()
 	var clock := RealtimeClock.new()
 	for i in MAX_STEPS:
 		clock.wait_for_step()
-		sim.step(PackedInt32Array([0, agent.pad(sim.fight)]))
+		var pads := PackedInt32Array([0, 0])
+		pads[agent.side] = agent.pad(sim.fight)
+		if peer != null:
+			pads[peer.side] = peer.pad(sim.fight)
+		sim.step(pads)
 		agent.observe(sim.fight)
+		if peer != null:
+			peer.observe(sim.fight)
 		if sim.finished and sim.fight.match_result != 0 and agent.frames > 0:
-			return agent.match_report(sim.fight)
+			var report := agent.match_report(sim.fight)
+			report["peer"] = peer != null
+			return report
 		if sim.exit_requested:
 			break
 	return {}

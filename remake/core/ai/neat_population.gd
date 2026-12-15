@@ -18,11 +18,14 @@ const CONTEXT_TRAITS := 12
 const CONTEXT_PER_FIGHTER := CONTEXT_CHARACTER_COUNT + CONTEXT_BANK_COUNT + CONTEXT_SLOT_BITS + CONTEXT_ROW_BITS + CONTEXT_TRAITS
 const CONTEXT_FEATURES := CONTEXT_PER_FIGHTER * 2
 const CONTEXT_BASE := EXTRA_INPUT_BASE + LEGACY_EXTRA_INPUTS
-const EXTRA_INPUTS := LEGACY_EXTRA_INPUTS + CONTEXT_FEATURES
+const PREVIOUS_FEATURE_COUNT := INPUTS + LEGACY_EXTRA_INPUTS + CONTEXT_FEATURES
+const HISTORY_INPUTS := 12
+const HISTORY_BASE := CONTEXT_BASE + CONTEXT_FEATURES
+const EXTRA_INPUTS := LEGACY_EXTRA_INPUTS + CONTEXT_FEATURES + HISTORY_INPUTS
 const FEATURE_COUNT := INPUTS + EXTRA_INPUTS
 const ARCHIVE_LIMIT := 16
 const CHARACTER_LIMIT := 64
-const REVISION := 3
+const REVISION := 4
 const OUTPUTS := 31
 const FIRST_HIDDEN := INPUTS + OUTPUTS
 const SIZE := 24
@@ -47,6 +50,9 @@ var novelty_history: Array[PackedFloat32Array] = []
 var combo_bank: Dictionary = {}
 var difficulty_stats: Dictionary = {}
 var difficulty_reference: Dictionary = {}
+var curriculum := 0.15
+var curriculum_sum := 0.0
+var curriculum_count := 0
 var cursor := 0
 var population: Array[Dictionary] = []
 var champion: Dictionary = {}
@@ -83,6 +89,7 @@ func _fresh_genome() -> Dictionary:
 		edges[_mark(a, b)] = [a, b, rng.randf_range(-0.5, 0.5), true]
 	var genome := {"edges": edges, "score": 0.0}
 	_seed_context(genome)
+	_seed_history(genome)
 	return genome
 
 ## Seed one small outgoing link per context channel wherever capacity allows.
@@ -99,6 +106,41 @@ func _seed_context(genome: Dictionary) -> void:
 			var mark := _mark(source, target)
 			if not edges.has(mark):
 				edges[mark] = [source, target, rng.randf_range(-0.10, 0.10), true]
+
+## Append-only temporal observations; never replace inherited weights.
+func _seed_history(genome: Dictionary) -> void:
+	var edges: Dictionary = genome["edges"]
+	for channel in HISTORY_INPUTS:
+		if edges.size() >= MAX_EDGES:
+			return
+		var source := HISTORY_BASE + channel
+		var present := false
+		for e: Array in edges.values():
+			if Value.integer(e[0]) == source:
+				present = true
+				break
+		if not present:
+			var target := rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
+			var mark := _mark(source, target)
+			if not edges.has(mark):
+				edges[mark] = [source, target, rng.randf_range(-0.12, 0.12), true]
+
+## Stable, generation-frozen opponents: current peers and previous generation archive.
+## Never use the live champion, which can change during a parallel worker batch.
+func peer_for(trial_index: int) -> Dictionary:
+	if trial_index == 0:
+		return {}
+	if trial_index == 2 and not archive.is_empty():
+		return archive[generation % archive.size()].duplicate(true)
+	var n := population.size()
+	if n < 2:
+		return {}
+	var offset := 1 + posmod(generation + trial_index - 1, n - 1)
+	return population[(cursor + offset) % n].duplicate(true)
+
+func curriculum_parameters(trial_index: int) -> Vector2i:
+	var d := clampf(curriculum + float(trial_index) * 0.08, 0.0, 1.0)
+	return Vector2i(mini(2, floori(d * 3.0)), clampi(roundi(d * 9.0), 0, 9))
 
 func _has_context(genome: Dictionary) -> bool:
 	for e: Array in (genome["edges"] as Dictionary).values():
@@ -136,7 +178,7 @@ func _nodes(edges: Dictionary, include_all_inputs: bool = false) -> Array[int]:
 func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictionary = {}) -> PackedFloat32Array:
 	var result := PackedFloat32Array()
 	result.resize(OUTPUTS)
-	if features.size() != INPUTS and features.size() != LEGACY_FEATURE_COUNT and features.size() != FEATURE_COUNT:
+	if features.size() != INPUTS and features.size() != LEGACY_FEATURE_COUNT and features.size() != PREVIOUS_FEATURE_COUNT and features.size() != FEATURE_COUNT:
 		return result
 	var edges: Dictionary = genome["edges"] as Dictionary
 	var incoming: Dictionary = {}
@@ -183,13 +225,17 @@ func _mutate(genome: Dictionary) -> void:
 			if not _input_node(node):
 				targets.append(node)
 		for attempt in 20:
-			var a := nodes[rng.randi_range(0, nodes.size() - 1)]
+			# Explicitly sample recurrent sources as well as the large input set.
+			var a := targets[rng.randi_range(0, targets.size() - 1)] if rng.randf() < 0.35 else nodes[rng.randi_range(0, nodes.size() - 1)]
 			var b := targets[rng.randi_range(0, targets.size() - 1)]
 			if Value.number(ranks[a]) >= Value.number(ranks[b]) and rng.randf() >= 0.65:
 				continue
 			var mark := _mark(a, b)
 			if not edges.has(mark):
 				edges[mark] = [a, b, rng.randf_range(-1.0, 1.0), true]
+				break
+			elif not Value.flag((edges[mark] as Array)[3]):
+				(edges[mark] as Array)[3] = true
 				break
 	if edges.size() + 2 > MAX_EDGES or rng.randf() >= minf(0.4, 0.12 * mutation_scale):
 		return
@@ -229,8 +275,26 @@ func _distance(a: Dictionary, b: Dictionary) -> float:
 			var y: Array = eb[mark] as Array
 			shared += 1
 			delta += absf(Value.number(x[2]) - Value.number(y[2]))
-	var unmatched := ea.size() + eb.size() - 2 * shared
-	return 2.0 * Value.number(unmatched) / Value.number(maxi(1, maxi(ea.size(), eb.size()))) + 0.5 * delta / Value.number(maxi(1, shared))
+	# Distinguish historical excess from disjoint genes and enabled-state divergence.
+	var max_a := -1
+	var max_b := -1
+	for mark: int in ea:
+		max_a = maxi(max_a, mark)
+	for mark: int in eb:
+		max_b = maxi(max_b, mark)
+	var excess := 0
+	var disabled_delta := 0
+	for mark: int in ea:
+		if not eb.has(mark) and mark > max_b:
+			excess += 1
+		elif eb.has(mark) and Value.flag((ea[mark] as Array)[3]) != Value.flag((eb[mark] as Array)[3]):
+			disabled_delta += 1
+	for mark: int in eb:
+		if not ea.has(mark) and mark > max_a:
+			excess += 1
+	var disjoint := ea.size() + eb.size() - 2 * shared - excess
+	var norm := float(maxi(1, maxi(ea.size(), eb.size())))
+	return (2.0 * float(disjoint) + 1.5 * float(excess)) / norm + (0.5 * delta + 0.2 * float(disabled_delta)) / float(maxi(1, shared))
 
 func _cross(a: Dictionary, b: Dictionary) -> Dictionary:
 	if Value.number(b["score"]) > Value.number(a["score"]):
@@ -249,6 +313,13 @@ func _cross(a: Dictionary, b: Dictionary) -> Dictionary:
 			if not Value.flag(x[3]) or not Value.flag(y[3]):
 				selected[3] = rng.randf() >= 0.75
 		child[mark] = selected.duplicate()
+	# Equally fit parents can contribute disjoint genes from either topology.
+	if is_equal_approx(Value.number(a["score"]), Value.number(b["score"])):
+		for mark: int in eb:
+			if child.size() >= MAX_EDGES:
+				break
+			if not child.has(mark) and rng.randf() < 0.5:
+				child[mark] = (eb[mark] as Array).duplicate()
 	return {"edges": child, "score": 0.0}
 
 func current() -> Dictionary:
@@ -262,21 +333,30 @@ func record_trial(report: Dictionary) -> bool:
 	if not Trial.report_valid(report):
 		return false
 	pending_trials.append(report.duplicate(true))
-	Trial.observe(difficulty_stats, report)
+	if not Value.flag(report.get("peer", false)):
+		Trial.observe(difficulty_stats, report)
+		if report.has("outcome"):
+			curriculum_sum += Value.number(report["outcome"])
+			curriculum_count += 1
 	if pending_trials.size() < Trial.MATCHES:
 		return true
 	var descriptor := PackedFloat32Array()
-	descriptor.resize(Trial.ACTIONS)
+	var descriptor_size := Trial.DESCRIPTOR_SIZE
+	for r in pending_trials:
+		descriptor_size = mini(descriptor_size, (r["descriptor"] as PackedFloat32Array).size())
+	descriptor.resize(descriptor_size)
 	var objectives := PackedFloat32Array()
 	objectives.resize(Trial.OBJECTIVES)
 	var total := 0.0
 	var candidates: Dictionary = {}
 	for r in pending_trials:
-		var adjusted := Value.number(r["score"]) + Trial.correction(difficulty_reference, Value.integer(r["group"]), Value.integer(r["level"]))
+		var adjusted := Value.number(r["score"])
+		if not Value.flag(r.get("peer", false)):
+			adjusted += Trial.correction(difficulty_reference, Value.integer(r["group"]), Value.integer(r["level"]))
 		total += adjusted
 		var behavior: PackedFloat32Array = r["descriptor"]
 		var metrics: PackedFloat32Array = r["objectives"]
-		for i in Trial.ACTIONS:
+		for i in descriptor_size:
 			descriptor[i] += behavior[i] / float(Trial.MATCHES)
 		for i in Trial.OBJECTIVES:
 			objectives[i] += metrics[i] / float(Trial.MATCHES)
@@ -377,10 +457,15 @@ func _specialist(index: int) -> Dictionary:
 
 func _update_behavior_archives() -> void:
 	var ranked: Array[Dictionary] = []
+	var generation_behaviors: Array[PackedFloat32Array] = []
+	for genome in population:
+		var behavior: PackedFloat32Array = genome.get("descriptor", PackedFloat32Array())
+		if Trial.descriptor_valid(behavior):
+			generation_behaviors.append(behavior)
 	for genome in population:
 		var descriptor: PackedFloat32Array = genome.get("descriptor", PackedFloat32Array())
-		if descriptor.size() == Trial.ACTIONS:
-			ranked.append({"descriptor": descriptor, "novelty": Trial.novelty(descriptor, novelty_history)})
+		if Trial.descriptor_valid(descriptor):
+			ranked.append({"descriptor": descriptor, "novelty": Trial.novelty(descriptor, novelty_history) + Trial.novelty(descriptor, generation_behaviors)})
 		var candidates: Dictionary = genome.get("combo_candidates", {})
 		for character: Variant in candidates:
 			if not combo_bank.has(character):
@@ -414,6 +499,12 @@ func _evolve() -> void:
 	var best_score := Value.number(best_genome["score"])
 	_remember(best_genome)
 	_update_behavior_archives()
+	# Only CPU outcomes change the curriculum, once per completed generation.
+	if curriculum_count > 0:
+		var win_rate := curriculum_sum / float(curriculum_count)
+		curriculum = clampf(curriculum + clampf((win_rate - 0.55) * 0.18, -0.06, 0.08), 0.0, 1.0)
+	curriculum_sum = 0.0
+	curriculum_count = 0
 	var offense := _specialist(0)
 	var defense := _specialist(1)
 	var survival := _specialist(2)
@@ -429,14 +520,17 @@ func _evolve() -> void:
 	mutation_scale = clampf(0.85 + Value.number(stagnation) * 0.18, 0.85, 2.5)
 	var species: Array[Array] = []
 	for genome in population:
-		var assigned := false
-		for group in species:
-			if _distance(genome, group[0] as Dictionary) < threshold:
-				group.append(genome)
-				assigned = true
-				break
-		if not assigned:
+		var closest := -1
+		var nearest := threshold
+		for i in species.size():
+			var distance := _distance(genome, species[i][0] as Dictionary)
+			if distance < nearest:
+				closest = i
+				nearest = distance
+		if closest < 0:
 			species.append([genome])
+		else:
+			species[closest].append(genome)
 	species_count = species.size()
 	# Higher compatibility threshold merges species; lower threshold separates them.
 	var target_species := clampi(roundi(sqrt(float(target_size))), 4, 8)
@@ -493,6 +587,10 @@ func _evolve() -> void:
 		var pool := maxi(1, ceili(Value.number(group.size()) * 0.5))
 		var a: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var b: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
+		# Rare inter-species mating explores new combinations without removing elites.
+		if species.size() > 1 and rng.randf() < minf(0.15, 0.035 * mutation_scale):
+			var other: Array = species[(index + rng.randi_range(1, species.size() - 1)) % species.size()]
+			b = other[0] as Dictionary
 		var child := _cross(a, b)
 		if not offense.is_empty() and not defense.is_empty() and rng.randf() < 0.15:
 			child = _transfer(_cross(offense, defense), defense)
@@ -501,8 +599,9 @@ func _evolve() -> void:
 			child = _transfer(child, donor)
 		if not _has_context(child):
 			_seed_context(child)
+		_seed_history(child)
 		_mutate(child)
-		if rng.randf() < 0.15 or (child["edges"] as Dictionary).size() >= MAX_EDGES - 2:
+		if rng.randf() < 0.05 or (child["edges"] as Dictionary).size() >= MAX_EDGES - 2:
 			_prune(child)
 		next.append(child)
 	population = next
@@ -511,7 +610,7 @@ func _evolve() -> void:
 
 func snapshot() -> Dictionary:
 	return {"schema": SCHEMA, "revision": REVISION, "archive": archive, "character_archive": character_archive,
-		"recovery_count": recovery_count, "pending_trials": pending_trials, "novelty_history": novelty_history,
+		"recovery_count": recovery_count, "curriculum": curriculum, "curriculum_sum": curriculum_sum, "curriculum_count": curriculum_count, "pending_trials": pending_trials, "novelty_history": novelty_history,
 		"combo_bank": combo_bank, "difficulty_stats": difficulty_stats, "difficulty_reference": difficulty_reference, "threshold": threshold, "mutation_scale": mutation_scale,
 		"stagnation": stagnation, "generation_best": generation_best, "species_count": species_count,
 		"population": population, "champion": champion, "champion_score": champion_score,
@@ -573,7 +672,7 @@ func restore(data: Dictionary) -> bool:
 		if not Trial.report_valid(report):
 			return false
 	for descriptor: Variant in (saved_history as Array):
-		if not Trial.vector_valid(descriptor, Trial.ACTIONS):
+		if not Trial.descriptor_valid(descriptor):
 			return false
 	if not Trial.stats_valid(data.get("difficulty_stats", {})) or not Trial.stats_valid(data.get("difficulty_reference", {})):
 		return false
@@ -591,9 +690,13 @@ func restore(data: Dictionary) -> bool:
 			return false
 		for key: String in ["objectives", "descriptor"]:
 			if g.has(key):
-				var length := Trial.OBJECTIVES if key == "objectives" else Trial.ACTIONS
-				if not g[key] is PackedFloat32Array or ((g[key] as PackedFloat32Array).size() != 0 and not Trial.vector_valid(g[key], length)):
+				if not g[key] is PackedFloat32Array:
 					return false
+				if (g[key] as PackedFloat32Array).size() != 0:
+					if key == "objectives" and not Trial.vector_valid(g[key], Trial.OBJECTIVES):
+						return false
+					if key == "descriptor" and not Trial.descriptor_valid(g[key]):
+						return false
 		if g.has("combo_candidates") and not Trial.bank_valid(g["combo_candidates"]):
 			return false
 		var edges: Dictionary = g["edges"] as Dictionary
@@ -614,6 +717,14 @@ func restore(data: Dictionary) -> bool:
 	var saved_best := Value.number(data.get("generation_best", -1.0e20), NAN)
 	if not is_finite(saved_threshold) or not is_finite(saved_scale) or not is_finite(saved_best):
 		return false
+	var saved_curriculum := Value.number(data.get("curriculum", 0.15), NAN)
+	var saved_sum := Value.number(data.get("curriculum_sum", 0.0), NAN)
+	var saved_count := Value.integer(data.get("curriculum_count", 0), -1)
+	if not is_finite(saved_curriculum) or saved_curriculum < 0.0 or saved_curriculum > 1.0 or not is_finite(saved_sum) or saved_count < 0 or saved_count > MAX_SIZE * Trial.MATCHES or saved_sum < 0.0 or saved_sum > float(saved_count):
+		return false
+	curriculum = saved_curriculum
+	curriculum_sum = saved_sum
+	curriculum_count = saved_count
 	threshold = clampf(saved_threshold, 0.25, 4.0)
 	mutation_scale = clampf(saved_scale, 0.85, 2.5)
 	generation_best = saved_best
@@ -652,11 +763,14 @@ func restore(data: Dictionary) -> bool:
 			genome.erase("combo_candidates")
 			if not _has_context(genome):
 				_seed_context(genome)
+			_seed_history(genome)
 		for genome in archive:
 			genome["score"] = -1.0e20
 		for donor: Dictionary in character_archive.values():
 			donor["score"] = -1.0e20
 		pending_trials.clear()
+		curriculum_sum = 0.0
+		curriculum_count = 0
 		cursor = 0
 		champion_score = -1.0e20
 		generation_best = -1.0e20

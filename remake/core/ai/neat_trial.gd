@@ -3,6 +3,9 @@ extends RefCounted
 const Value = preload("res://core/ai/neat_value.gd")
 const MATCHES := 3
 const ACTIONS := 30
+const STYLE_FEATURES := 8
+const DESCRIPTOR_SIZE := ACTIONS + STYLE_FEATURES
+const MAX_COMBO_LENGTH := 5
 const OBJECTIVES := 3
 const NOVELTY_LIMIT := 32
 const COMBO_LIMIT := 4
@@ -18,6 +21,9 @@ static func vector_valid(v: Variant, size: int) -> bool:
 			return false
 	return true
 
+static func descriptor_valid(raw: Variant) -> bool:
+	return vector_valid(raw, ACTIONS) or vector_valid(raw, DESCRIPTOR_SIZE)
+
 static func combo_valid(raw: Variant) -> bool:
 	if not raw is Dictionary:
 		return false
@@ -26,7 +32,12 @@ static func combo_valid(raw: Variant) -> bool:
 		return false
 	var a: PackedInt32Array = c["actions"]
 	var damage := Value.number(c.get("damage"), NAN)
-	return a.size() == 2 and a[0] >= 0 and a[0] < ACTIONS and a[1] >= 0 and a[1] < ACTIONS and a[0] != a[1] and is_finite(damage) and damage > 0.0 and damage <= 2.0
+	if a.size() < 2 or a.size() > MAX_COMBO_LENGTH or not is_finite(damage) or damage <= 0.0 or damage > 2.0:
+		return false
+	for action in a:
+		if action < 0 or action >= ACTIONS:
+			return false
+	return true
 
 static func bank_valid(raw: Variant) -> bool:
 	if not raw is Dictionary:
@@ -56,8 +67,14 @@ static func report_valid(raw: Variant) -> bool:
 			return false
 	if Value.integer(r["character"]) < 0 or Value.integer(r["character"]) >= 64 or Value.integer(r["group"]) < 0 or Value.integer(r["group"]) > 2 or Value.integer(r["level"]) < 0 or Value.integer(r["level"]) > 9:
 		return false
-	if not vector_valid(r.get("descriptor"), ACTIONS) or not vector_valid(r.get("objectives"), OBJECTIVES):
+	if not descriptor_valid(r.get("descriptor")) or not vector_valid(r.get("objectives"), OBJECTIVES):
 		return false
+	if r.has("peer") and not r["peer"] is bool:
+		return false
+	if r.has("outcome"):
+		var outcome := Value.number(r["outcome"], NAN)
+		if not is_finite(outcome) or outcome < 0.0 or outcome > 1.0:
+			return false
 	return bank_valid({r["character"]: r.get("combos")})
 
 static func stats_valid(raw: Variant) -> bool:
@@ -98,7 +115,13 @@ static func distance(a: PackedFloat32Array, b: PackedFloat32Array) -> float:
 	var total := 0.0
 	for i in ACTIONS:
 		total += absf(a[i] - b[i])
-	return clampf(total * 0.5, 0.0, 1.0)
+	var actions := clampf(total * 0.5, 0.0, 1.0)
+	if a.size() != DESCRIPTOR_SIZE or b.size() != DESCRIPTOR_SIZE:
+		return actions
+	var style := 0.0
+	for i in range(ACTIONS, DESCRIPTOR_SIZE):
+		style += absf(a[i] - b[i])
+	return 0.55 * actions + 0.45 * style / float(STYLE_FEATURES)
 
 static func novelty(descriptor: PackedFloat32Array, history: Array) -> float:
 	if history.is_empty():
@@ -114,6 +137,8 @@ static func novelty(descriptor: PackedFloat32Array, history: Array) -> float:
 	return total / float(n)
 
 static func remember_combo(bank: Array, candidate: Dictionary) -> void:
+	if not combo_valid(candidate):
+		return
 	for i in bank.size():
 		var existing: Dictionary = bank[i]
 		if existing["actions"] == candidate["actions"]:
