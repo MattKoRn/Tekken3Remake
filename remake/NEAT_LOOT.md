@@ -118,15 +118,13 @@ offline neural matches, generations or checkpoint writes. Offline boss and pity
 counts are separate from actual live victories. Reports include craft/fusion
 counts, reforge totals, gross credited materials, spending, net material change, pity and power
 change. Gross totals exclude materials lost to the bank cap; older reports keep
-their net totals without inventing unavailable gross numbers; the graphical report automatically
-continues after 15 seconds (Enter/Space also dismisses). Headless retains the
-report for the next graphical launch.
+their net totals without inventing unavailable gross numbers; the graphical report stays open until Enter, Space or the Continue button is pressed. Training pauses while it is visible; closing the game leaves the unacknowledged report intact. Headless retains the report for the next graphical launch.
 
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 The player equipment screen marks the weakest slot with an asterisk and displays
 pity progress, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
-loss streak and relief counters. Manually opened
+loss streak and relief counters. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened
 menus still pause gameplay. Legendary, Mythic and Divine drops
 and promotions display a short fading/sliding notification that never pauses play.
 Only one notice is retained, preferring higher rarity during a short burst.
@@ -166,8 +164,7 @@ or phase progress resets dwell, while ordinary combat retains the 20-minute
 watchdog. Only bounded diagnostic state is kept. Both Arcade modes restart after abnormal runtime exits, with backoff and a stop
 after five consecutive short failures or eleven automatic restarts per launcher
 session. Graphical watchdog shutdown uses a nonzero exit code; unsafe persistence
-uses exit 2 in both modes, stopping immediately. Normal exits and Ctrl+C stop. Logs are under
-neat_logs. The launcher does not delete, restore or rewrite brain files.
+uses exit 2 in both modes, stopping immediately. Normal exits stop. All refreshed runtime shortcuts hide the supervisor terminal; use the Stop Training shortcut for a graceful stop. Logs and launcher transcripts are under neat_logs. The launcher does not delete, restore or rewrite brain files.
 
 ## Smoke test
 
