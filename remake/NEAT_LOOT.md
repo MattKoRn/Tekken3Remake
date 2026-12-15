@@ -12,16 +12,21 @@ against the full equipped combat profile, including health, attack, defence,
 regeneration, critical power, critical chance, lifesteal and active set
 thresholds. The neutral AUTO priority adjusts stat weights using an exponentially
 weighted recent win rate (5% per match) and rotates Balanced, Assault, Guard,
-and Sustain every 40 live matches. Explicit manual stat priority overrides rotation. This is a heuristic, not a learned build policy or global inventory
+and Sustain every 40 live matches. After 12 actual end-of-match health samples,
+low survival or high remaining opponent HP can override rotation with Guard,
+Assault or Sustain. A bounded 8%-weight EMA records final HP fractions only;
+manual priorities override all automatic specialization. This is a heuristic, not a learned build policy or global inventory
 search. Rejected and displaced gear is immediately salvaged.
 
 Common, Uncommon, Rare, Epic, Legendary, Mythic and Divine normal-drop
-probabilities are 54%, 28%, 12.5%, 4.3%, 1.05%, 0.135% and 0.015%; power multipliers
+probabilities are 52%, 29%, 13%, 4.5%, 1.3%, 0.18% and 0.02%; power multipliers
 are 1, 1.12, 1.30, 1.60, 2.15, 3.0 and 4.8. Existing item power is not rescaled. Uncommon and above roll up to four
 distinct bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
 (+2.5 percentage points) or lifesteal (2.5% of damage dealt). Critical chance
 tops out at 35% total and lifesteal at 15% of actual damage, with a second cap
-of 3% maximum HP per hit resolution. Passive regeneration is limited to 1.5%
+of 3% maximum HP per hit resolution. Drain applies only to actual unguarded
+opponent hit damage; self-damage, signed extra events and chip alone cannot heal
+the attacker. Signed loot healing per resolution is also capped at 3% maximum HP. Passive regeneration is limited to 1.5%
 maximum HP per second at 60 Hz. These caps affect NEAT loot combat only. Rare and better have a 45% set
 chance: Iron (HP/DEF), Fury (ATK/CRIT), Spirit (REGEN/lifesteal). Equipped
 2/4/8-piece thresholds grant cumulative 10/25/50% multipliers; Spirit also
@@ -30,7 +35,9 @@ adds a small lifesteal bonus. Player loot and new fusion set rolls retain the
 possible. Existing set membership is never rewritten by this targeting.
 
 Normal live wins have an adaptive 8–22% drop chance (12% baseline), independent
-2% steal chance, and drought assistance. Boss encounter chance ranges from
+2% steal chance, and drought assistance. From six dry wins, a separate Rare-floor
+chance rises by 1.25 percentage points per additional dry win, capped at 15%.
+Ordinary base rarity weights remain normalized; existing gear is not rescaled. Boss encounter chance ranges from
 2.5–7.5% according to recent results; enemy power scales with corresponding equipped slots, using 0.70–1.05x for normal
 opponents and 1.00–1.23x for bosses, before bounded performance adjustments.
 Bosses use a separate 8%-weight win-rate EMA from actual boss matches, starting
@@ -60,7 +67,9 @@ one tier, retaining all its affixes and set and adding a bonus roll and power.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
 gets first priority when affordable. Between promotions, the budget compares
 craft and reforge combat gain per material, allows at most two automatic spends,
-and reserves once the bank reaches 75% of the cheapest representable fusion.
+and reserves once the bank reaches 65–85% of the cheapest representable fusion
+(75% before 20 live samples). Scarce income starts saving earlier; healthy income
+allows more flexible spending, with the same two-spend limit.
 The new quota resets on fusion instead of relying on lifetime totals. If no
 fusion can be represented, ordinary upgrades are not blocked. After 20 actual matches,
 a bounded material-income EMA can discount craft/fusion costs by up to 25%
@@ -79,7 +88,8 @@ match or offline claim; surplus remains saved for subsequent matches.
 
 ## Offline rewards
 
-Offline wins are estimated from previous win rate at 25% efficiency, normal
+Offline wins are estimated from previous win rate at 25% efficiency,
+using observed active fight duration rather than pauses for new completed matches; normal
 drops at 0.75% and Epic-or-better boss rewards at 0.15% per estimated win,
 using disjoint outcomes rather than independently duplicating a base drop. Fractional estimated wins and the offline pity drought carry across claims.
 Rarity counts/salvage are aggregated by slot and rarity; up to three representative
@@ -104,7 +114,7 @@ report for the next graphical launch.
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 The player equipment screen marks the weakest slot with an asterisk and displays
-pity progress, affix count and fusion budget status; history includes reforge,
+pity progress, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
 loss streak and relief counters. Manually opened
 menus still pause gameplay. Legendary, Mythic and Divine drops
 and promotions display a short fading/sliding notification that never pauses play.
@@ -117,7 +127,7 @@ existing saves start at their current milestone without replaying old rewards.
 The existing Documents/Tekken3/neat_loot_v1.json (or configured save directory)
 retains its filename and version-2 schema, with optional automation counters.
 New boss samples, fractional offline wins, economy, milestones, reforge counters
-and live/offline drought, budget and relief fields default safely
+and live/offline drought, budget, relief and combat feedback fields default safely
 when absent. No existing equipment, counters or stored brain data are reset.
 Version-1 migration retains the existing .pre-rpg.bak; first upgrade of a v2
 document creates .pre-auto.bak without replacing an existing backup. Existing
@@ -137,7 +147,9 @@ The shared Arcade watchdog warns after 5 active minutes and stops after 20
 active minutes without a completed match. Intentional pause frames are excluded;
 no artificial match results or brain resets are generated. Warning and stop logs
 include state/substate, phase dwell, active and paused seconds, load count, stage,
-and fight health/result where available. Only bounded diagnostic state is kept. Both Arcade modes restart after abnormal runtime exits, with backoff and a stop
+and fight health/result where available. A once-per-active-fight-second HP sample
+logs a single warning after 120 unchanged samples (not proof of a stall).
+Pauses do not advance active duration. Only bounded diagnostic state is kept. Both Arcade modes restart after abnormal runtime exits, with backoff and a stop
 after five consecutive short failures or eleven automatic restarts per launcher
 session. Graphical watchdog shutdown uses a nonzero exit code; unsafe persistence
 uses exit 2 in both modes, stopping immediately. Normal exits and Ctrl+C stop. Logs are under
@@ -160,7 +172,9 @@ allocation, binomial symmetry, legacy and invalid reforge state, economy bounds,
 boss reward scaling, damage caps, watchdog
 pause/reset, milestone persistence, legacy defaults and offline gross accounting.
 Budget migration, set targeting, loss relief, bounded combat adjustment and
-zero-duration claim checks are included.
+zero-duration claim checks are included. Additional tests cover normalized rarity,
+reserve bounds, health-based specialization, malformed feedback/report fields,
+active fight timing, signed healing limits and bounded affix draws.
 Baseline profiles are reused during candidate scans, identical offers and unaffordable
 fusion scans are skipped, history and notices are bounded,
 and empty material banks skip upgrade scans. It does not construct a neural agent

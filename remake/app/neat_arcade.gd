@@ -28,6 +28,38 @@ var watchdog_dwell := 0
 var watchdog_paused := 0
 var watchdog_diagnostic := ""
 var watchdog_stop_logged := false
+const HEALTH_SAMPLE_STEPS := 60
+const HEALTH_QUIET_LIMIT := 120
+var active_match_steps := 0
+var health_unchanged_seconds := 0
+var health_last_player := -1
+var health_last_enemy := -1
+var health_warned := false
+
+static func health_fraction(current: int, maximum: int) -> float:
+	return clampf(float(current) / float(maximum), 0.0, 1.0) if maximum > 0 else NAN
+
+static func health_quiet_next(seconds: int, changed: bool) -> int:
+	return 0 if changed else mini(HEALTH_QUIET_LIMIT, seconds + 1)
+
+func reset_health_monitor() -> void:
+	health_unchanged_seconds = 0
+	health_last_player = -1
+	health_last_enemy = -1
+	health_warned = false
+
+func sample_health(g: GameFlow) -> void:
+	if g.fight.fighters.size() < 2:
+		return
+	var player := g.fight.fighters[0]
+	var enemy := g.fight.fighters[1]
+	var changed := player.health != health_last_player or enemy.health != health_last_enemy
+	health_last_player = player.health
+	health_last_enemy = enemy.health
+	health_unchanged_seconds = health_quiet_next(health_unchanged_seconds, changed)
+	if health_unchanged_seconds >= HEALTH_QUIET_LIMIT and not health_warned:
+		health_warned = true
+		Log.warning("NEAT Arcade: no sampled HP change for 120 active fight seconds | " + watchdog_details(g))
 
 static func watchdog_dwell_next(dwell: int, changed: bool, paused: bool) -> int:
 	if changed:
@@ -170,13 +202,21 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 						if not _live:
 							agent.begin_match()
 							loot.new_enemy()
-							loot.apply_profile(g.fight)
+							active_match_steps = 0
+							reset_health_monitor()
 							_live = true
+						# Reapply on round starts, including True Ogre fresh fight state.
+						if watchdog_sub != g.sub or _last_load != g.sim.loads or g.fight.loot_attack.size() != 2:
+							loot.apply_profile(g.fight)
 						if _last_load != g.sim.loads:
 							_last_load = g.sim.loads
 							Log.info("NEAT Arcade: stage %d, COM group %d level %d" % [g.region.fight_index + 1, _group, _level])
 					MatchFlow.Sub.FIGHT:
 						_was_fight = _live
+						if _live and g.fight.round_state == RoundState.FIGHT:
+							active_match_steps = mini(WATCHDOG_STOP_STEPS, active_match_steps + 1)
+							if active_match_steps % HEALTH_SAMPLE_STEPS == 0:
+								sample_health(g)
 						loot.regenerate(g.fight)
 						word = agent.pad(g.fight)
 						if g.fight.round_state > RoundState.FIGHT:
@@ -203,8 +243,12 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 			MatchFlow.Sub.NEXT_FIGHT, MatchFlow.Sub.CONTINUE_START, MatchFlow.Sub.GAME_OVER_START]
 		if ended and g.fight.match_result != 0:
 			var won := g.fight.match_result == agent.side + 1
+			if g.fight.fighters.size() >= 2:
+				var player := g.fight.fighters[0]
+				var enemy := g.fight.fighters[1]
+				loot.observe_combat(health_fraction(player.health, player.health_max), health_fraction(enemy.health, enemy.health_max))
 			agent.finish(g.fight)
-			loot.record_result(won)
+			loot.record_result(won, maxf(1.0, float(active_match_steps) / 60.0))
 			completed = true
 			_live = false
 		elif g.state != GameFlow.State.FIGHT or g.sub == MatchFlow.Sub.EXIT:
@@ -222,6 +266,7 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 		watchdog_stop_logged = false
 		watchdog_paused = 0
 		watchdog_diagnostic = ""
+		reset_health_monitor()
 	elif watchdog_steps >= WATCHDOG_WARN_STEPS and not watchdog_warned:
 		watchdog_warned = true
 		watchdog_diagnostic = watchdog_details(g)
@@ -235,4 +280,4 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 		_apply_com(g)
 
 func status() -> String:
-	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + " | cost %.0f%%" % (loot.economy_factor() * 100.0) + " | reforge %d | pity %d/%d | loss %d | assist %+.2f" % [loot.reforged, loot.dry_wins, loot.pity_target(), loot.loss_streak, loot.combat_assist()] + (" | WATCHDOG " + watchdog_diagnostic if watchdog_warned else "") + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")
+	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + " | cost %.0f%%" % (loot.economy_factor() * 100.0) + " | reforge %d | pity %d/%d | loss %d | assist %+.2f" % [loot.reforged, loot.dry_wins, loot.pity_target(), loot.loss_streak, loot.combat_assist()] + (" | HEALTH CHECK" if health_warned else "") + (" | WATCHDOG " + watchdog_diagnostic if watchdog_warned else "") + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")

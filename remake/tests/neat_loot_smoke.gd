@@ -381,6 +381,59 @@ func _initialize() -> void:
 	for key: String in ["budget_spends", "loss_streak", "drought_materials"]:
 		(old_budget["automation"] as Dictionary).erase(key)
 	check(new_copy._restore(old_budget) and new_copy.gear == relief_test.gear and new_copy.materials == relief_test.materials and new_copy.budget_spends == 0, "legacy budget migration retains gear and materials")
+	# Advanced balance, reserve policy, live combat feedback and exploit bounds.
+	var tuning := Loot.new(201)
+	tuning.quiet = true
+	var weights_total := 0.0
+	for weight in Loot.RARITY_WEIGHTS:
+		weights_total += weight
+	check(is_equal_approx(weights_total, 1.0), "advanced rarity distribution normalized")
+	tuning.dry_wins = 100
+	check(is_equal_approx(tuning.drought_rarity_chance(), 0.15), "rarity drought chance capped")
+	check(tuning.reserve_fraction() == 0.75, "old budget default before live observations")
+	tuning.economy_samples = 20
+	tuning.income_ema = 0.0
+	check(is_equal_approx(tuning.reserve_fraction(), Loot.RESERVE_MIN), "scarce income reserves sooner")
+	tuning.income_ema = 20.0
+	check(is_equal_approx(tuning.reserve_fraction(), Loot.RESERVE_MAX), "healthy income bounded reserve")
+	var original_gear := tuning.gear.duplicate()
+	for i in 40:
+		tuning.observe_combat(0.0, 0.9)
+	check(tuning.effective_strategy() == 2 and tuning.gear == original_gear, "defence specialization from combat observations")
+	for i in 40:
+		tuning.observe_combat(0.8, 0.9)
+	check(tuning.effective_strategy() == 1, "assault specialization from opponent HP")
+	tuning.priority = 0
+	check(tuning.strategy_name() == Loot.AFFINITIES[0], "manual priority overrides automatic specialization")
+	var observed := tuning.combat_samples
+	tuning.observe_combat(NAN, 0.5)
+	tuning.offline(3600)
+	check(tuning.combat_samples == observed, "invalid and offline observations ignored")
+	check(Combat.loot_hit_cap(-1000000.0, 100000) == -3000.0, "signed healing resolution bounded")
+	check(Combat.loot_damage(10, 10000000, NAN) == Combat.loot_damage(10, 10000000, 0.0), "invalid damage ratio neutral")
+	check(is_nan(Arcade.health_fraction(10, 0)) and Arcade.health_fraction(150, 100) == 1.0, "health monitoring bounds")
+	check(Arcade.health_quiet_next(119, false) == 120 and Arcade.health_quiet_next(120, false) == 120 and Arcade.health_quiet_next(120, true) == 0, "bounded health inactivity counter")
+	var time_test := Loot.new(202)
+	time_test.quiet = true
+	time_test.record_result(false, 60.0)
+	check(is_equal_approx(time_test.match_seconds, 111.0), "active fight duration excludes pauses")
+	var tune_copy := Loot.new(203)
+	check(tune_copy._restore(tuning._snapshot()) and tune_copy._snapshot() == tuning._snapshot(), "specialization roundtrip")
+	var tune_bad := tuning._snapshot()
+	tune_bad["automation"]["survival_ema"] = 1.5
+	var tune_before := tune_copy._snapshot()
+	check(not tune_copy._restore(tune_bad) and tune_copy._snapshot() == tune_before, "invalid combat feedback rejected transactionally")
+	var tune_legacy := tuning._snapshot()
+	for key: String in ["combat_samples", "survival_ema", "enemy_remaining_ema"]:
+		(tune_legacy["automation"] as Dictionary).erase(key)
+	check(tune_copy._restore(tune_legacy) and tune_copy.combat_samples == 0 and tune_copy.gear == tuning.gear, "legacy specialization migration")
+	var bad_report_carry := tuning._snapshot()
+	bad_report_carry["pending"]["win_carry"] = -0.1
+	check(not tune_copy._restore(bad_report_carry), "invalid pending carry rejected")
+	for tier in Loot.RARITIES.size():
+		for i in 100:
+			var rolled_mask := tuning.roll_bonus(tier)
+			check(Loot._bit_count(rolled_mask) == (mini(4, 1 + tier / 2) if tier > 0 else 0), "bounded distinct affix sampling")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

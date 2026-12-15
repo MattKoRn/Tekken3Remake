@@ -174,7 +174,9 @@ func _draw_equipment() -> void:
 		var y := 108 + 18 * i
 		if i == selected_slot:
 			fill(25, y, 318, 18, Color(0.25, 0.26, 0.42, 0.9))
-		fill(27, y + 3, 5, 12, RARITY_COLORS[tiers[i]])
+		var tint := RARITY_COLORS[tiers[i]]
+		fill(25, y + 1, 318, 16, Color(tint.r, tint.g, tint.b, 0.065))
+		fill(27, y + 3, 5, 12, tint)
 		var slot_name := Loot.SLOTS[i] + " " + Loot.AFFINITIES[affinities[i]]
 		if not opponent_page and i == loot.weakest_slot():
 			slot_name += " *"
@@ -184,7 +186,9 @@ func _draw_equipment() -> void:
 	var detail := Loot.RARITIES[tiers[selected_slot]]
 	if sets[selected_slot] >= 0:
 		detail += " " + Loot.SETS[sets[selected_slot]]
-	text(detail, 0, 7, 27, 254)
+	fill(25, 250, 318, 18, Color(0.12, 0.13, 0.21, 0.8))
+	fill(25, 250, 3, 18, RARITY_COLORS[tiers[selected_slot]])
+	text(detail, 0, 7, 31, 254)
 	var other := loot.gear if opponent_page else loot.enemy
 	var difference := items[selected_slot] - other[selected_slot]
 	var comparison := "VS EVEN"
@@ -196,6 +200,8 @@ func _draw_equipment() -> void:
 		if masks[selected_slot] & (1 << bit):
 			names.append(Loot.BONUS_NAMES[bit])
 	centred("AFFIX %d/7 " % names.size() + ("NONE" if names.is_empty() else " ".join(PackedStringArray(names))), 0, 6, 184, 270)
+	for bit in Loot.BONUS_NAMES.size():
+		fill(130 + bit * 16, 280, 14, 3, RARITY_COLORS[tiers[selected_slot]] if masks[selected_slot] & (1 << bit) else Color(0.2, 0.22, 0.3))
 	var stat := Loot.profile(items, affinities, masks, sets)
 	_pair("HP", Loot.format_power(stat[0]), 286)
 	_pair("ATK", Loot.format_power(stat[1]), 301)
@@ -212,7 +218,7 @@ func _draw_equipment() -> void:
 	centred(craft_label if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
 	if not opponent_page:
 		var reserve := loot.fusion_reserve()
-		var budget := "FUSE READY" if reserve < Loot.MATERIAL_LIMIT and loot.materials >= reserve else ("SAVE %d" % reserve if reserve < Loot.MATERIAL_LIMIT and not loot.budget_allows(1, reserve) else "AUTO BUDGET")
+		var budget := "FUSE READY" if reserve < Loot.MATERIAL_LIMIT and loot.materials >= reserve else ("SAVE %d" % reserve if reserve < Loot.MATERIAL_LIMIT and not loot.budget_allows(1, reserve) else "AUTO %d PCT" % roundi(loot.reserve_fraction() * 100.0))
 		text(budget, 0, 6, 341 - text_width(budget, 0), 420)
 	centred("U CLOSE TAB SWITCH H HISTORY", 0, 7, 184, 435)
 	if loot.save_error:

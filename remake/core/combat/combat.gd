@@ -827,6 +827,8 @@ func _damage(defender: FighterState, attacker: FighterState, slot: HitSlot) -> v
 static func loot_damage(raw: int, health: int, log_ratio: float) -> float:
 	if raw <= 0 or health <= 0:
 		return float(raw) * 65536.0
+	if is_nan(log_ratio):
+		log_ratio = 0.0
 	var log_damage := log(float(raw) * 65536.0) / log(10.0) + log_ratio
 	var log_health := log(float(health)) / log(10.0)
 	if log_damage >= log_health:
@@ -852,14 +854,15 @@ static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> fl
 static func loot_hit_cap(scaled: float, maximum: int) -> float:
 	if is_nan(scaled) or maximum <= 0:
 		return 0.0
-	return minf(scaled, maxf(1.0, float(maximum) * 0.45))
+	return clampf(scaled, -float(maximum) * 0.03, maxf(1.0, float(maximum) * 0.45))
 
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
 	var extra := _extra_damage(f)
 	var total := 0
-	var loot_enabled := fight.loot_attack.size() == 2 and f.index < 2
+	var loot_enabled := fight.loot_attack.size() == 2 and fight.loot_guard.size() == 2 and f.index >= 0 and f.index < 2
 	var scaled := 0.0
+	var direct_damage := 0.0
 	for slot in f.hit_slots:
 		if slot.used != 0:
 			f.fixed_facing = 0
@@ -871,13 +874,20 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			if loot_enabled and opp.index < 2:
 				var critical_bonus := 0.0
 				# Preserve the original 5% sequence and add disjoint deterministic bonus rolls.
-				var roll := (fight.vblank * 37 + opp.index * 13 + f.index * 7) % 100
+				var roll := posmod(posmod(fight.vblank, 100) * 37 + opp.index * 13 + f.index * 7, 100)
 				var bonus_chance := fight.loot_critical_chance[opp.index] if fight.loot_critical_chance.size() == 2 else 0.0
+				if not is_finite(bonus_chance):
+					bonus_chance = 0.0
 				var bonus_roll := roll - roll / 20 - 1
-				if slot.guarded == 0 and (roll % 20 == 0 or bonus_roll < roundi(bonus_chance * 100.0)):
-					critical_bonus = maxf(0.0, fight.loot_critical[opp.index] - fight.loot_critical[f.index]) + 0.176091259
+				if slot.guarded == 0 and (roll % 20 == 0 or bonus_roll < roundi(clampf(bonus_chance, 0.0, 0.30) * 100.0)):
+					critical_bonus = 0.176091259
+					if fight.loot_critical.size() == 2:
+						critical_bonus += maxf(0.0, fight.loot_critical[opp.index] - fight.loot_critical[f.index])
 				var ratio := loot_ratio(fight.loot_attack[opp.index], fight.loot_guard[f.index], critical_bonus)
-				scaled += loot_damage(slot.damage, f.health, ratio)
+				var hit_damage := loot_damage(slot.damage, f.health, ratio)
+				scaled += hit_damage
+				if opp.index == 1 - f.index and slot.guarded == 0:
+					direct_damage += maxf(0.0, hit_damage)
 	if f.got_hit != 0:
 		var best := 0
 		var other := f.hit_slots[1]
@@ -917,8 +927,11 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			var extra_ratio := loot_ratio(fight.loot_attack[1 - f.index], fight.loot_guard[f.index])
 			scaled += loot_damage(extra, old, extra_ratio)
 			f.health = clampi(old - roundi(loot_hit_cap(scaled, f.health_max)), 0, f.health_max)
-			if fight.loot_lifesteal.size() == 2 and opp.health > 0 and old > f.health:
-				opp.health = mini(opp.health_max, opp.health + loot_heal(old - f.health, opp.health_max, fight.loot_lifesteal[opp.index]))
+			# Do not drain life from self-damage, signed extra events or guarded chip.
+			var attacker := fight.fighters[1 - f.index]
+			if fight.loot_lifesteal.size() == 2 and attacker.health > 0 and old > f.health and direct_damage > 0.0:
+				var attributable := roundi(minf(float(old - f.health), direct_damage))
+				attacker.health = mini(attacker.health_max, attacker.health + loot_heal(attributable, attacker.health_max, fight.loot_lifesteal[attacker.index]))
 		else:
 			f.health = Fx.w32(old - (extra + total) * 0x10000)
 	if fight.mode == GameMode.BALL and opp.index != TekkenBall.THIRD:
