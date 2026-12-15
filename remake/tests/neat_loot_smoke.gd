@@ -3,7 +3,6 @@ extends SceneTree
 ## Does not construct a NEAT agent or open any neural checkpoint.
 const Value = preload("res://core/ai/neat_value.gd")
 const Loot = preload("res://app/neat_loot.gd")
-const View = preload("res://presentation/screens/neat_loot_view.gd")
 var failures := 0
 
 func check(condition: bool, message: String) -> void:
@@ -49,6 +48,7 @@ func _initialize() -> void:
 	invalid["experience"] = "bad"
 	check(not restored._restore(invalid), "reject malformed numeric save without replacing equipment")
 	check(restored.gear == loot.gear, "invalid restore leaves gear untouched")
-	check(View.can_instantiate(), "native menu script compiles")
+	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
+	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)
 	quit(0 if failures == 0 else 1)
