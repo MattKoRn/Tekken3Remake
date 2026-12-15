@@ -39,7 +39,7 @@ func toggle() -> void:
 func close_report() -> void:
 	report_close_at = 0
 	loot.acknowledge()
-	visible = showing_menu
+	visible = showing_menu or not loot.pending.is_empty()
 	redraw()
 
 func handle(event: InputEvent) -> bool:
@@ -85,7 +85,7 @@ func handle(event: InputEvent) -> bool:
 						selected_slot = i
 			elif r(25, 418, 150, 17).has_point(click.position) and not opponent_page and not detail_page:
 				loot.craft(selected_slot)
-			else:
+			elif r(25, 435, 318, 17).has_point(click.position):
 				opponent_page = not opponent_page
 				detail_page = false
 			redraw()
@@ -119,7 +119,7 @@ func _draw() -> void:
 
 func _draw_equipment() -> void:
 	_bar(51)
-	centred("LEGENDARY OPPONENT" if opponent_page and loot.boss else ("OPPONENT GEAR" if opponent_page else "NEAT EQUIPMENT"), 1, 6, 184, 54)
+	centred("BOSS EQUIPMENT" if opponent_page and loot.boss else ("OPPONENT GEAR" if opponent_page else "NEAT EQUIPMENT"), 1, 6, 184, 54)
 	var items := loot.enemy if opponent_page else loot.gear
 	var affinities := loot.enemy_affix if opponent_page else loot.gear_affix
 	var tiers := loot.enemy_rarity if opponent_page else loot.gear_rarity
@@ -151,22 +151,29 @@ func _draw_equipment() -> void:
 	_pair("CRIT", Loot.format_power(stat[4]), 346)
 	centred("CRIT %d DRAIN %d PCT" % [roundi((0.05 + stat[5]) * 100), roundi(stat[6] * 100)], 0, 6, 184, 361)
 	var counts := Loot.set_counts(sets)
-	centred("IRON %d FURY %d SPIRIT %d" % [counts[0], counts[1], counts[2]], 0, 6, 184, 376)
+	centred("IRON %s FURY %s SPIRIT %s" % [_set_progress(counts[0]), _set_progress(counts[1]), _set_progress(counts[2])], 0, 6, 184, 376)
 	_pair("MATERIALS", str(loot.materials), 391)
 	centred("P PRIORITY " + ("AUTO" if loot.priority < 0 else Loot.AFFINITIES[loot.priority]), 0, 6, 184, 403)
-	centred("C CRAFT %d" % loot.craft_cost(selected_slot) if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
+	var cost := loot.craft_cost(selected_slot)
+	var craft_label := "C +15 PCT / %d" % cost if loot.materials >= cost and not loot.save_error else "NEED %d MATS" % cost
+	centred(craft_label if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
 	if not opponent_page:
 		text("UP DOWN SLOT", 0, 6, 205, 420)
 	centred("U CLOSE TAB SWITCH H HISTORY", 0, 7, 184, 435)
 	if loot.save_error:
 		centred("LOOT SAVE ERROR", 0, 7, 184, 446)
 
+func _set_progress(count: int) -> String:
+	if count >= 8:
+		return "8/8"
+	return "%d/%d" % [count, 4 if count >= 2 and count < 4 else (8 if count >= 4 else 2)]
+
 func _draw_history() -> void:
 	_bar(51)
 	centred("LOOT HISTORY", 1, 6, 184, 54)
 	_pair("EQUIPPED / SALVAGED", "%d / %d" % [loot.equipped, loot.discarded], 83)
 	_pair("CRAFTS / FUSIONS", "%d / %d" % [loot.crafted, loot.fused], 100)
-	_pair("BOSS WINS / PITY", "%d / %d" % [loot.boss_wins, loot.dry_wins], 117)
+	_pair("BOSS / PITY WINS", "%d / %d/%d" % [loot.boss_wins, mini(loot.dry_wins, Loot.PITY_WINS), Loot.PITY_WINS], 117)
 	_pair("EXPERIENCE", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 134)
 	for i in Loot.RARITIES.size():
 		fill(27, 155 + 16 * i, 5, 12, RARITY_COLORS[i])
@@ -192,6 +199,7 @@ func _draw_report() -> void:
 	_pair("POWER BEFORE", Loot.format_power(Value.number(d.get("before", 0.0), 0.0)), 272)
 	_pair("POWER AFTER", Loot.format_power(Value.number(d.get("after", 0.0), 0.0)), 296)
 	_pair("MATERIALS / RARE", "%d / %d" % [Value.integer(d.get("materials", 0), 0), Value.integer(d.get("rare_drops", 0), 0)], 318)
+	centred("CRAFT %d FUSE %d BOSS %d" % [Value.integer(d.get("crafts", 0), 0), Value.integer(d.get("fusions", 0), 0), Value.integer(d.get("boss_drops", 0), 0)], 0, 6, 184, 390)
 	var slot := Value.integer(d.get("slot", -1), -1)
 	if slot >= 0 and slot < Loot.SLOTS.size():
 		centred("BEST " + Loot.RARITIES[clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)], 0, 6, 184, 342)
@@ -200,4 +208,4 @@ func _draw_report() -> void:
 		centred("NO EQUIPMENT FOUND", 0, 6, 184, 365)
 	_bar(408)
 	centred("CONTINUE", 1, 6, 184, 411)
-	centred("ENTER OR AUTO CONTINUE", 0, 7, 184, 438)
+	centred("SAVE ERROR - RESTART SAFELY" if loot.save_error else "ENTER OR AUTO CONTINUE", 0, 7, 184, 438)

@@ -16,8 +16,8 @@ available. This is a heuristic, not a learned build policy or global inventory
 search. Rejected and displaced gear is immediately salvaged.
 
 Common, Uncommon, Rare, Epic, Legendary, Mythic and Divine normal-drop
-probabilities are 55%, 28%, 12%, 4%, 0.9%, 0.09% and 0.01%; power multipliers
-are 1, 1.10, 1.25, 1.5, 1.9, 2.5 and 4. Uncommon and above roll up to four
+probabilities are 54%, 28%, 12.5%, 4.3%, 1.05%, 0.135% and 0.015%; power multipliers
+are 1, 1.12, 1.30, 1.60, 2.15, 3.0 and 4.8. Existing item power is not rescaled. Uncommon and above roll up to four
 distinct bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
 (+2.5 percentage points) or lifesteal (2.5% of damage dealt). Critical chance
 tops out at 35% total and lifesteal at 25%. Rare and better have a 45% set
@@ -27,18 +27,23 @@ adds a small lifesteal bonus.
 
 Normal live wins have an adaptive 8–22% drop chance (12% baseline), independent
 2% steal chance, and drought assistance. Boss encounter chance ranges from
-2.5–7.5% according to recent results; enemy power scales with mean equipment
-and bounded performance adjustments. Boss victories guarantee Epic-or-better
+2.5–7.5% according to recent results; enemy power scales with corresponding equipped slots, using 0.70–1.05x for normal
+opponents and 1.08–1.32x for bosses, with a bounded performance adjustment.
+Relative enemy combat multipliers are bounded to limit extreme matchups. Boss victories guarantee Epic-or-better
 drops and have 20% steal chance. After 20 live wins without a drop improvement
-a pity roll targets the weakest slot. Bosses are enhanced existing opponents.
+a pity roll targets the weakest slot and preserves its affixes, set and rarity.
+At extreme floating-point magnitudes it uses a representable increment; if no
+finite increment is possible the pity remains due. Bosses are enhanced existing opponents.
 
-Salvage yields 1 + rarity index materials. Auto-crafting spends 12 + 8 per
+Salvage yields 1 + rarity index materials. Auto-crafting spends 12 + 6 per
 rarity index for +15% power, choosing marginal whole-build gain per material.
-Fusion spends 48 + 32 per current rarity index to promote equipped gear by
+Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
 gets first priority when affordable; after two automatic crafts per promotion,
-the system reserves materials for the next fusion. Up to 64 actions run per
+the system reserves materials for the next fusion; it also reserves once the
+bank reaches 75% of the cheapest eligible fusion. Auto-equip requires a small
+positive whole-build improvement and protects near-complete sets. Up to 64 actions run per
 match or offline claim; surplus remains saved for subsequent matches.
 
 ## Offline rewards
@@ -66,8 +71,10 @@ The existing Documents/Tekken3/neat_loot_v1.json (or configured save directory)
 retains its filename and version-2 schema, with optional automation counters.
 Version-1 migration retains the existing .pre-rpg.bak; first upgrade of a v2
 document creates .pre-auto.bak without replacing an existing backup. Unknown or
-invalid loot saves disable writes. Atomic writes use SaveStore and full float
-precision. --neat-fresh does not read or write loot saves. No changes to brain
+invalid loot saves disable writes. Loot-only atomic writes retain a verified temporary file on rename failure and
+recover it before another write. Full float precision is retained; new counters
+saturate at 9 quadrillion without lowering older values. Invalid report and affinity
+fields are rejected. Shared checkpoint storage is unchanged. --neat-fresh does not read or write loot saves. No changes to brain
 serialization or checkpoint migration. Ordinary live training still uses
 the existing checkpoint-saving code.
 
@@ -86,5 +93,6 @@ godot --headless --path remake --script res://tests/neat_loot_smoke.gd
 ```
 
 Setup runs this and the existing NEAT smoke test before refreshing shortcuts.
-The loot smoke test only uses in-memory gear and does not construct a neural
+The loot smoke test includes seeded rarity sampling, extreme pity, strict restore
+and counter regression checks. It only uses in-memory gear and does not construct a neural
 agent or open brain files. Close other game/training instances before updating.

@@ -181,4 +181,4 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 		_apply_com(g)
 
 func status() -> String:
-	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0]
+	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")

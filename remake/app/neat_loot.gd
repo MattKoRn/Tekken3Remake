@@ -11,13 +11,16 @@ const STEAL_CHANCE := 0.02
 const LIVE_DROP_CHANCE := 0.12
 const OFFLINE_DROP_CHANCE := 0.0075
 const RARITIES: Array[String] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "DIVINE"]
-const RARITY_WEIGHTS: Array[float] = [0.55, 0.28, 0.12, 0.04, 0.009, 0.0009, 0.0001]
-const RARITY_FACTORS: Array[float] = [1.0, 1.10, 1.25, 1.5, 1.9, 2.5, 4.0]
+const RARITY_WEIGHTS: Array[float] = [0.54, 0.28, 0.125, 0.043, 0.0105, 0.00135, 0.00015]
+const RARITY_FACTORS: Array[float] = [1.0, 1.12, 1.30, 1.60, 2.15, 3.0, 4.8]
 const SETS: Array[String] = ["IRON", "FURY", "SPIRIT"]
 const BONUS_NAMES: Array[String] = ["HP", "ATK", "DEF", "REGEN", "CRIT", "CHANCE", "DRAIN"]
 const PITY_WINS := 20
 const MATERIAL_LIMIT := 9000000000000000
 const HISTORY_LIMIT := 12
+const COUNTER_LIMIT := 9000000000000000
+const EQUIP_MARGIN := 0.004
+var reward_summary := ""
 const OFFLINE_EFFICIENCY := 0.25
 const HEARTBEAT_MS := 30000
 const AUTO_ACTION_LIMIT := 64
@@ -118,6 +121,15 @@ func _init(seed_value: int, directory: String = "") -> void:
 				path = ""
 				save_error = true
 				Log.warning("NEAT loot: automation backup failed; persistence disabled")
+				return
+	# Recover a complete interrupted transaction before reusing its temporary file.
+	if exists and FileAccess.file_exists(path + ".tmp"):
+		var recovered: Variant = JSON.parse_string(FileAccess.get_file_as_string(path + ".tmp"))
+		if recovered is Dictionary and recovered == data:
+			if DirAccess.rename_absolute(path + ".tmp", path) != OK:
+				path = ""
+				save_error = true
+				Log.warning("NEAT loot: cannot recover pending save; persistence disabled")
 				return
 	var now := int(Time.get_unix_time_from_system())
 	var before := _snapshot()
@@ -269,13 +281,13 @@ func roll_set(tier: int) -> int:
 	return rng.randi_range(0, SETS.size() - 1) if tier >= 2 and rng.randf() < 0.45 else -1
 
 func new_enemy() -> void:
-	var average := mean_power(gear)
+	# Scale each slot against its counterpart, not the strongest slot in the mean.
 	boss = rng.randf() < boss_chance()
 	for i in SLOTS.size():
-		var factor := rng.randf_range(1.5, 2.5) if boss else rng.randf_range(0.75, 1.25)
-		factor *= clampf(0.85 + recent_win_rate * 0.30, 0.85, 1.15) if not boss else clampf(0.75 + recent_win_rate * 0.50, 0.75, 1.25)
-		enemy[i] = average + log10(factor)
-		enemy_affix[i] = rng.randi_range(0, AFFINITIES.size() - 1)
+		var factor := rng.randf_range(1.08, 1.32) if boss else rng.randf_range(0.70, 1.05)
+		factor *= 0.90 + recent_win_rate * 0.20
+		enemy[i] = gear[i] + log10(factor)
+		enemy_affix[i] = gear_affix[i]
 		enemy_rarity[i] = maxi(3, roll_rarity()) if boss else roll_rarity()
 		enemy_bonus[i] = roll_bonus(enemy_rarity[i])
 		enemy_set[i] = roll_set(enemy_rarity[i])
@@ -284,6 +296,10 @@ func new_enemy() -> void:
 func apply_profile(f: FightState) -> void:
 	var a := profile(gear, gear_affix, gear_bonus, gear_set)
 	var b := profile(enemy, enemy_affix, enemy_bonus, enemy_set)
+	# Keep enemy bonus rolls from overwhelming a specialized player build.
+	# Clamp relative logarithmic multipliers; absolute player gear is unchanged.
+	for i in range(5):
+		b[i] = clampf(b[i], a[i] - 0.25, a[i] + (0.18 if boss else 0.08))
 	f.loot_attack = PackedFloat64Array([a[1], b[1]])
 	f.loot_guard = PackedFloat64Array([a[0] * 0.5 + a[2] * 0.5, b[0] * 0.5 + b[2] * 0.5])
 	f.loot_critical = PackedFloat64Array([a[4], b[4]])
@@ -342,8 +358,13 @@ func item_score(slot: int, power: float, affinity: int, tier: int, mask: int, se
 	# Preserve an explicit manual stat preference; neutral uses adaptive weights.
 	if priority >= 0:
 		result += log10(1.15) * (float(int(affinity == priority)) - float(int(gear_affix[slot] == priority)))
-	# Small tie-break preference for rarity without swamping actual combat gains.
-	return result + float(tier - gear_rarity[slot]) * 0.0001
+	# No rarity-only upgrades. Prefer retaining near-threshold set pieces.
+	var old_set := gear_set[slot]
+	if old_set >= 0 and old_set != set_id:
+		var counts := set_counts(gear_set)
+		if counts[old_set] in [1, 3, 7]:
+			result -= 0.008
+	return result
 
 func boss_chance() -> float:
 	return clampf(0.025 + recent_win_rate * 0.05, 0.025, 0.075)
@@ -351,6 +372,12 @@ func boss_chance() -> float:
 func live_drop_chance() -> float:
 	# Bounded assistance for losing runs and prolonged upgrade droughts.
 	return clampf(LIVE_DROP_CHANCE + (0.5 - recent_win_rate) * 0.10 + float(dry_wins) * 0.003, 0.08, 0.22)
+
+## Exact JSON-friendly growth for new counters; never lower a legacy value.
+static func count_add(current: int, amount: int) -> int:
+	if amount <= 0 or current >= COUNTER_LIMIT:
+		return current
+	return current + mini(amount, COUNTER_LIMIT - current)
 
 func add_materials(amount: int) -> void:
 	materials += mini(maxi(0, amount), MATERIAL_LIMIT - materials)
@@ -361,13 +388,15 @@ func remember(message: String) -> void:
 		history.resize(HISTORY_LIMIT)
 
 func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int = 0, set_id: int = -1, source: String = "DROP", track: bool = true) -> bool:
+	if save_error:
+		return false
 	if slot < 0 or slot >= gear.size() or not is_finite(power) or power < 0.0 or tier < 0 or tier >= RARITIES.size() or mask < 0 or mask >= (1 << BONUS_NAMES.size()) or set_id < -1 or set_id >= SETS.size():
-		discarded += 1
 		return false
 	var kind := slot % AFFINITIES.size() if affinity < 0 or affinity >= AFFINITIES.size() else affinity
 	if track:
-		rarity_drops[tier] += 1
-	if item_score(slot, power, kind, tier, mask, set_id) > item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot], gear_bonus[slot], gear_set[slot]):
+		rarity_drops[tier] = count_add(rarity_drops[tier], 1)
+	var pity_upgrade := source == "PITY" and power > gear[slot] and kind == gear_affix[slot] and tier >= gear_rarity[slot] and (mask & gear_bonus[slot]) == gear_bonus[slot] and (gear_set[slot] < 0 or set_id == gear_set[slot])
+	if pity_upgrade or item_score(slot, power, kind, tier, mask, set_id) > EQUIP_MARGIN:
 		if gear[slot] > 0.0 or gear_bonus[slot] != 0 or gear_rarity[slot] > 0:
 			add_materials(1 + gear_rarity[slot])
 		gear[slot] = power
@@ -375,20 +404,22 @@ func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int
 		gear_rarity[slot] = tier
 		gear_bonus[slot] = mask
 		gear_set[slot] = set_id
-		equipped += 1
+		equipped = count_add(equipped, 1)
 		remember(source + " " + SLOTS[slot] + " " + RARITIES[tier])
 		return true
-	discarded += 1
+	discarded = count_add(discarded, 1)
 	add_materials(1 + tier)
+	if track and tier >= 4:
+		remember("SALVAGED " + RARITIES[tier] + " " + SLOTS[slot])
 	return false
 
 func craft_cost(slot: int) -> int:
 	if slot < 0 or slot >= SLOTS.size():
 		return MATERIAL_LIMIT
-	return 12 + 8 * gear_rarity[slot]
+	return 12 + 6 * gear_rarity[slot]
 
 func craft(slot: int, persist: bool = true) -> bool:
-	if slot < 0 or slot >= SLOTS.size():
+	if save_error or slot < 0 or slot >= SLOTS.size():
 		return false
 	var cost := craft_cost(slot)
 	var improved := gear[slot] + log10(1.15)
@@ -396,7 +427,7 @@ func craft(slot: int, persist: bool = true) -> bool:
 		return false
 	materials -= cost
 	gear[slot] = improved
-	crafted += 1
+	crafted = count_add(crafted, 1)
 	remember("CRAFT " + SLOTS[slot])
 	if persist:
 		heartbeat(true)
@@ -407,10 +438,10 @@ func craft(slot: int, persist: bool = true) -> bool:
 func fusion_cost(slot: int) -> int:
 	if slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
 		return MATERIAL_LIMIT
-	return 48 + 32 * gear_rarity[slot]
+	return 36 + 24 * gear_rarity[slot]
 
 func fuse(slot: int) -> bool:
-	if slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
+	if save_error or slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
 		return false
 	var cost := fusion_cost(slot)
 	var tier := gear_rarity[slot] + 1
@@ -423,7 +454,7 @@ func fuse(slot: int) -> bool:
 	gear_bonus[slot] |= roll_bonus(tier)
 	if gear_set[slot] < 0:
 		gear_set[slot] = roll_set(tier)
-	fused += 1
+	fused = count_add(fused, 1)
 	remember("FUSION " + SLOTS[slot] + " " + RARITIES[tier])
 	return true
 
@@ -468,17 +499,17 @@ func automate() -> void:
 		var fusion := best_fusion_slot()
 		if fusion >= 0 and fuse(fusion):
 			continue
-		var can_fuse := false
+		var reserve := MATERIAL_LIMIT
 		for slot in SLOTS.size():
 			if gear_rarity[slot] < RARITIES.size() - 1 and gear[slot] + log10(1.1) > gear[slot]:
-				can_fuse = true
-		# After two automatic crafts, accumulate toward the next promotion.
-		if can_fuse and auto_crafted >= fused * 2 + 2:
+				reserve = mini(reserve, fusion_cost(slot))
+		# Reserve near a promotion or after two crafts per fusion, without overflow.
+		if reserve < MATERIAL_LIMIT and (auto_crafted / 2 > fused or materials >= reserve * 3 / 4):
 			break
 		var slot := best_craft_slot()
 		if slot < 0 or not craft(slot, false):
 			break
-		auto_crafted += 1
+		auto_crafted = count_add(auto_crafted, 1)
 
 func weakest_slot() -> int:
 	var slot := 0
@@ -496,7 +527,10 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) 
 	var set_id := roll_set(tier)
 	if guaranteed:
 		# Outscore even the previous item's preferred affinity and set synergy.
-		power = maxf(power, gear[slot] + 0.25)
+		var minimum := gear[slot] + maxf(0.25, gear[slot] * 1.0e-14)
+		if not is_finite(minimum) or minimum <= gear[slot]:
+			return false # Floating-point ceiling: leave pity due, do not count a phantom drop.
+		power = maxf(power, minimum)
 		affinity = gear_affix[slot]
 		tier = maxi(tier, gear_rarity[slot])
 		mask |= gear_bonus[slot]
@@ -508,24 +542,31 @@ func add_experience(log_amount: float) -> void:
 	experience = log_amount if experience < 0.0 else log_add(experience, log_amount)
 
 func record_result(won: bool) -> void:
+	if save_error:
+		return
+	var before_equipped := equipped
+	var before_discarded := discarded
+	var before_materials := materials
+	var before_crafted := crafted
+	var before_fused := fused
 	var elapsed := float(Time.get_ticks_msec() - last_match_tick) / 1000.0
 	match_seconds = lerpf(match_seconds, clampf(elapsed, 10.0, 1800.0), 0.15)
-	live_matches += 1
+	live_matches = count_add(live_matches, 1)
 	recent_win_rate = lerpf(recent_win_rate, 1.0 if won else 0.0, 0.05)
 	if won:
-		live_wins += 1
-		dry_wins += 1
+		live_wins = count_add(live_wins, 1)
+		dry_wins = count_add(dry_wins, 1)
 		var average := mean_power(gear)
 		add_experience(average + 2.0)
 		var improved := false
 		if boss:
-			boss_wins += 1
+			boss_wins = count_add(boss_wins, 1)
 			improved = roll_drop(average, 3)
 		elif rng.randf() < live_drop_chance():
 			improved = roll_drop(average)
 		if rng.randf() < (0.20 if boss else STEAL_CHANCE):
 			var slot := rng.randi_range(0, SLOTS.size() - 1)
-			stolen += 1
+			stolen = count_add(stolen, 1)
 			var accepted := offer(slot, maxf(0.0, enemy[slot]), enemy_affix[slot], enemy_rarity[slot], enemy_bonus[slot], enemy_set[slot], "STEAL")
 			improved = improved or accepted
 			Log.info("NEAT loot: stole opponent " + SLOTS[slot])
@@ -534,6 +575,14 @@ func record_result(won: bool) -> void:
 		if improved:
 			dry_wins = 0
 	automate()
+	var gains := equipped - before_equipped
+	var rejects := discarded - before_discarded
+	var crafts := crafted - before_crafted
+	var promotions := fused - before_fused
+	reward_summary = ""
+	if gains > 0 or rejects > 0 or crafts > 0 or promotions > 0 or (won and boss):
+		reward_summary = "%sGEAR +%d SALVAGE %d CRAFT %d FUSE %d MATS %+d" % ["BOSS WIN | " if won and boss else "", gains, rejects, crafts, promotions, materials - before_materials]
+		Log.info("NEAT loot: " + reward_summary + (" | " + history[0] if not history.is_empty() else ""))
 	heartbeat(true)
 
 ## Exact small samples, efficient Poisson/normal approximation for huge absences.
@@ -563,11 +612,12 @@ func binomial(n: int, p: float) -> int:
 func offline(seconds: int) -> Dictionary:
 	var average := mean_power(gear)
 	var win_rate := (float(live_wins) + 1.0) / (float(live_matches) + 2.0)
-	var wins := floori(float(maxi(0, seconds)) / match_seconds * OFFLINE_EFFICIENCY * win_rate)
+	seconds = maxi(0, seconds)
+	var wins := floori(minf(float(COUNTER_LIMIT), float(seconds) / match_seconds * OFFLINE_EFFICIENCY * win_rate))
 	var normal_drops := binomial(wins, OFFLINE_DROP_CHANCE)
 	var boss_drops := binomial(wins, OFFLINE_BOSS_RATE)
 	var drops := normal_drops + boss_drops
-	offline_boss_wins += boss_drops
+	offline_boss_wins = count_add(offline_boss_wins, boss_drops)
 	var crafted_before := crafted
 	var fused_before := fused
 	var xp := -1.0
@@ -605,14 +655,14 @@ func offline(seconds: int) -> Dictionary:
 			left -= number
 			# Boss rarity floors all common through epic rolls at epic.
 			if tier >= 3:
-				var boss_probability := (1.0 - 0.009 - 0.0009 - 0.0001) if tier == 3 else probability
+				var boss_probability := (1.0 - RARITY_WEIGHTS[4] - RARITY_WEIGHTS[5] - RARITY_WEIGHTS[6]) if tier == 3 else probability
 				var boss_number := boss_left if tier == RARITIES.size() - 1 else binomial(boss_left, boss_probability)
 				boss_left -= boss_number
 				number += boss_number
 			weight_left -= RARITY_WEIGHTS[tier]
 			if number == 0:
 				continue
-			rarity_drops[tier] += number
+			rarity_drops[tier] = count_add(rarity_drops[tier], number)
 			if tier >= 2:
 				rare_drops += number
 			salvage += number * (1 + tier)
@@ -633,14 +683,14 @@ func offline(seconds: int) -> Dictionary:
 			var tier := int(chosen["tier"])
 			if offer(slot, float(chosen["power"]), int(chosen["affinity"]), tier, int(chosen["mask"]), int(chosen["set"]), "OFFLINE", false):
 				upgrades += 1
-			discarded += count - 1
+				discarded = count_add(discarded, count - 1)
 			add_materials(salvage - (1 + tier))
 	var pity := 0
 	if wins >= OFFLINE_PITY_WINS and upgrades == 0:
 		var slot := weakest_slot()
 		if roll_drop(average, 2, true):
 			pity = 1
-			offline_pity_rewards += 1
+			offline_pity_rewards = count_add(offline_pity_rewards, 1)
 			if best_slot < 0 or gear[slot] > best:
 				best = gear[slot]
 				best_slot = slot
@@ -660,7 +710,12 @@ func merge_report(report: Dictionary) -> void:
 		pending = report
 		return
 	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions"]:
-		pending[key] = Value.integer(pending.get(key, 0), 0) + Value.integer(report.get(key, 0), 0)
+		var old_value := Value.integer(pending.get(key, 0), 0)
+		var new_value := Value.integer(report.get(key, 0), 0)
+		if key == "materials":
+			pending[key] = old_value + clampi(new_value, -COUNTER_LIMIT, COUNTER_LIMIT) if absf(float(old_value)) <= float(COUNTER_LIMIT) else old_value
+		else:
+			pending[key] = count_add(old_value, new_value)
 	var xp := Value.number(report.get("xp", -1.0), -1.0)
 	var old_xp := Value.number(pending.get("xp", -1.0), -1.0)
 	if xp >= 0.0:
@@ -672,11 +727,16 @@ func merge_report(report: Dictionary) -> void:
 	pending["after"] = report["after"]
 
 func acknowledge() -> void:
+	if save_error:
+		return
+	var previous := pending.duplicate(true)
 	pending.clear()
 	heartbeat(true)
+	if save_error:
+		pending = previous
 
 func heartbeat(force: bool = false) -> void:
-	if path.is_empty():
+	if path.is_empty() or save_error:
 		return
 	var now_tick := Time.get_ticks_msec()
 	if not force and now_tick - last_heartbeat < HEARTBEAT_MS:
@@ -724,6 +784,13 @@ func _restore(data: Dictionary) -> bool:
 	var report: Variant = data.get("pending", {})
 	if not report is Dictionary:
 		return false
+	# Reject corrupt report fields before mutating any restored state.
+	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions"]:
+		if report.has(key) and _exact_integer(report[key], -1) < 0:
+			return false
+	for key: String in ["xp", "best", "before", "after"]:
+		if report.has(key) and not is_finite(Value.number(report[key], NAN)):
+			return false
 	var affinities: Variant = data.get("affixes", Array(gear_affix))
 	if not affinities is Array:
 		return false
@@ -732,7 +799,7 @@ func _restore(data: Dictionary) -> bool:
 		return false
 	var restored_affixes := PackedInt32Array()
 	for item: Variant in kinds:
-		var kind := Value.integer(item, -1)
+		var kind := _exact_integer(item, -1)
 		if kind < 0 or kind >= AFFINITIES.size():
 			return false
 		restored_affixes.append(kind)
@@ -833,6 +900,20 @@ func _restore(data: Dictionary) -> bool:
 	return true
 
 func save() -> bool:
-	if path.is_empty():
+	if path.is_empty() or save_error:
 		return false
-	return SaveStore.write_text(path, JSON.stringify(_snapshot(), "", true, true))
+	# Keep a verified temporary document if rename fails, for next-launch recovery.
+	# This only writes the loot file, never the neural checkpoint or shared SaveStore.
+	var temporary := path + ".tmp"
+	var contents := JSON.stringify(_snapshot(), "", true, true)
+	var file := FileAccess.open(temporary, FileAccess.WRITE)
+	if file == null:
+		return false
+	var stored := file.store_string(contents)
+	file.close()
+	if not stored or FileAccess.get_file_as_string(temporary) != contents:
+		return false
+	if DirAccess.rename_absolute(temporary, path) != OK:
+		Log.warning("NEAT loot: save rename failed; verified temporary file retained")
+		return false
+	return true

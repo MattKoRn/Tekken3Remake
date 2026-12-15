@@ -26,8 +26,8 @@ func _initialize() -> void:
 	check(Loot.format_power(3000.0).length() > 4, "large formatting")
 	check(Loot.elapsed_text(90061) == "1D 01H 01M 01S", "elapsed days hours minutes seconds")
 	loot.new_enemy()
-	for power in loot.enemy:
-		check(absf(power - Loot.mean_power(loot.gear)) < 0.5, "opponent scales with average")
+	for slot in Loot.SLOTS.size():
+		check(absf(loot.enemy[slot] - loot.gear[slot]) < 0.25, "opponent scales against corresponding slot")
 	check(Combat.loot_damage(10, 10000000, 0.0) == 655360.0 or is_equal_approx(Combat.loot_damage(10, 10000000, 0.0), 655360.0), "neutral damage")
 	check(Combat.loot_damage(10, 10000000, 10000.0) == 10000000.0, "overflow safe damage")
 	check(Combat.loot_damage(10, 10000000, -10000.0) == 1.0, "underflow safe damage")
@@ -109,6 +109,31 @@ func _initialize() -> void:
 	check(auto_copy._restore(old_rpg) and auto_copy.gear == auto.gear and auto_copy.fused == 0, "old RPG snapshot compatible")
 	var huge := PackedFloat64Array([1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300, 1.0e300])
 	check(is_finite(Loot.mean_power(huge)) and is_finite(Loot.stats(huge)[0]), "extreme logarithmic gear stays finite")
+	# Regression tests: no real save directory or agent is opened.
+	var pity := Loot.new(44)
+	for slot in Loot.SLOTS.size():
+		pity.gear[slot] = 1.0e20
+		pity.gear_rarity[slot] = 6
+		pity.gear_bonus[slot] = 127
+		pity.gear_set[slot] = 0
+	var before_pity := pity.gear[0]
+	check(pity.roll_drop(0.0, 2, true) and pity.gear[0] > before_pity and pity.gear_bonus[0] == 127 and pity.gear_set[0] == 0, "pity is representable and preserves max-tier metadata")
+	var small := Loot.new(45)
+	check(not small.offer(0, 0.00001, 0, 1), "ignore negligible rarity-only swaps")
+	check(Loot.count_add(Loot.COUNTER_LIMIT - 1, 100) == Loot.COUNTER_LIMIT, "bounded counter arithmetic")
+	var rejected := small._snapshot()
+	rejected["pending"] = {"wins": -1}
+	check(not small._restore(rejected), "invalid pending report rejected")
+	var fractional := small._snapshot()
+	fractional["affixes"][0] = 0.5
+	check(not small._restore(fractional), "fractional affinity rejected")
+	var rng_test := Loot.new(8675309)
+	var counts := PackedInt64Array([0, 0, 0, 0, 0, 0, 0])
+	for i in 100000:
+		counts[rng_test.roll_rarity()] += 1
+	for tier in Loot.RARITIES.size():
+		var expected := 100000.0 * Loot.RARITY_WEIGHTS[tier]
+		check(absf(float(counts[tier]) - expected) < maxf(10.0, 7.0 * sqrt(expected)), "rarity distribution " + Loot.RARITIES[tier])
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)
