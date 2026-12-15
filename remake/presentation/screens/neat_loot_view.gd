@@ -1,5 +1,6 @@
 extends ScreenCanvas
 ## Uses the converted original Tekken 3 options background and bitmap fonts.
+const Value = preload("res://core/ai/neat_value.gd")
 const Loot = preload("res://app/neat_loot.gd")
 var loot: Loot
 var picture: Texture2D
@@ -100,19 +101,19 @@ func _draw_report() -> void:
 	_bar(51)
 	centred("OFFLINE RESULTS", 1, 6, 184, 54)
 	centred("TIME AWAY", 0, 6, 184, 92)
-	centred(Loot.elapsed_text(int(d.get("seconds", 0))), 0, 7, 184, 117)
-	_pair("EST. WINS", str(int(d.get("wins", 0))), 152)
-	var xp := float(d.get("xp", -1.0))
+	centred(Loot.elapsed_text(Value.integer(d.get("seconds", 0), 0)), 0, 7, 184, 117)
+	_pair("EST. WINS", str(Value.integer(d.get("wins", 0), 0)), 152)
+	var xp := Value.number(d.get("xp", -1.0), -1.0)
 	_pair("EXPERIENCE", "0" if xp < 0.0 else Loot.format_power(xp), 176)
-	_pair("DROPS", str(int(d.get("drops", 0))), 200)
-	_pair("AUTO EQUIPPED", str(int(d.get("upgrades", 0))), 224)
-	_pair("DISCARDED", str(int(d.get("discarded", 0))), 248)
-	_pair("POWER BEFORE", Loot.format_power(float(d.get("before", 0.0))), 272)
-	_pair("POWER AFTER", Loot.format_power(float(d.get("after", 0.0))), 296)
-	var slot := int(d.get("slot", -1))
+	_pair("DROPS", str(Value.integer(d.get("drops", 0), 0)), 200)
+	_pair("AUTO EQUIPPED", str(Value.integer(d.get("upgrades", 0), 0)), 224)
+	_pair("DISCARDED", str(Value.integer(d.get("discarded", 0), 0)), 248)
+	_pair("POWER BEFORE", Loot.format_power(Value.number(d.get("before", 0.0), 0.0)), 272)
+	_pair("POWER AFTER", Loot.format_power(Value.number(d.get("after", 0.0), 0.0)), 296)
+	var slot := Value.integer(d.get("slot", -1), -1)
 	if slot >= 0 and slot < Loot.SLOTS.size():
 		centred("BEST DROP", 0, 6, 184, 330)
-		centred(Loot.SLOTS[slot] + " " + Loot.format_power(float(d.get("best", 0.0))), 0, 7, 184, 353)
+		centred(Loot.SLOTS[slot] + " " + Loot.format_power(Value.number(d.get("best", 0.0), 0.0)), 0, 7, 184, 353)
 	else:
 		centred("NO EQUIPMENT FOUND", 0, 6, 184, 340)
 	_bar(408)

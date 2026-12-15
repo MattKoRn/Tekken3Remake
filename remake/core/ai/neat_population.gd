@@ -970,15 +970,15 @@ func restore(data: Dictionary) -> bool:
 						return false
 		if g.has("combo_candidates") and not Trial.bank_valid(g["combo_candidates"]):
 			return false
-		for trait: String in ["plasticity", "retention"]:
-			var value := Value.number(g.get(trait, 0.0), NAN)
-			if not is_finite(value) or (trait == "plasticity" and absf(value) > PLASTIC_LIMIT) or (trait == "retention" and (value < 0.0 or value > MEMORY_LIMIT)):
+		for trait_key: String in ["plasticity", "retention"]:
+			var value := Value.number(g.get(trait_key, 0.0), NAN)
+			if not is_finite(value) or (trait_key == "plasticity" and absf(value) > PLASTIC_LIMIT) or (trait_key == "retention" and (value < 0.0 or value > MEMORY_LIMIT)):
 				return false
-		for trait: String in ["reward_mix", "tempo", "elo", "elo_next"]:
-			if not g.has(trait):
+		for trait_key: String in ["reward_mix", "tempo", "elo", "elo_next"]:
+			if not g.has(trait_key):
 				continue
-			var value := Value.number(g[trait], NAN)
-			if not is_finite(value) or (trait == "reward_mix" and (value < 0.0 or value > 1.0)) or (trait == "tempo" and absf(value) > 1.0) or (trait.begins_with("elo") and (value < 100.0 or value > 3000.0)):
+			var value := Value.number(g[trait_key], NAN)
+			if not is_finite(value) or (trait_key == "reward_mix" and (value < 0.0 or value > 1.0)) or (trait_key == "tempo" and absf(value) > 1.0) or (trait_key.begins_with("elo") and (value < 100.0 or value > 3000.0)):
 				return false
 		if not g.get("node_genes", {}) is Dictionary:
 			return false

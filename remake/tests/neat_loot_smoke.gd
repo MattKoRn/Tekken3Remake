@@ -1,6 +1,7 @@
 extends SceneTree
 ## godot --headless --path remake --script res://tests/neat_loot_smoke.gd
 ## Does not construct a NEAT agent or open any neural checkpoint.
+const Value = preload("res://core/ai/neat_value.gd")
 const Loot = preload("res://app/neat_loot.gd")
 const View = preload("res://presentation/screens/neat_loot_view.gd")
 var failures := 0
@@ -32,9 +33,9 @@ func _initialize() -> void:
 	check(Combat.loot_damage(10, 10000000, 10000.0) == 10000000.0, "overflow safe damage")
 	check(Combat.loot_damage(10, 10000000, -10000.0) == 1.0, "underflow safe damage")
 	var report := loot.offline(86400 * 365 * 100)
-	check(int(report["seconds"]) == 86400 * 365 * 100, "no offline duration cap")
-	check(int(report["drops"]) == int(report["upgrades"]) + int(report["discarded"]), "offline reward accounting")
-	check(int(report["drops"]) < int(report["wins"]) / 100, "offline loot is rare")
+	check(Value.integer(report["seconds"], -1) == 86400 * 365 * 100, "no offline duration cap")
+	check(Value.integer(report["drops"], -1) == Value.integer(report["upgrades"], -1) + Value.integer(report["discarded"], -1), "offline reward accounting")
+	check(Value.integer(report["drops"], -1) < Value.integer(report["wins"], -1) / 100, "offline loot is rare")
 	loot.merge_report(report)
 	var snapshot := loot._snapshot()
 	var restored := Loot.new(1)
@@ -42,6 +43,12 @@ func _initialize() -> void:
 	check(restored.gear == loot.gear and restored.gear_affix == loot.gear_affix and restored.pending == loot.pending, "gear and pending report persist")
 	restored.acknowledge()
 	check(restored.pending.is_empty(), "manual dismissal")
+	check(Value.integer(12.0, -1) == 12 and Value.integer("bad", -1) == -1, "strict integer narrowing")
+	check(Value.number(12, NAN) == 12.0 and is_nan(Value.number("bad", NAN)), "strict float narrowing")
+	var invalid := snapshot.duplicate(true)
+	invalid["experience"] = "bad"
+	check(not restored._restore(invalid), "reject malformed numeric save without replacing equipment")
+	check(restored.gear == loot.gear, "invalid restore leaves gear untouched")
 	check(View.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)
 	quit(0 if failures == 0 else 1)
