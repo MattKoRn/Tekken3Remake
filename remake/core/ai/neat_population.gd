@@ -261,8 +261,17 @@ func _mutate(genome: Dictionary) -> void:
 		next_node += 1
 	var node := Value.integer(splits[old])
 	e[3] = false
-	edges[_mark(a, node)] = [a, node, 1.0, true]
-	edges[_mark(node, b)] = [node, b, Value.number(e[2]), true]
+	# Repeated historical splits reuse the node and existing evolved weights.
+	var left := _mark(a, node)
+	var right := _mark(node, b)
+	if edges.has(left):
+		(edges[left] as Array)[3] = true
+	else:
+		edges[left] = [a, node, 1.0, true]
+	if edges.has(right):
+		(edges[right] as Array)[3] = true
+	else:
+		edges[right] = [node, b, Value.number(e[2]), true]
 
 func _distance(a: Dictionary, b: Dictionary) -> float:
 	var ea: Dictionary = a["edges"] as Dictionary
@@ -535,6 +544,8 @@ func _evolve() -> void:
 	# Higher compatibility threshold merges species; lower threshold separates them.
 	var target_species := clampi(roundi(sqrt(float(target_size))), 4, 8)
 	threshold = clampf(threshold + clampf(float(species_count - target_species) * 0.045, -0.18, 0.18), 0.25, 4.0)
+	# Increase exploration when the population collapses into too few species.
+	mutation_scale = clampf(mutation_scale + maxf(0.0, float(target_species - species_count)) * 0.07, 0.85, 2.5)
 	var worst_genome: Dictionary = population[population.size() - 1]
 	var floor_score := Value.number(worst_genome["score"])
 	var weights := PackedFloat32Array()

@@ -66,7 +66,7 @@ func _run() -> void:
 				return
 			var fitness := Value.number(report["score"])
 			done += 1
-			print("%s | last %.2f | completed %d | %.2f matches/min" % [agent.status(), fitness, done, float(done) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - started))])
+			print("%s | opponent %s | COM curriculum %.0f%% | last %.2f | completed %d | %.2f matches/min" % [agent.status(), "NEAT" if Value.flag(report.get("peer", false)) else "CPU", agent.engine.curriculum * 100.0, fitness, done, float(done) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - started))])
 		await process_frame
 	quit(0)
 

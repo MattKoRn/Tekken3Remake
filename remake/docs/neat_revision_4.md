@@ -1,6 +1,6 @@
 # NEAT revision 4: competitive evolution
 
-The Windows setup and existing Documents/Tekken3 checkpoint location are unchanged.
+Setup.bat now creates a dedicated **Tekken 3 NEAT Competitive Training** desktop shortcut alongside the existing Arcade and Headless Auto-Play shortcuts. The Documents/Tekken3 checkpoint location is unchanged. Run only one trainer at a time because the modes share this checkpoint.
 Schema 2 revision 4 reads older saves, retains network weights and the frozen champion,
 adds reserved temporal observation IDs, and reevaluates training genomes. Because the
 two scripted attack actions are now single physical button chords, their old output
