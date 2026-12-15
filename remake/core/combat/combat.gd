@@ -856,6 +856,31 @@ static func loot_hit_cap(scaled: float, maximum: int) -> float:
 		return 0.0
 	return clampf(scaled, -floorf(float(maximum) * 0.03), maxf(1.0, floorf(float(maximum) * 0.65)))
 
+## Resolve one actual NEAT damage event in fixed-point health units. The live
+## hit path and synthetic integration tests use the same resolution function.
+static func resolve_loot_hit(fight_state: FightState, f: FighterState, scaled: float, direct_damage: float, critical_hits: int) -> void:
+	var old := f.health
+	f.health = clampi(old - roundi(loot_hit_cap(scaled, f.health_max)), 0, f.health_max)
+	# Record actual post-cap damage, not the raw move value.
+	var applied := old - f.health
+	if applied > 0:
+		fight_state.loot_damage_total[f.index] += applied
+		fight_state.loot_last_hit[f.index] = applied
+		fight_state.loot_hit_count[f.index] += 1
+		fight_state.loot_last_critical[f.index] = int(critical_hits > 0)
+		if critical_hits > 0:
+			fight_state.loot_critical_hits[1 - f.index] += critical_hits
+	elif applied < 0:
+		fight_state.loot_heal_total[f.index] += -applied
+	# Do not drain life from self-damage, signed extra events or guarded chip.
+	var attacker := fight_state.fighters[1 - f.index]
+	if fight_state.loot_lifesteal.size() == 2 and attacker.health > 0 and applied > 0 and direct_damage > 0.0:
+		var attributable := floori(minf(float(applied), direct_damage))
+		var room := maxi(0, attacker.health_max - attacker.health)
+		var healed := mini(room, loot_heal(attributable, attacker.health_max, fight_state.loot_lifesteal[1 - f.index]))
+		attacker.health += healed
+		fight_state.loot_heal_total[1 - f.index] += healed
+
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
 	var extra := _extra_damage(f)
@@ -928,26 +953,7 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 		if loot_enabled:
 			var extra_ratio := loot_ratio(fight.loot_attack[1 - f.index], fight.loot_guard[f.index])
 			scaled += loot_damage(extra, old, extra_ratio)
-			f.health = clampi(old - roundi(loot_hit_cap(scaled, f.health_max)), 0, f.health_max)
-			# Record actual post-cap damage, not the raw move value.
-			var applied := old - f.health
-			if applied > 0:
-				fight.loot_damage_total[f.index] += applied
-				fight.loot_last_hit[f.index] = applied
-				fight.loot_hit_count[f.index] += 1
-				fight.loot_last_critical[f.index] = int(critical_hits > 0)
-				if critical_hits > 0:
-					fight.loot_critical_hits[1 - f.index] += critical_hits
-			elif applied < 0:
-				fight.loot_heal_total[f.index] += -applied
-			# Do not drain life from self-damage, signed extra events or guarded chip.
-			var attacker := fight.fighters[1 - f.index]
-			if fight.loot_lifesteal.size() == 2 and attacker.health > 0 and applied > 0 and direct_damage > 0.0:
-				var attributable := floori(minf(float(applied), direct_damage))
-				var room := maxi(0, attacker.health_max - attacker.health)
-				var healed := mini(room, loot_heal(attributable, attacker.health_max, fight.loot_lifesteal[1 - f.index]))
-				attacker.health += healed
-				fight.loot_heal_total[1 - f.index] += healed
+			resolve_loot_hit(fight, f, scaled, direct_damage, critical_hits)
 		else:
 			f.health = Fx.w32(old - (extra + total) * 0x10000)
 	if fight.mode == GameMode.BALL and opp.index != TekkenBall.THIRD:
