@@ -464,7 +464,7 @@ func _check_revision_six() -> void:
 	p._prune(modulated)
 	check((modulated["edges"] as Dictionary).has(0), "pruning preserves implicit modulation path")
 	var inherited := p._offspring_seed(modulated)
-	check(inherited["node_genes"] == modulated["node_genes"], "node genes inherited by elite")
+	check((inherited["node_genes"] as Dictionary) == (modulated["node_genes"] as Dictionary), "node genes inherited by elite")
 	var crossed := p._cross(g, g)
 	check(Value.number(((crossed["edges"] as Dictionary)[0] as Array)[4]) == 0.08, "per-edge rate inherited by crossover")
 	check(Population.activate(2, 2.0) == 1.0 and Population.activate(1, 2.0) < 1.0, "distinct bounded activation functions")
