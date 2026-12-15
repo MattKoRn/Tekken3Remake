@@ -1309,6 +1309,10 @@ func _process(_delta: float) -> void:
 			stats.text += "  " + _rollback.stats_line()
 		if _neat_arcade != null:
 			stats.text += "\n" + _neat_arcade.status()
+	if _neat_loot_view != null:
+		var active := fight_view != null and fight_view.visible and flow.state == GameFlow.State.FIGHT and flow.region.mode == GameMode.ARCADE and flow.sub == MatchFlow.Sub.FIGHT and flow.fight.round_state == RoundState.FIGHT and flow.fight.replay_playing == 0 and not settings_view.visible and not flow.pause_menu_open() and flow.fight.paused_player == 0
+		var combat_frame := fight_view.rig.frame_rect if active else Rect2()
+		_neat_loot_view.update_combat(flow.fight, active, combat_frame)
 	var window := get_viewport().get_visible_rect().size
 	# A tick that did not step (the settings open, a wait) leaves the game on its last step:
 	# interpolating would swing the poses back and forth between the last two.
