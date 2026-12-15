@@ -1,7 +1,7 @@
 # Building the Tekken 3 remake (remake/README.md). `make` or `make help` lists the targets.
 #
 # Builds and converted data contain game assets: they are private (docs/remake-plan.md).
-# GODOT may point at the Godot 4.7 binary; by default the macOS app, else `godot` on the PATH.
+# GODOT may point at the Godot 4.8 binary; by default the macOS app, else `godot` on the PATH.
 
 GODOT ?= $(shell [ -x /Applications/Godot.app/Contents/MacOS/Godot ] && echo /Applications/Godot.app/Contents/MacOS/Godot || echo godot)
 PYTHON ?= python3
