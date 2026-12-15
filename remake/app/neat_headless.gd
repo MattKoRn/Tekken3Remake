@@ -57,7 +57,8 @@ func _run() -> void:
 				quit(1)
 				return
 		for fitness in scores:
-			agent.record_training_fitness(fitness)
+			# The VS trainer uses FightSetup's default roster, including in workers.
+			agent.record_training_fitness(fitness, FightSetup.new().chars[1])
 			done += 1
 			print("%s | last %.2f | completed %d | %.2f matches/min" % [agent.status(), fitness, done, float(done) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - started))])
 		await process_frame

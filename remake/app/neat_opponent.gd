@@ -46,6 +46,14 @@ var _old_enemy_attack := false
 var _old_enemy_recovery := false
 var _old_enemy_whiff := false
 var _old_enemy_air := false
+var _old_self_whiff := false
+var _enemy_attack_rate := 0.0
+var _enemy_guard_rate := 0.0
+var _enemy_attack_age := 120
+var _enemy_was_attacking := false
+var _last_taken_frame := -1000
+var _last_block_frame := -1000
+var _previous_delta := 0.0
 var _last_dealt := 0.0
 var _last_taken := 0.0
 var _last_dodge := -1000
@@ -144,6 +152,13 @@ func _reset_policy() -> void:
 	_last_taken = 0.0
 	_last_hit = -1000
 	_last_guard = false
+	_enemy_attack_rate = 0.0
+	_enemy_guard_rate = 0.0
+	_enemy_attack_age = 120
+	_enemy_was_attacking = false
+	_last_taken_frame = -1000
+	_last_block_frame = -1000
+	_previous_delta = 0.0
 
 static func _health(f: FighterState) -> float:
 	return clampf(float(f.health) / float(maxi(1, f.health_max)), 0.0, 1.0)
@@ -170,6 +185,12 @@ func pad(f: FightState) -> int:
 	_old_enemy_recovery = enemy.recover_frames > 0
 	_old_enemy_whiff = enemy.whiffed != 0
 	_old_enemy_air = enemy.in_air != 0
+	_old_self_whiff = self_f.whiffed != 0
+	# Causal rolling observations update every active frame, including during macros.
+	_enemy_attack_rate = lerpf(_enemy_attack_rate, 1.0 if _old_enemy_attack else 0.0, 0.06)
+	_enemy_guard_rate = lerpf(_enemy_guard_rate, 1.0 if enemy.guard != 0 else 0.0, 0.06)
+	_enemy_attack_age = 0 if _old_enemy_attack and not _enemy_was_attacking else mini(120, _enemy_attack_age + 1)
+	_enemy_was_attacking = _old_enemy_attack
 	if _decision_left <= 0:
 		var phases := ACTIONS[_action] as Array
 		if _phase + 1 < phases.size():
@@ -205,7 +226,16 @@ func pad(f: FightState) -> int:
 				float(_action) / float(ACTIONS.size() - 1),
 				clampf(_last_dealt * 5.0, 0.0, 1.0),
 				clampf(_last_taken * 5.0, 0.0, 1.0),
-				1.0 if enemy.crouch_move != 0 else 0.0])
+				1.0 if enemy.crouch_move != 0 else 0.0,
+				_enemy_attack_rate, _enemy_guard_rate, float(_enemy_attack_age) / 120.0,
+				clampf(float(frames - _last_hit) / 120.0, 0.0, 1.0),
+				clampf(float(frames - _last_taken_frame) / 120.0, 0.0, 1.0),
+				clampf(delta - _previous_delta, -1.0, 1.0),
+				1.0 if self_f.whiffed != 0 else 0.0,
+				1.0 if enemy.attack_alert != 0 else 0.0,
+				clampf(float(self_f.char_id) / 31.0, 0.0, 1.0),
+				clampf(float(enemy.char_id) / 31.0, 0.0, 1.0)])
+			_previous_delta = delta
 			var outputs := engine.evaluate(engine.current() if training else engine.best(), features, _memory)
 			var previous := _action
 			_action = 0
@@ -252,6 +282,10 @@ func observe(f: FightState) -> void:
 	score += dealt * 100.0 - taken * 75.0
 	_last_dealt += dealt
 	_last_taken += taken
+	if taken > 0.0:
+		_last_taken_frame = frames
+	if not _old_self_whiff and me.whiffed != 0 and dealt == 0.0:
+		score -= 0.30
 	if dealt > 0.0:
 		# Counter-hit and juggle state are recorded on the defender by Combat.
 		if enemy.counter_hit != 0:
@@ -262,8 +296,9 @@ func observe(f: FightState) -> void:
 			score += dealt * 20.0
 		_last_hit = frames
 	var guarding := me.guarded != 0
-	if guarding and not _last_guard:
-		score += 0.45
+	if guarding and not _last_guard and frames - _last_block_frame > 12:
+		score += 0.60
+		_last_block_frame = frames
 	_last_guard = guarding
 	# A nearby attack that actually whiffs while we move and take no damage.
 	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and frames - _last_dodge > 30:
@@ -275,6 +310,8 @@ func observe(f: FightState) -> void:
 		score += minf(float(_old_dist - f.fighter_distance) / 4000.0, 0.03)
 	if _word == 0 and dealt == 0.0:
 		score -= 0.012
+	if _old_dist > 2000 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
+		score -= 0.015
 	# Survival is intentionally tiny relative to damage and winning.
 	if frames <= 3600:
 		score += 0.001 * _health(me)
@@ -294,7 +331,7 @@ func finish(f: FightState) -> void:
 	var result := f.match_result
 	var fitness := match_fitness(f)
 	if training:
-		engine.record(fitness)
+		engine.record(fitness, f.fighters[side].char_id)
 		if arcade_training:
 			var won := 1.0 if result == side + 1 else (0.5 if result == 3 else 0.0)
 			record_arcade_result(won)
@@ -319,8 +356,8 @@ func status() -> String:
 		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), score, difficulty * 100.0, engine.species_count, engine.mutation_scale]
 
 ## Only the coordinator calls this; evaluation workers never write checkpoints.
-func record_training_fitness(fitness: float) -> void:
-	engine.record(fitness)
+func record_training_fitness(fitness: float, character: int = -1) -> void:
+	engine.record(fitness, character)
 	if persistent:
 		_save()
 

@@ -4,6 +4,13 @@ extends RefCounted
 
 const Value = preload("res://core/ai/neat_value.gd")
 const INPUTS := 32
+# Keep old output/hidden IDs stable: appended observations have reserved IDs.
+const EXTRA_INPUT_BASE := 1000000
+const EXTRA_INPUTS := 10
+const FEATURE_COUNT := INPUTS + EXTRA_INPUTS
+const ARCHIVE_LIMIT := 16
+const CHARACTER_LIMIT := 64
+const REVISION := 1
 const OUTPUTS := 31
 const FIRST_HIDDEN := INPUTS + OUTPUTS
 const SIZE := 24
@@ -20,6 +27,9 @@ var mutation_scale := 1.0
 var stagnation := 0
 var generation_best := -1.0e20
 var species_count := 0
+var archive: Array[Dictionary] = []
+var character_archive: Dictionary = {}
+var recovery_count := 0
 var cursor := 0
 var population: Array[Dictionary] = []
 var champion: Dictionary = {}
@@ -34,16 +44,27 @@ func _init(seed_value: int = 1) -> void:
 	rng.seed = seed_value
 	for n in FIRST_HIDDEN:
 		ranks[n] = 0.0 if n < INPUTS else 1.0
+	for i in EXTRA_INPUTS:
+		ranks[EXTRA_INPUT_BASE + i] = 0.0
 	for i in SIZE:
-		var edges: Dictionary = {}
-		for a in INPUTS:
-			for b in range(INPUTS, FIRST_HIDDEN):
-				if rng.randf() < 0.10 or a == 8:
-					edges[_mark(a, b)] = [a, b, rng.randf_range(-1.0, 1.0), true]
-		# Delayed output feedback provides an initial memory path.
-		var output := rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
-		edges[_mark(output, output)] = [output, output, rng.randf_range(-0.5, 0.5), true]
-		population.append({"edges": edges, "score": 0.0})
+		population.append(_fresh_genome())
+
+static func _input_node(n: int) -> bool:
+	return n < INPUTS or (n >= EXTRA_INPUT_BASE and n < EXTRA_INPUT_BASE + EXTRA_INPUTS)
+
+func _fresh_genome() -> Dictionary:
+	var edges: Dictionary = {}
+	for a in FEATURE_COUNT:
+		var source := a if a < INPUTS else EXTRA_INPUT_BASE + a - INPUTS
+		for b in range(INPUTS, FIRST_HIDDEN):
+			if rng.randf() < (0.10 if a < INPUTS else 0.06) or a == 8:
+				edges[_mark(source, b)] = [source, b, rng.randf_range(-1.0, 1.0), true]
+	# Delayed output-to-output and self feedback seed evolving temporal memory.
+	for i in 4:
+		var a := rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
+		var b := a if i == 0 else rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
+		edges[_mark(a, b)] = [a, b, rng.randf_range(-0.5, 0.5), true]
+	return {"edges": edges, "score": 0.0}
 
 func _mark(a: int, b: int) -> int:
 	var key := "%d:%d" % [a, b]
@@ -56,6 +77,8 @@ func _nodes(edges: Dictionary) -> Array[int]:
 	var nodes: Array[int] = []
 	for n in FIRST_HIDDEN:
 		nodes.append(n)
+	for i in EXTRA_INPUTS:
+		nodes.append(EXTRA_INPUT_BASE + i)
 	for item: Array in edges.values():
 		for n: int in [Value.integer(item[0]), Value.integer(item[1])]:
 			if not nodes.has(n):
@@ -71,7 +94,7 @@ func _nodes(edges: Dictionary) -> Array[int]:
 func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictionary = {}) -> PackedFloat32Array:
 	var result := PackedFloat32Array()
 	result.resize(OUTPUTS)
-	if features.size() != INPUTS:
+	if features.size() != INPUTS and features.size() != FEATURE_COUNT:
 		return result
 	var edges: Dictionary = genome["edges"] as Dictionary
 	var incoming: Dictionary = {}
@@ -84,8 +107,10 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 	var values: Dictionary = {}
 	for n in INPUTS:
 		values[n] = features[n]
+	for i in EXTRA_INPUTS:
+		values[EXTRA_INPUT_BASE + i] = features[INPUTS + i] if features.size() == FEATURE_COUNT else 0.0
 	for n in _nodes(edges):
-		if n < INPUTS:
+		if _input_node(n):
 			continue
 		var total := 0.0
 		for e: Array in (incoming.get(n, []) as Array):
@@ -103,7 +128,10 @@ func _mutate(genome: Dictionary) -> void:
 	var edges: Dictionary = genome["edges"] as Dictionary
 	for e: Array in edges.values():
 		if rng.randf() < minf(0.98, 0.85 * mutation_scale):
-			e[2] = clampf(Value.number(e[2]) + rng.randfn(0.0, 0.35 * mutation_scale), -5.0, 5.0)
+			if rng.randf() < 0.035 * mutation_scale:
+				e[2] = rng.randf_range(-2.0, 2.0)
+			else:
+				e[2] = clampf(Value.number(e[2]) + rng.randfn(0.0, 0.35 * mutation_scale), -5.0, 5.0)
 		if rng.randf() < 0.02 * mutation_scale:
 			e[3] = not Value.flag(e[3])
 	if edges.size() < MAX_EDGES and rng.randf() < minf(0.65, 0.25 * mutation_scale):
@@ -111,7 +139,7 @@ func _mutate(genome: Dictionary) -> void:
 		for attempt in 20:
 			var a := nodes[rng.randi_range(0, nodes.size() - 1)]
 			var b := nodes[rng.randi_range(0, nodes.size() - 1)]
-			if b < INPUTS or (Value.number(ranks[a]) >= Value.number(ranks[b]) and rng.randf() >= 0.35):
+			if _input_node(b) or (Value.number(ranks[a]) >= Value.number(ranks[b]) and rng.randf() >= 0.65):
 				continue
 			var mark := _mark(a, b)
 			if not edges.has(mark):
@@ -134,6 +162,8 @@ func _mutate(genome: Dictionary) -> void:
 	if rank <= Value.number(ranks[a]) or rank >= Value.number(ranks[b]):
 		return
 	if not splits.has(old):
+		if next_node >= EXTRA_INPUT_BASE:
+			return
 		splits[old] = next_node
 		ranks[next_node] = rank
 		next_node += 1
@@ -181,11 +211,14 @@ func current() -> Dictionary:
 func best() -> Dictionary:
 	return current() if champion.is_empty() else champion
 
-func record(score: float) -> void:
+func record(score: float, character: int = -1) -> void:
 	if not is_finite(score):
 		return
 	var genome := current()
 	genome["score"] = score
+	if character >= 0 and character < CHARACTER_LIMIT:
+		if not character_archive.has(character) or score > Value.number((character_archive[character] as Dictionary)["score"]):
+			character_archive[character] = genome.duplicate(true)
 	if score > champion_score:
 		champion_score = score
 		champion = current().duplicate(true)
@@ -193,10 +226,35 @@ func record(score: float) -> void:
 	if cursor == population.size():
 		_evolve()
 
+## Archive diverse generation champions; never share mutable edges.
+func _remember(genome: Dictionary) -> void:
+	for i in archive.size():
+		if _distance(genome, archive[i]) < 0.20:
+			if Value.number(genome["score"]) > Value.number(archive[i]["score"]):
+				archive[i] = genome.duplicate(true)
+				archive.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["score"]) > Value.number(b["score"]))
+			return
+	archive.append(genome.duplicate(true))
+	archive.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["score"]) > Value.number(b["score"]))
+	if archive.size() > ARCHIVE_LIMIT:
+		archive.pop_back()
+
+## Donors share this population's innovation registry; copy matching and novel connections.
+func _transfer(parent: Dictionary, donor: Dictionary) -> Dictionary:
+	var child: Dictionary = parent.duplicate(true)
+	var edges: Dictionary = child["edges"] as Dictionary
+	var donor_edges: Dictionary = donor["edges"] as Dictionary
+	for mark: int in donor_edges:
+		if rng.randf() < 0.20 and (edges.has(mark) or edges.size() < MAX_EDGES):
+			edges[mark] = (donor_edges[mark] as Array).duplicate()
+	child["score"] = 0.0
+	return child
+
 func _evolve() -> void:
 	population.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["score"]) > Value.number(b["score"]))
 	var best_genome: Dictionary = population[0]
 	var best_score := Value.number(best_genome["score"])
+	_remember(best_genome)
 	var target_size := population.size()
 	if best_score > generation_best + 0.5:
 		generation_best = best_score
@@ -206,7 +264,7 @@ func _evolve() -> void:
 		stagnation += 1
 		if stagnation % 4 == 0:
 			target_size = mini(MAX_SIZE, target_size + 8)
-	mutation_scale = clampf(1.0 + Value.number(stagnation) * 0.15, 1.0, 2.5)
+	mutation_scale = clampf(0.85 + Value.number(stagnation) * 0.18, 0.85, 2.5)
 	var species: Array[Array] = []
 	for genome in population:
 		var assigned := false
@@ -219,10 +277,8 @@ func _evolve() -> void:
 			species.append([genome])
 	species_count = species.size()
 	# Higher compatibility threshold merges species; lower threshold separates them.
-	if species_count > 8:
-		threshold = minf(4.0, threshold + 0.12)
-	elif species_count < 4:
-		threshold = maxf(0.25, threshold - 0.12)
+	var target_species := clampi(roundi(sqrt(float(target_size))), 4, 8)
+	threshold = clampf(threshold + clampf(float(species_count - target_species) * 0.045, -0.18, 0.18), 0.25, 4.0)
 	var worst_genome: Dictionary = population[population.size() - 1]
 	var floor_score := Value.number(worst_genome["score"])
 	var weights := PackedFloat32Array()
@@ -238,6 +294,27 @@ func _evolve() -> void:
 	var elite: Dictionary = population[0].duplicate(true)
 	elite["score"] = 0.0
 	next.append(elite)
+	# Preserve the global champion and distinct species elites, with a bounded quota.
+	if not champion.is_empty() and _distance(champion, elite) > 0.001:
+		var preserved := champion.duplicate(true)
+		preserved["score"] = 0.0
+		next.append(preserved)
+	for i in range(1, mini(species.size(), maxi(2, floori(float(target_size) / 3.0)))):
+		var species_elite: Dictionary = (species[i][0] as Dictionary).duplicate(true)
+		species_elite["score"] = 0.0
+		next.append(species_elite)
+	# Every fourth stagnant generation, inject fresh structures and an archive seed.
+	if stagnation > 0 and stagnation % 4 == 0:
+		recovery_count += 1
+		for i in maxi(2, floori(float(target_size) / 8.0)):
+			next.append(_fresh_genome())
+		if not archive.is_empty():
+			var revived := archive[rng.randi_range(0, archive.size() - 1)].duplicate(true)
+			revived["score"] = 0.0
+			_mutate(revived)
+			next.append(revived)
+	var donors := character_archive.keys()
+	donors.sort()
 	while next.size() < target_size:
 		var draw := rng.randf() * total
 		var index := 0
@@ -248,6 +325,9 @@ func _evolve() -> void:
 		var a: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var b: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var child := _cross(a, b)
+		if donors.size() >= 2 and rng.randf() < 0.20:
+			var donor: Dictionary = character_archive[donors[rng.randi_range(0, donors.size() - 1)]] as Dictionary
+			child = _transfer(child, donor)
 		_mutate(child)
 		next.append(child)
 	population = next
@@ -255,7 +335,8 @@ func _evolve() -> void:
 	generation += 1
 
 func snapshot() -> Dictionary:
-	return {"schema": SCHEMA, "threshold": threshold, "mutation_scale": mutation_scale,
+	return {"schema": SCHEMA, "revision": REVISION, "archive": archive, "character_archive": character_archive,
+		"recovery_count": recovery_count, "threshold": threshold, "mutation_scale": mutation_scale,
 		"stagnation": stagnation, "generation_best": generation_best, "species_count": species_count,
 		"population": population, "champion": champion, "champion_score": champion_score,
 		"generation": generation, "cursor": cursor, "marks": marks, "splits": splits,
@@ -279,7 +360,9 @@ func restore(data: Dictionary) -> bool:
 	var saved_cursor := Value.integer(data["cursor"], -1)
 	if saved.size() < MIN_SIZE or saved.size() > MAX_SIZE or saved_cursor < 0 or saved_cursor >= saved.size():
 		return false
-	var saved_ranks: Dictionary = data["ranks"] as Dictionary
+	var saved_ranks: Dictionary = (data["ranks"] as Dictionary).duplicate(true)
+	for i in EXTRA_INPUTS:
+		saved_ranks[EXTRA_INPUT_BASE + i] = 0.0
 	for n in FIRST_HIDDEN:
 		if not saved_ranks.has(n):
 			return false
@@ -291,7 +374,21 @@ func restore(data: Dictionary) -> bool:
 			return false
 	if not is_finite(Value.number(data["champion_score"], NAN)):
 		return false
+	var revision := Value.integer(data.get("revision", 0), -1)
+	if revision < 0 or revision > REVISION:
+		return false
+	if not data.get("archive", []) is Array or not data.get("character_archive", {}) is Dictionary:
+		return false
+	var saved_archive: Array = data.get("archive", []) as Array
+	var saved_characters: Dictionary = data.get("character_archive", {}) as Dictionary
+	if saved_archive.size() > ARCHIVE_LIMIT or saved_characters.size() > CHARACTER_LIMIT:
+		return false
+	for key: Variant in saved_characters:
+		if not key is int or Value.integer(key) < 0 or Value.integer(key) >= CHARACTER_LIMIT:
+			return false
 	var all_genomes := saved.duplicate()
+	all_genomes.append_array(saved_archive)
+	all_genomes.append_array(saved_characters.values())
 	var saved_champion: Dictionary = data["champion"] as Dictionary
 	if not saved_champion.is_empty():
 		all_genomes.append(saved_champion)
@@ -312,7 +409,7 @@ func restore(data: Dictionary) -> bool:
 				return false
 			if not e[0] is int or not e[1] is int or not e[3] is bool:
 				return false
-			if Value.integer(e[0], -1) < 0 or Value.integer(e[1], -1) < INPUTS or not is_finite(Value.number(e[2], NAN)):
+			if Value.integer(e[0], -1) < 0 or _input_node(Value.integer(e[1], -1)) or not is_finite(Value.number(e[2], NAN)):
 				return false
 	var saved_threshold := Value.number(data.get("threshold", THRESHOLD), NAN)
 	var saved_scale := Value.number(data.get("mutation_scale", 1.0), NAN)
@@ -320,7 +417,7 @@ func restore(data: Dictionary) -> bool:
 	if not is_finite(saved_threshold) or not is_finite(saved_scale) or not is_finite(saved_best):
 		return false
 	threshold = clampf(saved_threshold, 0.25, 4.0)
-	mutation_scale = clampf(saved_scale, 1.0, 2.5)
+	mutation_scale = clampf(saved_scale, 0.85, 2.5)
 	generation_best = saved_best
 	stagnation = maxi(0, Value.integer(data.get("stagnation", 0)))
 	species_count = maxi(0, Value.integer(data.get("species_count", 0)))
@@ -336,4 +433,18 @@ func restore(data: Dictionary) -> bool:
 	next_mark = Value.integer(data["next_mark"])
 	rng.seed = Value.integer(data["seed"])
 	rng.state = Value.integer(data["rng_state"])
+	archive.assign(saved_archive)
+	character_archive = saved_characters.duplicate(true)
+	recovery_count = maxi(0, Value.integer(data.get("recovery_count", 0)))
+	if revision == 0:
+		# Fitness semantics changed; reevaluate old structures without erasing weights.
+		if not champion.is_empty():
+			population[0] = champion.duplicate(true)
+		for genome in population:
+			genome["score"] = 0.0
+		cursor = 0
+		champion_score = -1.0e20
+		generation_best = -1.0e20
+		stagnation = 0
+		mutation_scale = 1.0
 	return true

@@ -56,6 +56,38 @@ func _initialize() -> void:
 	check(a.next_node > Population.FIRST_HIDDEN, "node splitting occurred")
 	check(a.population.size() > Population.SIZE and a.population.size() <= Population.MAX_SIZE, "stagnation expands population within bounds")
 	check(a.mutation_scale > 1.0, "stagnation increases mutation")
+	check(a.recovery_count > 0, "stagnation injects fresh and archived genomes")
+	check(not a.archive.is_empty() and a.archive.size() <= Population.ARCHIVE_LIMIT, "bounded memory bank")
+	var extended := PackedFloat32Array()
+	extended.resize(Population.FEATURE_COUNT)
+	extended[Population.INPUTS] = 1.0
+	var predictive := {"edges": {0: [Population.EXTRA_INPUT_BASE, Population.INPUTS, 1.0, true]}}
+	check(a.evaluate(predictive, extended)[0] > 0.7, "new predictive input reaches network")
+	check(a.evaluate(predictive, input)[0] == 0.0, "legacy observations remain compatible")
+	var transfer := Population.new(123)
+	transfer.record(10.0, 1)
+	transfer.record(12.0, 2)
+	check(transfer.character_archive.size() == 2, "character-specific donors retained")
+	var donor: Dictionary = transfer.character_archive[1] as Dictionary
+	var inherited := transfer._transfer(transfer.current(), donor)
+	check((inherited["edges"] as Dictionary).size() <= Population.MAX_EDGES, "transfer respects edge limit")
+	var resumed := Population.new(1)
+	check(resumed.restore(transfer.snapshot()), "character archive restores")
+	check(resumed.snapshot() == transfer.snapshot(), "character archive and RNG round trip")
+	var legacy := transfer.snapshot().duplicate(true)
+	legacy.erase("revision")
+	legacy.erase("archive")
+	legacy.erase("character_archive")
+	for i in Population.EXTRA_INPUTS:
+		(legacy["ranks"] as Dictionary).erase(Population.EXTRA_INPUT_BASE + i)
+	var old_genome := {"edges": {0: [8, Population.INPUTS, 0.5, true]}, "score": 10.0}
+	var old_population: Array = []
+	for i in Population.SIZE:
+		old_population.append(old_genome.duplicate(true))
+	legacy["population"] = old_population
+	legacy["champion"] = old_genome.duplicate(true)
+	check(resumed.restore(legacy), "old checkpoint migrates")
+	check(resumed.cursor == 0 and resumed.best()["edges"] == old_genome["edges"], "old champion preserved and reevaluated")
 	var c := Population.new(987)
 	# Round trip through Godot's local, object-free binary format.
 	var serialized := var_to_bytes(a.snapshot())
