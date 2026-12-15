@@ -6,12 +6,12 @@ No game data or trained population is included.
 
 ## Windows installation
 
-Download or clone the complete [main branch](https://github.com/MattKoRn/Tekken3Remake/tree/main),
+Download or clone the complete [master branch](https://github.com/MattKoRn/Tekken3Remake/tree/master),
 extract it to a permanent folder, put your own PlayStation disc image under your Windows Documents folder in `Tekken3`, and double-click `Setup.bat`. The installer checks Python,
-creates a local virtual environment, installs the converter dependencies, checks Godot 4.7,
+creates a local virtual environment, installs the converter dependencies, automatically installs or reuses standard Godot 4.8,
 tries to install missing dependencies via Windows Package Manager (winget), and automatically searches the Windows Documents/Tekken3 folder (including subfolders and redirected Documents) for your PlayStation disc image. CUE sheets take priority over raw tracks; then CHD/ISO and BIN/ECM. Known Tekken 3 names and Rev.1 filenames are preferred. The converter verifies the selected disc; unsupported or missing images produce an actionable error. FFmpeg is attempted but the converter can fall back for
 uncompressed media. CHD requires chdman on PATH. Extract compressed archives first; a MAME arcade-only ZIP cannot run this PlayStation-specific mod.
-If winget does not supply Godot 4.7, provide the path to a standard Godot 4.7 executable.
+Godot setup does not require winget or a manual executable path. Setup checks official releases for the newest stable 4.8 patch, reuses a compatible engine when found, or downloads the architecture-specific standard build (x64, x86 or ARM64), verifies its archive checksum and version, and stores it in `.tools/godot/`. If the release API is unavailable, it falls back to the pinned 4.8 stable release or a compatible cached installation. Existing Godot versions are not uninstalled. Python and FFmpeg may still use winget.
 The installer converts the disc, imports the Godot project, and creates four desktop shortcuts, then launches autonomous Arcade:
 
 - Tekken 3 Remake: the original game.
@@ -24,7 +24,7 @@ Do not move or delete the installation folder without rerunning setup. No admini
 access is requested by the scripts themselves; package installers may prompt for elevation.
 Keep your converted game assets private. Do not run multiple NEAT instances concurrently:
 they share the same checkpoint. Running Setup.bat again reconverts assets and refreshes shortcuts.
-It does not automatically download updates; pull main or extract a new source copy first.
+It does not automatically download updates; pull master or extract a new source copy first.
 
 ## Manual launch
 
@@ -93,7 +93,7 @@ training. A closed or reset unfinished match is evaluated again from its beginni
 
 ## Validation
 
-With Godot 4.7 installed and scripts imported:
+With Godot 4.8 installed and scripts imported:
 
 ```sh
 godot --headless --path remake --script res://tests/neat_smoke.gd
