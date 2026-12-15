@@ -23,8 +23,7 @@ func _init(seed_value: int, persistent: bool) -> void:
 	agent.arcade_training = true
 	rng.seed = seed_value ^ 0xACAD
 	# Older checkpoints already contain learned weights, but no curriculum history.
-	if agent.arcade_matches == 0 and not agent.engine.champion.is_empty():
-		agent.arcade_difficulty = clampf(0.15 + maxf(0.0, agent.engine.champion_score) / 1000.0, 0.15, 0.45)
+	agent.arcade_difficulty = agent.initial_arcade_difficulty()
 
 func _pulse(word: int) -> int:
 	return word if _pulse_frame % 12 == 0 else 0
