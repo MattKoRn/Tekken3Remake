@@ -91,7 +91,7 @@ func _initialize() -> void:
 	legacy["population"] = old_population
 	legacy["champion"] = old_genome.duplicate(true)
 	check(resumed.restore(legacy), "old checkpoint migrates")
-	check(resumed.cursor == 0 and resumed.best()["edges"] == old_genome["edges"], "old champion preserved and reevaluated")
+	check(resumed.cursor == 0 and (resumed.best()["edges"] as Dictionary) == (old_genome["edges"] as Dictionary), "old champion preserved and reevaluated")
 	var c := Population.new(987)
 	# Round trip through Godot's local, object-free binary format.
 	var serialized := var_to_bytes(a.snapshot())
@@ -331,8 +331,8 @@ func _check_fighter_context() -> void:
 		(previous["ranks"] as Dictionary).erase(Population.CONTEXT_BASE + i)
 	var restored := Population.new(456)
 	check(restored.restore(previous), "revision-2 checkpoint migrates")
-	check(restored.best()["edges"] == old_population[0]["edges"], "previous frozen champion unchanged")
+	check((restored.best()["edges"] as Dictionary) == (old_population[0]["edges"] as Dictionary), "previous frozen champion unchanged")
 	check(restored._has_context(restored.current()), "training population receives new context links")
-	check((restored.current()["edges"] as Dictionary)[0] == (old_population[0]["edges"] as Dictionary)[0], "original connection weight retained")
+	check(((restored.current()["edges"] as Dictionary)[0] as Array) == ((old_population[0]["edges"] as Dictionary)[0] as Array), "original connection weight retained")
 	var again := Population.new(789)
 	check(again.restore(restored.snapshot()) and again.snapshot() == restored.snapshot(), "new context persists in one checkpoint")
