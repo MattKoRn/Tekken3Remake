@@ -4,6 +4,7 @@ extends SceneTree
 const Value = preload("res://core/ai/neat_value.gd")
 const Loot = preload("res://app/neat_loot.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
+const LootView = preload("res://presentation/screens/neat_loot_view.gd")
 var failures := 0
 
 func check(condition: bool, message: String) -> void:
@@ -490,5 +491,25 @@ func _initialize() -> void:
 	check(Combat.loot_hit_cap(-100.0, 99) == -2.0 and Combat.loot_hit_cap(100.0, 99) == 44.0, "integer damage and heal caps")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
+	# Memory-only UI fixture: no real HUD assets, disk saves or neural agents.
+	var popup_fixture := Loot.new(999)
+	popup_fixture.pending = {"wins": 17}
+	var popup_host := Control.new()
+	var popup_view := LootView.new()
+	popup_host.add_child(popup_view)
+	popup_view.setup(null, null, popup_fixture)
+	check(popup_view.visible and not popup_fixture.pending.is_empty(), "offline popup starts open")
+	popup_view._process(120.0)
+	var toggle_key := InputEventKey.new()
+	toggle_key.pressed = true
+	toggle_key.keycode = KEY_U
+	popup_view.handle(toggle_key)
+	check(popup_view.visible and not popup_fixture.pending.is_empty(), "offline popup is not implicitly dismissed")
+	var continue_key := InputEventKey.new()
+	continue_key.pressed = true
+	continue_key.keycode = KEY_ENTER
+	check(popup_view.handle(continue_key), "offline continue input consumed")
+	check(not popup_view.visible and popup_fixture.pending.is_empty(), "manual continue acknowledges offline report")
+	popup_host.free()
 	print("NEAT loot smoke: %d failures" % failures)
 	quit(0 if failures == 0 else 1)
