@@ -197,3 +197,12 @@ and empty material banks skip upgrade scans. The equipment panel shows signed
 percentage comparisons for close power values and remaining materials to fusion;
 high-rarity notices pulse subtly. It does not construct a neural agent
 or open brain files. Close other game/training instances before updating.
+
+### Native CI and isolated Linux validation
+
+GitHub Actions runs both smoke suites on master pushes and pull requests using
+Godot 4.8 stable with a pinned archive SHA-256. The asset-free Linux helper
+`bash tools/test_neat_native.sh /path/to/godot` copies tracked source into a
+unique scratch project, isolates home and XDG directories, checks script errors
+and requires both success markers. It never opens or copies the normal brain
+or loot save directory. Windows Setup.bat continues to run both smoke tests.
