@@ -48,20 +48,75 @@ function Get-GodotArchitecture {
     }
 }
 
+function ConvertFrom-GodotVersionOutput([string]$Output) {
+    # Accept the version line even if a warning appears before or after it.
+    $match = [regex]::Match($Output, '(?im)^\s*(?:Godot(?: Engine)?\s+v?)?4\.8(?:\.(?<patch>\d+))?[.-]stable(?:[.\s]|$)[^\r\n]*')
+    if (-not $match.Success -or $match.Value -match '(?i)(?:[.\s_-])mono(?:[.\s_-]|$)') { return $null }
+    $patch = 0
+    if ($match.Groups['patch'].Success) { $patch = [int]$match.Groups['patch'].Value }
+    return [version]("4.8.$patch")
+}
+
+function Get-GodotConsole([string]$Path) {
+    $dir = Split-Path -Parent $Path
+    $stem = [IO.Path]::GetFileNameWithoutExtension($Path)
+    foreach ($suffix in @('_console.exe', '.console.exe')) {
+        $console = Join-Path $dir ($stem + $suffix)
+        if (Test-Path -LiteralPath $console -PathType Leaf) { return $console }
+    }
+    return $Path
+}
+
 function Get-GodotVersion([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    $console = Join-Path (Split-Path -Parent $Path) (([IO.Path]::GetFileNameWithoutExtension($Path)) + '_console.exe')
-    $versionCommand = $Path
-    if (Test-Path -LiteralPath $console) { $versionCommand = $console }
-    try {
-        $version = (& $versionCommand --version 2>$null | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0 -and $version -match '^4\.8(?:\.(\d+))?\.stable(?:\.|$)' -and $version -notmatch '(?i)\.mono(?:\.|$)') {
-            $patch = 0
-            if ($Matches[1]) { $patch = [int]$Matches[1] }
-            return [version]("4.8.$patch")
+    foreach ($command in (@((Get-GodotConsole $Path), $Path) | Select-Object -Unique)) {
+        $process = $null
+        try {
+            # Explicitly wait for the process and capture both streams, including
+            # output from Windows GUI executables and console wrappers.
+            $info = New-Object System.Diagnostics.ProcessStartInfo
+            $info.FileName = $command
+            $info.Arguments = '--version'
+            $info.WorkingDirectory = Split-Path -Parent $command
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            $process = [System.Diagnostics.Process]::Start($info)
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(20000)) {
+                $process.Kill()
+                Write-Warning "Godot version probe timed out: $command"
+                continue
+            }
+            if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) {
+                Write-Warning "Godot version probe output did not close: $command"
+                continue
+            }
+            $output = ($stdout.Result + [Environment]::NewLine + $stderr.Result).Trim()
+            $version = ConvertFrom-GodotVersionOutput $output
+            if ($process.ExitCode -eq 0 -and $null -ne $version) { return $version }
+            Write-Warning "Godot version probe: $command (exit $($process.ExitCode)): $output"
+        } catch {
+            Write-Warning ("Godot version probe failed for " + $command + ": " + $_.Exception.Message)
+        } finally {
+            if ($process) { $process.Dispose() }
         }
-    } catch { Write-Verbose "Unable to check $Path" }
+    }
     return $null
+}
+
+function Find-ExtractedGodot([string]$Directory, [string]$Name) {
+    # Official Windows ZIP layouts can contain a top-level directory.
+    $matchesFound = @(Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter $Name |
+        Where-Object { $_.Name -eq $Name })
+    if ($matchesFound.Count -ne 1) {
+        $found = @(Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter '*.exe' |
+            Select-Object -ExpandProperty FullName) -join '; '
+        throw "Expected exactly one $Name in the Godot archive; found $($matchesFound.Count). Executables: $found"
+    }
+    return $matchesFound[0].FullName
 }
 
 function Find-Godot([version]$Minimum) {
@@ -157,16 +212,18 @@ function Ensure-Godot {
         $actual = (Get-FileHash -LiteralPath $zip -Algorithm $algorithm).Hash
         if ($actual -ne $hash) { throw 'Godot archive checksum mismatch. Nothing was installed.' }
         Expand-Archive -LiteralPath $zip -DestinationPath $unpacked -Force
-        $exe = Join-Path $unpacked $exeName
+        $exe = Find-ExtractedGodot $unpacked $exeName
+        $relativeExe = $exe.Substring($unpacked.Length).TrimStart([char[]]@([char]92, [char]47))
+        Write-Host "Checking extracted Godot: $relativeExe"
         $v = Get-GodotVersion $exe
-        if ($null -eq $v -or $v -ne $minimum) { throw 'Downloaded Godot did not report the expected stable version.' }
+        if ($null -eq $v -or $v -ne $minimum) { throw "Downloaded Godot version check failed: expected $minimum, reported '$v'. See version probe output above." }
         # Never delete an existing installation. A broken directory is retained for diagnosis.
         if (Test-Path -LiteralPath $destination) {
             $destination = Join-Path $godotCache ("$tag-$arch-" + [Guid]::NewGuid().ToString('N'))
         }
         Move-Item -LiteralPath $unpacked -Destination $destination
         Write-Host "Installed Godot $v in $destination"
-        return (Join-Path $destination $exeName)
+        return (Join-Path $destination $relativeExe)
     } finally {
         if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Recurse -Force }
     }
@@ -234,12 +291,13 @@ try {
     & $venvPython (Join-Path $root 'tools\remake_import\convert.py') --image $image
     if ($LASTEXITCODE -ne 0) { throw 'Game data conversion failed. Check disc format and dependencies.' }
 
+    $godotConsole = Get-GodotConsole $godot
     Write-Host 'Importing assets and scripts in Godot...'
-    $process = Start-Process -FilePath $godot -ArgumentList @('--headless','--path',('"' + $project + '"'),'--editor','--import') -WorkingDirectory $root -Wait -PassThru
+    $process = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--editor','--import') -WorkingDirectory $root -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Godot import failed ($($process.ExitCode))." }
 
     Write-Host 'Running the NEAT engine smoke test...'
-    $test = Start-Process -FilePath $godot -ArgumentList @('--headless','--path',('"' + $project + '"'),'--script','res://tests/neat_smoke.gd') -WorkingDirectory $root -Wait -PassThru
+    $test = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--script','res://tests/neat_smoke.gd') -WorkingDirectory $root -Wait -PassThru
     if ($test.ExitCode -ne 0) { throw "NEAT smoke test failed ($($test.ExitCode)); shortcuts were not updated." }
 
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
