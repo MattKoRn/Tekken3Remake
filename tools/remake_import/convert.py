@@ -57,6 +57,7 @@ import usa
 from common import (CONVERTER_VERSION, DEFAULT_OUT, OUTPUT_MARKER, RELEASES, USA, DiscError, Output,
                     is_foreign_folder, log, open_discs)
 from disc_image import ImageError
+from disc_discovery import discover
 from layout import LayoutError
 from sources import Recorder
 
@@ -151,6 +152,8 @@ def main() -> int:
                         "the game from Japan Rev.1, else the original Japanese release, else USA; a USA "
                         "image with a Japanese one adds its English texts, move lists and text pictures. "
                         "Required unless --arcade is given")
+    parser.add_argument("--auto-image-dir", type=Path,
+                        help="recursively detect a supported Tekken 3 disc by contents, ignoring filenames")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--no-music", action="store_true", help="skip the music (XA and CD-DA, or the arcade's)")
     parser.add_argument("--no-movies", action="store_true", help="skip the movies (STR, or the arcade's attract movie)")
@@ -167,8 +170,10 @@ def main() -> int:
                         "from in VRAM, to this file (for tools/remake/texture_pack.py import-duckstation; "
                         "game data: keep it private)")
     args = parser.parse_args()
-    if not args.image and args.arcade is None:
-        parser.error("give --image, one per release, or --arcade")
+    if args.image and args.auto_image_dir is not None:
+        parser.error("choose --image or --auto-image-dir, not both")
+    if not args.image and args.auto_image_dir is None and args.arcade is None:
+        parser.error("give --image, --auto-image-dir, or --arcade")
     if args.music_parts and (args.no_music or args.arcade is None):
         log.warning("--music-parts has no effect: it splits the arcade's music, which needs --arcade and no --no-music")
 
@@ -184,15 +189,20 @@ def main() -> int:
                   args.texture_sources, args.out)
         return 1
 
-    if not args.image:
+    if not args.image and args.auto_image_dir is None:
         return convert_arcade_only(args)
 
     start = time.time()
     try:
-        discs = open_discs(args.image)
+        if args.auto_image_dir is not None:
+            from common import Disc
+            found = discover(args.auto_image_dir, Disc.open, (DiscError, ImageError, LayoutError))
+            discs = {found.release.key: found}
+        else:
+            discs = open_discs(args.image)
         source = next(discs[r.key] for r in RELEASES if r.key in discs)
         disc = source.canonical()
-    except (DiscError, ImageError, LayoutError) as e:
+    except (DiscError, ImageError, LayoutError, ValueError) as e:
         log.error("%s", e)
         return 1
     usa_disc = discs.get(USA.key)
