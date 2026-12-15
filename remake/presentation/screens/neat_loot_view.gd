@@ -9,6 +9,8 @@ var opponent_page := false
 var detail_page := false
 var selected_slot := 0
 var notice: Label
+var combat_panel: ColorRect
+var combat_labels: Array[Label] = []
 var notice_serial := 0
 var notice_start := 0
 const NOTICE_MS := 3200
@@ -46,6 +48,22 @@ func setup(hud_data: HudData, backdrop: Texture2D, model: Loot) -> void:
 	notice.offset_bottom = 52.0
 	notice.z_index = 20
 	notice.hide()
+	combat_panel = ColorRect.new()
+	combat_panel.name = "NEATCombatNumbers"
+	combat_panel.color = Color(0.025, 0.045, 0.075, 0.82)
+	combat_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	combat_panel.z_index = 19
+	get_parent().add_child(combat_panel)
+	for side in 2:
+		var item := Label.new()
+		item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		item.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		item.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		item.clip_text = true
+		item.add_theme_color_override("font_color", ACCENT if side == 0 else GOLD)
+		combat_panel.add_child(item)
+		combat_labels.append(item)
+	combat_panel.hide()
 	notice_serial = loot.notification_serial
 	visible = not loot.pending.is_empty()
 	if visible:
@@ -71,6 +89,38 @@ func _process(_delta: float) -> void:
 	notice.offset_top = 12.0 - 16.0 * (1.0 - fade)
 	notice.offset_bottom = notice.offset_top + 40.0
 	notice.show()
+
+## Actual fixed-point HP converted to the game's ordinary damage units.
+static func hp_text(amount: int) -> String:
+	return "%.1f" % (float(amount) / 65536.0)
+
+func update_combat(f: FightState, active: bool, frame: Rect2) -> void:
+	if not is_instance_valid(combat_panel):
+		return
+	if not active or visible or not frame.has_area() or f == null or f.loot_attack.size() != 2 or f.fighters.size() < 2:
+		combat_panel.hide()
+		return
+	var font_size := clampi(roundi(frame.size.y * 0.021), 10, 20)
+	var panel_height := float(font_size * 5 + 8)
+	var panel_width := minf(frame.size.x * 0.90, 950.0)
+	combat_panel.position = Vector2(frame.position.x + (frame.size.x - panel_width) * 0.5, frame.end.y - panel_height - 8.0)
+	combat_panel.size = Vector2(panel_width, panel_height)
+	for i in 2:
+		var fighter := f.fighters[i]
+		var hit := "Last hit: --"
+		if f.loot_hit_count[i] > 0:
+			hit = ("CRITICAL  -" if f.loot_last_critical[i] != 0 else "Last hit: -") + hp_text(f.loot_last_hit[i])
+		var item := combat_labels[i]
+		item.text = "%s  HP %s / %s\n%s\nTaken %s  |  Healed +%s\nCritical hits dealt: %d" % ["NEAT" if i == 0 else "COM", hp_text(fighter.health), hp_text(fighter.health_max), hit, hp_text(f.loot_damage_total[i]), hp_text(f.loot_heal_total[i]), f.loot_critical_hits[i]]
+		item.position = Vector2(float(i) * panel_width * 0.5 + 4.0, 0.0)
+		item.size = Vector2(maxf(1.0, panel_width * 0.5 - 8.0), panel_height)
+		var fit := font_size
+		var font: Font = ThemeDB.fallback_font
+		for line_text: String in item.text.split("\n"):
+			while fit > 1 and font.get_string_size(line_text, HORIZONTAL_ALIGNMENT_LEFT, -1, fit).x > item.size.x:
+				fit -= 1
+		item.add_theme_font_size_override("font_size", fit)
+	combat_panel.show()
 
 func toggle() -> void:
 	if not loot.pending.is_empty():
@@ -196,7 +246,7 @@ func _draw_equipment() -> void:
 	var tiers := loot.enemy_rarity if opponent_page else loot.gear_rarity
 	var masks := loot.enemy_bonus if opponent_page else loot.gear_bonus
 	var sets := loot.enemy_set if opponent_page else loot.gear_set
-	_header("NEAT / UPGRADES", "Boss equipment" if opponent_page and loot.boss else ("Opponent gear" if opponent_page else "Your equipment"), "Average power: " + Loot.format_power(Loot.mean_power(items)))
+	_header("NEAT / UPGRADES", "Boss equipment" if opponent_page and loot.boss else ("Opponent gear" if opponent_page else "Your equipment"), "Gear: " + Loot.format_power(Loot.mean_power(items)) + " / Stage %d" % (loot.encounter_stage + 1))
 	_label("SLOT / AFFINITY", 30, 87, 180, 15, 10, MUTED)
 	_label("POWER", 222, 87, 114, 15, 10, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	for i in Loot.SLOTS.size():
@@ -230,13 +280,17 @@ func _draw_equipment() -> void:
 	_label("AFFIX %d/7: " % names.size() + ("NONE" if names.is_empty() else " / ".join(PackedStringArray(names))), 31, 281, 305, 14, 10, INK)
 	for bit in Loot.BONUS_NAMES.size():
 		fill(32 + bit * 44, 298, 40, 2, RARITY_COLORS[tiers[selected_slot]] if masks[selected_slot] & (1 << bit) else Color(0.20, 0.25, 0.32))
-	var stat := Loot.profile(items, affinities, masks, sets)
-	_pair("HP", Loot.format_power(stat[0]), 308, 24, 156)
-	_pair("ATK", Loot.format_power(stat[1]), 308, 188, 156)
-	_pair("DEF", Loot.format_power(stat[2]), 326, 24, 156)
-	_pair("REGEN", Loot.format_power(stat[3]), 326, 188, 156)
-	_pair("CRIT", Loot.format_power(stat[4]), 344, 24, 156)
-	_pair("CHANCE / DRAIN", "%d%% / %d%%" % [roundi((0.05 + stat[5]) * 100), roundi(stat[6] * 100)], 344, 188, 156)
+	# Show combat-effective modifiers, not astronomical stored item power.
+	var stat := loot.effective_profile(opponent_page)
+	var opposing := loot.effective_profile(not opponent_page)
+	var attack_ratio := Combat.loot_ratio(stat[1], opposing[2])
+	var critical_ratio := Combat.loot_ratio(stat[1], opposing[2], 0.176091259 + stat[4])
+	_pair("MAX HP", "%.2fx" % stat[0], 308, 24, 156)
+	_pair("ATK VS", "%.2fx" % pow(10.0, attack_ratio), 308, 188, 156)
+	_pair("ARMOUR", "%+.1f%%" % ((1.0 - pow(10.0, -stat[2])) * 100.0), 326, 24, 156)
+	_pair("REGEN/S", "%.2f%%" % (Loot.regen_fraction(stat[3]) * 6000.0), 326, 188, 156)
+	_pair("CRIT HIT", "%.2fx" % pow(10.0, critical_ratio - attack_ratio), 344, 24, 156)
+	_pair("CRIT / DRAIN", "%d%% / %d%%" % [roundi((0.05 + stat[5]) * 100), roundi(stat[6] * 100)], 344, 188, 156)
 	var counts := Loot.set_counts(sets)
 	_label("SETS: IRON %s   FURY %s   SPIRIT %s" % [_set_progress(counts[0]), _set_progress(counts[1]), _set_progress(counts[2])], 24, 362, 320, 15, 10, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	var cost := loot.craft_cost(selected_slot)
