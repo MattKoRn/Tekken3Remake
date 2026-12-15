@@ -7,13 +7,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Two linked projects:
 
 1. **Research into Tekken 3 (PlayStation)** — `docs/research/` documents every format and all game logic; `tools/research/` holds verified Python ports of the game's routines and the harnesses that prove them against the original code.
-2. **A remake in Godot 4.7 (typed GDScript only)** — `remake/`, planned in `docs/remake-plan.md` (milestones M0–M6, architecture, decisions, bug policy). Gameplay must match the original frame for frame; visuals may be modernised.
+2. **A remake in Godot 4.8 (typed GDScript only)** — `remake/`, planned in `docs/remake-plan.md` (milestones M0–M6, architecture, decisions, bug policy). Gameplay must match the original frame for frame; visuals may be modernised.
 
 Japan Rev.1 is the baseline: every address in the code and docs is its own. The game can be converted from any one release (Japan Rev.1, the original Japanese SLPS-01300, or USA): the others' executable and overlays are rebased onto Rev.1's layout first. A USA disc next to a Japanese one adds the English texts (one unified interface: Japan's structure, USA wording where it exists).
 
 ## Commands
 
-The root `Makefile` wraps everything (`make help`). `GODOT` may point at the Godot 4.7 binary (default: `/Applications/Godot.app/...`, else `godot`).
+The root `Makefile` wraps everything (`make help`). `GODOT` may point at the Godot 4.8 binary (default: `/Applications/Godot.app/...`, else `godot`).
 
 ```sh
 make convert            # disc → remake/imported/ (python3 tools/remake_import/convert.py; CONVERT_ARGS='--image X.cue [--image Y.cue] ... [--arcade tekken3.zip]', one image per release, required; `--arcade` adds the arcade stages, character models, effect flipbooks and fight music from MAME's set)
