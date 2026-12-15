@@ -2,9 +2,9 @@
 
 ## Optional NEAT mod
 
-On the `main` branch, put your own PlayStation disc image in `Documents/Tekken3`, then double-click `Setup.bat` on Windows to install prerequisites, detect and convert the disc automatically, create desktop shortcuts and start autonomous NEAT Arcade training. See [NEAT installation and development](docs/neat.md) for training, adaptive difficulty, saved populations and smoke tests.
+On the `master` branch, put your own PlayStation disc image in `Documents/Tekken3`, then double-click `Setup.bat` on Windows to install prerequisites (including the latest stable Godot 4.8 patch), detect and convert the disc automatically, create desktop shortcuts and start autonomous NEAT Arcade training. See [NEAT installation and development](docs/neat.md) for training, adaptive difficulty, saved populations and smoke tests.
 
-A remake of **Tekken 3** for the PlayStation, built in [Godot 4.7](https://godotengine.org) from a
+A remake of **Tekken 3** for the PlayStation, built in [Godot 4.8](https://godotengine.org) from a
 study of the original game.
 
 The fights, the CPU, the modes, the unlocks and the screen flow are rebuilt from the original
@@ -78,7 +78,7 @@ Additions of the remake:
   python3 -m pip install numpy pillow xxhash
   ```
 
-- **Godot 4.7** (standard build, not .NET). On macOS the Makefile finds
+- **Godot 4.8** (standard build, not .NET). On macOS the Makefile finds
   `/Applications/Godot.app`; elsewhere put `godot` on the `PATH` or set `GODOT=/path/to/godot`.
   - To make builds, also install Godot's export templates (Editor → Manage Export Templates).
   - Android builds also need the Android SDK and a JDK set up in Godot's editor settings.
@@ -108,7 +108,7 @@ make import     # let Godot import the converted pictures and sounds (once)
 make run        # play
 ```
 
-To run from the editor instead, open the `remake/` folder in Godot 4.7 and press Play.
+To run from the editor instead, open the `remake/` folder in Godot 4.8 and press Play.
 
 `make help` lists every command. The images and options of the conversion go through `CONVERT_ARGS`:
 
