@@ -3,7 +3,9 @@ extends RefCounted
 ## uses a frozen champion and adjusts reaction speed/noise only between matches.
 
 const Population = preload("res://core/ai/neat_population.gd")
-const SAVE := "user://neat_population_v2.dat"
+const SAVE_NAME := "neat_population_v2.dat"
+const LEGACY_SAVE_NAME := "neat_population.dat"
+var save_path := ""
 const VERSION := 2
 # Relative 1=forward, 2=back. These are physical pad words, not injected moves.
 # Multiple entries are executed in order; a final output evolves each phase's duration.
@@ -65,7 +67,56 @@ func _init(train: bool, seed_value: int, save_enabled: bool) -> void:
 	engine = Population.new(seed_value)
 	_rng.seed = seed_value ^ 0x51A7
 	if persistent:
-		_load()
+		var directory := save_directory()
+		if directory.is_empty() or not migrate_saves(directory, OS.get_user_data_dir()):
+			Log.error("NEAT: Documents/Tekken3 could not be prepared; persistence disabled")
+			persistent = false
+		else:
+			save_path = directory.path_join(SAVE_NAME)
+			_load()
+			Log.info("NEAT checkpoint: " + save_path)
+
+## Setup supplies the exact Windows known-folder path (including OneDrive).
+## Manual launches use Godot's OS Documents lookup.
+static func save_directory() -> String:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--neat-save-dir="):
+			var directory := arg.trim_prefix("--neat-save-dir=").simplify_path()
+			return directory if directory.is_absolute_path() else ""
+	var documents := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+	return documents.path_join("Tekken3") if not documents.is_empty() else ""
+
+## Migrate both historical checkpoint generations without replacing a newer
+## Documents save. Leave originals as archival copies, and mark migration once
+## so deliberately resetting a Documents checkpoint never resurrects an old one.
+static func migrate_saves(directory: String, old_directory: String) -> bool:
+	if DirAccess.make_dir_recursive_absolute(directory) != OK:
+		return false
+	var marker := directory.path_join(".neat_migrated")
+	if FileAccess.file_exists(marker):
+		return true
+	for name: String in [SAVE_NAME, LEGACY_SAVE_NAME]:
+		var target := directory.path_join(name)
+		if FileAccess.file_exists(target) or FileAccess.file_exists(target + ".bak"):
+			continue
+		# Copy the primary and its backup without overwriting existing Documents data.
+		for suffix: String in ["", ".bak"]:
+			var source := old_directory.path_join(name + suffix)
+			if FileAccess.file_exists(source):
+				var pending := target + suffix + ".migration.tmp"
+				if DirAccess.copy_absolute(source, pending) != OK:
+					return false
+				if DirAccess.rename_absolute(pending, target + suffix) != OK:
+					return false
+				Log.info("NEAT: copied legacy checkpoint to " + target + suffix)
+	var file := FileAccess.open(marker, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string("Documents checkpoint migration complete")
+	file.flush()
+	var ok := file.get_error() == OK
+	file.close()
+	return ok
 
 func begin_match() -> void:
 	frames = 0
@@ -294,15 +345,15 @@ func _read(path: String) -> bool:
 	return true
 
 func _load() -> void:
-	if _read(SAVE):
+	if _read(save_path):
 		return
-	if _read(SAVE + ".bak"):
+	if _read(save_path + ".bak"):
 		Log.warning("NEAT: recovered backup checkpoint")
-	elif FileAccess.file_exists(SAVE):
+	elif FileAccess.file_exists(save_path):
 		Log.warning("NEAT: checkpoint invalid; starting new population")
 
 func _save() -> void:
-	var temp := SAVE + ".tmp"
+	var temp := save_path + ".tmp"
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
 		Log.warning("NEAT: could not open checkpoint")
@@ -316,12 +367,12 @@ func _save() -> void:
 	if err != OK:
 		Log.warning("NEAT: checkpoint write failed")
 		return
-	var path := ProjectSettings.globalize_path(SAVE)
-	var backup := ProjectSettings.globalize_path(SAVE + ".bak")
+	var path := ProjectSettings.globalize_path(save_path)
+	var backup := ProjectSettings.globalize_path(save_path + ".bak")
 	var pending := ProjectSettings.globalize_path(temp)
-	if FileAccess.file_exists(SAVE):
+	if FileAccess.file_exists(save_path):
 		# Keep a known valid backup rather than replacing it with a corrupt primary.
-		var primary := FileAccess.open(SAVE, FileAccess.READ)
+		var primary := FileAccess.open(save_path, FileAccess.READ)
 		var prior: Variant = null
 		if primary != null and primary.get_length() <= 16 * 1024 * 1024:
 			prior = primary.get_var(false)

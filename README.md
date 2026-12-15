@@ -2,7 +2,7 @@
 
 ## Optional NEAT mod
 
-On the `master` branch, put your own PlayStation disc image in `Documents/Tekken3`, then double-click `Setup.bat` on Windows to install prerequisites (including the latest stable Godot 4.8 patch), detect and convert the disc automatically, create desktop shortcuts and start autonomous NEAT Arcade training. See [NEAT installation and development](docs/neat.md) for training, adaptive difficulty, saved populations and smoke tests.
+On the `master` branch, put your own PlayStation disc image in `Documents/Tekken3`, then double-click `Setup.bat` on Windows to install prerequisites (including the latest stable Godot 4.8 patch), detect and convert the disc automatically, create two desktop shortcuts (visible Arcade Auto-Play and Headless Auto-Play) and start autonomous NEAT Arcade training. Neural checkpoints are stored in Documents/Tekken3. See [NEAT installation and development](docs/neat.md) for training, adaptive difficulty, saved populations and smoke tests.
 
 A remake of **Tekken 3** for the PlayStation, built in [Godot 4.8](https://godotengine.org) from a
 study of the original game.

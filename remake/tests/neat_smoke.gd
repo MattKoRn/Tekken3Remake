@@ -13,6 +13,9 @@ func check(condition: bool, message: String) -> void:
 func _initialize() -> void:
 	var headless := load("res://app/neat_headless.gd") as GDScript
 	check(headless != null and headless.can_instantiate(), "headless entry point compiles")
+	var arcade_headless := load("res://app/neat_arcade_headless.gd") as GDScript
+	check(arcade_headless != null and arcade_headless.can_instantiate(), "headless Arcade entry point compiles")
+	_check_save_migration()
 	_check_controller()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
@@ -107,3 +110,28 @@ func _check_controller() -> void:
 	fight.fight_clock += 1
 	agent.observe(fight)
 	check(agent.score > 12.0, "damage and counter-hit rewarded")
+
+func _check_save_migration() -> void:
+	var base := OS.get_user_data_dir().path_join("neat_migration_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var old := base.path_join("old")
+	var target := base.path_join("documents")
+	check(DirAccess.make_dir_recursive_absolute(old) == OK, "migration fixture directory")
+	var legacy := old.path_join(Opponent.SAVE_NAME)
+	var file := FileAccess.open(legacy, FileAccess.WRITE)
+	if file == null:
+		check(false, "migration fixture file")
+		return
+	file.store_string("legacy fixture")
+	file.close()
+	check(Opponent.migrate_saves(target, old), "legacy migration")
+	var migrated := target.path_join(Opponent.SAVE_NAME)
+	check(FileAccess.get_file_as_string(migrated) == "legacy fixture", "checkpoint copied to new directory")
+	check(FileAccess.file_exists(legacy), "original retained")
+	DirAccess.remove_absolute(migrated)
+	check(Opponent.migrate_saves(target, old), "migration is idempotent")
+	check(not FileAccess.file_exists(migrated), "intentional reset does not resurrect old save")
+	DirAccess.remove_absolute(target.path_join(".neat_migrated"))
+	DirAccess.remove_absolute(legacy)
+	DirAccess.remove_absolute(target)
+	DirAccess.remove_absolute(old)
+	DirAccess.remove_absolute(base)

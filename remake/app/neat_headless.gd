@@ -93,7 +93,10 @@ func _read(path: String) -> Variant:
 	return file.get_var(false)
 
 func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Array[float]:
-	var job := ProjectSettings.globalize_path("user://neat_job_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var directory := Opponent.save_directory()
+	if directory.is_empty() or DirAccess.make_dir_recursive_absolute(directory) != OK:
+		return []
+	var job := directory.path_join("neat_job_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
 	if not _write(job, {"engine": agent.engine.snapshot(), "seed": seed_value, "count": count, "workers": workers}):
 		return []
 	var pids: Array[int] = []

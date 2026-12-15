@@ -249,169 +249,7 @@ function Test-ConvertedAssets([string]$Imported, [int]$Version) {
     try {
         $manifest = Get-Content -LiteralPath (Join-Path $Imported 'manifest.json') -Raw | ConvertFrom-Json
         if ($manifest.converter_version -ne $Version -or $manifest.source -notin @('jp_rev1','jp_orig','usa') -or
-            $manifest.groups.core -ne $true -or $manifest.source_image_sha256 -notmatch '^[0-9a-fA-F]{64}
-    $cases = @(
-        @{ Text = '4.8.stable.official.123abc'; Expected = '4.8.0' },
-        @{ Text = "WARNING: startup message`n4.8.1.stable.official.123abc"; Expected = '4.8.1' },
-        @{ Text = 'Godot Engine v4.8-stable'; Expected = '4.8.0' },
-        @{ Text = '4.8.0.stable.official.123abc'; Expected = '4.8.0' },
-        @{ Text = '4.8.beta1.official.123abc'; Expected = '' },
-        @{ Text = '4.7.stable.official.123abc'; Expected = '' },
-        @{ Text = '4.8.stable.mono.official.123abc'; Expected = '' },
-        @{ Text = ''; Expected = '' }
-    )
-    foreach ($case in $cases) {
-        $actual = [string](ConvertFrom-GodotVersionOutput $case.Text)
-        if ($actual -ne $case.Expected) { throw "Version regression: '$($case.Text)' returned '$actual', expected '$($case.Expected)'" }
-    }
-    $temp = Join-Path ([IO.Path]::GetTempPath()) ('tekken-godot-test-' + [Guid]::NewGuid().ToString('N'))
-    try {
-        $nested = Join-Path $temp 'nested folder'
-        New-Item -ItemType Directory -Path $nested -Force | Out-Null
-        $name = 'Godot_v4.8-stable_win64.exe'
-        $exe = Join-Path $nested $name
-        $console = Join-Path $nested 'Godot_v4.8-stable_win64_console.exe'
-        New-Item -ItemType File -Path $exe, $console | Out-Null
-        if ((Find-ExtractedGodot $temp $name) -ne $exe) { throw 'Nested archive regression' }
-        if ((Get-GodotConsole $exe) -ne $console) { throw 'Console wrapper regression' }
-    } finally {
-        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
-    }
-    # Cache regression fixtures require neither a ROM nor Godot.
-    $temp = Join-Path ([IO.Path]::GetTempPath()) ('tekken-cache-test-' + [Guid]::NewGuid().ToString('N'))
-    try {
-        $fakeProject = Join-Path $temp 'remake'
-        $fakeCache = Join-Path $fakeProject '.godot'
-        $fakeEngine = Join-Path $temp 'godot.exe'
-        New-Item -ItemType Directory -Path (Join-Path $fakeCache 'editor'), (Join-Path $fakeCache 'imported') -Force | Out-Null
-        Set-Content -LiteralPath $fakeEngine -Value 'engine'
-        $fakeScript = Join-Path $fakeProject 'example.gd'
-        Set-Content -LiteralPath $fakeScript -Value 'extends Node'
-        Set-Content -LiteralPath (Join-Path $fakeCache 'global_script_class_cache.cfg') -Value 'class cache'
-        Set-Content -LiteralPath (Join-Path $fakeCache 'imported\fixture.ctex') -Value 'cache'
-        Set-Content -LiteralPath (Join-Path $fakeCache 'editor\filesystem_cache10') -Value 'index'
-        $inputs = Get-ImportInputs $fakeProject $fakeEngine
-        if (-not (Test-ImportCurrent $fakeProject $inputs)) { throw 'Existing import adoption regression' }
-        $key = Join-Path $fakeCache 'tekken_setup_import.key'
-        Write-SetupKey $key $inputs.Key
-        if (-not (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine))) { throw 'Unchanged import regression' }
-        Add-Content -LiteralPath $fakeScript -Value '# changed'
-        if (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine)) { throw 'Changed script did not invalidate import' }
-        Remove-Item -LiteralPath (Join-Path $fakeCache 'global_script_class_cache.cfg')
-        if (Test-ImportCurrent $fakeProject $inputs) { throw 'Missing cache accepted' }
-        if (Test-ConvertedAssets (Join-Path $fakeProject 'imported') 4) { throw 'Missing conversion accepted' }
-    } finally {
-        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
-    }
-    Write-Host 'Godot installer and incremental cache regression checks passed.'
-    exit 0
-}
-
-try {
-    Write-Host '=== Tekken 3 NEAT setup ==='
-    if (-not (Test-Path -LiteralPath (Join-Path $project 'project.godot'))) {
-        throw 'Extract or clone the complete master branch before running Setup.bat.'
-    }
-    $assetVersion = Get-ConverterVersion $project
-    $imported = Join-Path $project 'imported'
-    $converted = $false
-    if (-not $ForceConvert -and (Test-ConvertedAssets $imported $assetVersion)) {
-        Write-Host 'Existing PlayStation conversion is valid; skipping ROM extraction and conversion.'
-    } else {
-        Write-Host 'Conversion missing, incomplete, outdated or explicitly requested.'
-        $venv = Join-Path $root '.venv'
-        $venvPython = Join-Path $venv 'Scripts\python.exe'
-        if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
-            $python = Find-Python
-            if (-not $python) { Install-Package 'Python.Python.3.12'; $python = Find-Python }
-            if (-not $python) { throw 'Python 3.10+ was not found. Install Python 3.12 and rerun setup.' }
-            & $python -m venv $venv
-            if ($LASTEXITCODE -ne 0) { throw 'Could not create Python virtual environment.' }
-        }
-        & $venvPython -c 'import numpy, PIL, xxhash'
-        if ($LASTEXITCODE -ne 0) {
-            & $venvPython -m pip install numpy pillow xxhash
-            if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
-        }
-        if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
-            try { Install-Package 'Gyan.FFmpeg' } catch { Write-Warning 'FFmpeg unavailable; converter can use fallback formats for uncompressed source media.' }
-        }
-        $documents = [Environment]::GetFolderPath('MyDocuments')
-        $romFolder = Join-Path $documents 'Tekken3'
-        Write-Host "Looking for your Tekken 3 PlayStation image in $romFolder"
-        if (-not (Test-Path -LiteralPath $romFolder -PathType Container)) {
-            New-Item -ItemType Directory -Path $romFolder -Force | Out-Null
-            throw "Put your own Tekken 3 PlayStation image (.cue preferred, with its tracks) in $romFolder and run Setup.bat again."
-        }
-        & $venvPython (Join-Path $root 'tools\remake_import\convert.py') --auto-image-dir $romFolder
-        if ($LASTEXITCODE -ne 0 -or -not (Test-ConvertedAssets $imported $assetVersion)) {
-            throw 'Game data conversion failed or required core assets are missing. Check disc format and dependencies.'
-        }
-        $converted = $true
-    }
-
-    $godot = Ensure-Godot
-    $godotConsole = Get-GodotConsole $godot
-    $inputs = Get-ImportInputs $project $godot
-    $importKey = Join-Path $project '.godot\tekken_setup_import.key'
-    $testKey = Join-Path $project '.godot\tekken_setup_smoke.key'
-    $didImport = $false
-    if ($ForceImport -or $converted -or -not (Test-ImportCurrent $project $inputs)) {
-        Write-Host 'Importing changed or missing assets and scripts in Godot...'
-        foreach ($keyFile in @($importKey,$testKey)) {
-            if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
-        }
-        $process = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--editor','--import') -WorkingDirectory $root -Wait -PassThru
-        if ($process.ExitCode -ne 0 -or -not (Get-ImportCache $project)) { throw "Godot import failed or cache is incomplete ($($process.ExitCode))." }
-        $didImport = $true
-        $inputs = Get-ImportInputs $project $godot
-    } else {
-        Write-Host 'Godot import cache is current; skipping editor import.'
-    }
-    Write-SetupKey $importKey $inputs.Key
-
-    $tested = $false
-    if (-not $didImport -and (Test-Path -LiteralPath $testKey -PathType Leaf)) {
-        $tested = ((Get-Content -LiteralPath $testKey -Raw).Trim() -eq $inputs.Key)
-    }
-    if (-not $tested) {
-        Write-Host 'Running the NEAT engine smoke test for this project version...'
-        $test = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--script','res://tests/neat_smoke.gd') -WorkingDirectory $root -Wait -PassThru
-        if ($test.ExitCode -ne 0) { throw "NEAT smoke test failed ($($test.ExitCode)); shortcuts were not updated." }
-        Write-SetupKey $testKey $inputs.Key
-    } else {
-        Write-Host 'NEAT smoke test already passed for these inputs; skipping.'
-    }
-
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-    $shell = New-Object -ComObject WScript.Shell
-    $links = @(
-        @{ Name = 'Tekken 3 Remake'; Args = '' },
-        @{ Name = 'Tekken 3 NEAT'; Args = '-- --neat-arcade' },
-        @{ Name = 'Tekken 3 NEAT Champion Challenge'; Args = '-- --fight --neat' },
-        @{ Name = 'Tekken 3 NEAT Training'; Args = '-- --fight --neat-train' },
-        @{ Name = 'Tekken 3 NEAT Headless Training'; Args = '--headless --script res://app/neat_headless.gd -- --workers=1'; Console = $true },
-        @{ Name = 'Tekken 3 NEAT Headless Parallel Training'; Args = '--headless --script res://app/neat_headless.gd -- --workers=4'; Console = $true }
-    )
-    foreach ($link in $links) {
-        $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
-        $shortcut.TargetPath = if ($link.Console) { $godotConsole } else { $godot }
-        $shortcut.Arguments = ('--path "' + $project + '" ' + $link.Args).Trim()
-        $shortcut.WorkingDirectory = $project
-        $shortcut.IconLocation = $godot + ',0'
-        $shortcut.Save()
-    }
-    Write-Host 'Setup complete. Desktop shortcuts refreshed, including Tekken 3 NEAT Headless Training.'
-    if (-not $NoLaunch) {
-        Write-Host 'Starting autonomous NEAT Arcade...'
-        Start-Process -FilePath $godot -ArgumentList @('--path', ('"' + $project + '"'), '--', '--neat-arcade') -WorkingDirectory $project
-    }
-    exit 0
-} catch {
-    Write-Host ("SETUP FAILED: " + $_.Exception.Message) -ForegroundColor Red
-    exit 1
-}
-) { return $false }
+            $manifest.groups.core -ne $true -or $manifest.source_image_sha256 -notmatch '^[0-9a-fA-F]{64}$') { return $false }
         $required = @('tables\fight.json','tables\fighter.json','tables\pose.json','tables\camera.json','tables\ai.json','tables\flow.json','texture_index.json')
         foreach ($bank in (@(0..20) + @(99))) {
             $name = 'motion\divmot{0:D2}' -f $bank
@@ -516,7 +354,33 @@ if ($SelfTest) {
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
     }
-    Write-Host 'Godot installer regression checks passed.'
+    # Cache regression fixtures require neither a ROM nor Godot.
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('tekken-cache-test-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        $fakeProject = Join-Path $temp 'remake'
+        $fakeCache = Join-Path $fakeProject '.godot'
+        $fakeEngine = Join-Path $temp 'godot.exe'
+        New-Item -ItemType Directory -Path (Join-Path $fakeCache 'editor'), (Join-Path $fakeCache 'imported') -Force | Out-Null
+        Set-Content -LiteralPath $fakeEngine -Value 'engine'
+        $fakeScript = Join-Path $fakeProject 'example.gd'
+        Set-Content -LiteralPath $fakeScript -Value 'extends Node'
+        Set-Content -LiteralPath (Join-Path $fakeCache 'global_script_class_cache.cfg') -Value 'class cache'
+        Set-Content -LiteralPath (Join-Path $fakeCache 'imported\fixture.ctex') -Value 'cache'
+        Set-Content -LiteralPath (Join-Path $fakeCache 'editor\filesystem_cache10') -Value 'index'
+        $inputs = Get-ImportInputs $fakeProject $fakeEngine
+        if (-not (Test-ImportCurrent $fakeProject $inputs)) { throw 'Existing import adoption regression' }
+        $key = Join-Path $fakeCache 'tekken_setup_import.key'
+        Write-SetupKey $key $inputs.Key
+        if (-not (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine))) { throw 'Unchanged import regression' }
+        Add-Content -LiteralPath $fakeScript -Value '# changed'
+        if (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine)) { throw 'Changed script did not invalidate import' }
+        Remove-Item -LiteralPath (Join-Path $fakeCache 'global_script_class_cache.cfg')
+        if (Test-ImportCurrent $fakeProject $inputs) { throw 'Missing cache accepted' }
+        if (Test-ConvertedAssets (Join-Path $fakeProject 'imported') 4) { throw 'Missing conversion accepted' }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+    }
+    Write-Host 'Godot installer and incremental cache regression checks passed.'
     exit 0
 }
 
@@ -525,54 +389,87 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $project 'project.godot'))) {
         throw 'Extract or clone the complete master branch before running Setup.bat.'
     }
-    $python = Find-Python
-    if (-not $python) { Install-Package 'Python.Python.3.12'; $python = Find-Python }
-    if (-not $python) { throw 'Python 3.10+ was not found. Install Python 3.12 and rerun setup.' }
-    $venv = Join-Path $root '.venv'
-    $venvPython = Join-Path $venv 'Scripts\python.exe'
-    if (-not (Test-Path -LiteralPath $venvPython)) {
-        & $python -m venv $venv
-        if ($LASTEXITCODE -ne 0) { throw 'Could not create Python virtual environment.' }
+    $documents = [Environment]::GetFolderPath('MyDocuments')
+    if (-not $documents) { throw 'Could not locate your Windows Documents folder.' }
+    $saveFolder = Join-Path $documents 'Tekken3'
+    New-Item -ItemType Directory -Path $saveFolder -Force | Out-Null
+    Write-Host "NEAT saves: $saveFolder"
+    $assetVersion = Get-ConverterVersion $project
+    $imported = Join-Path $project 'imported'
+    $converted = $false
+    if (-not $ForceConvert -and (Test-ConvertedAssets $imported $assetVersion)) {
+        Write-Host 'Existing PlayStation conversion is valid; skipping ROM extraction and conversion.'
+    } else {
+        Write-Host 'Conversion missing, incomplete, outdated or explicitly requested.'
+        $venv = Join-Path $root '.venv'
+        $venvPython = Join-Path $venv 'Scripts\python.exe'
+        if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+            $python = Find-Python
+            if (-not $python) { Install-Package 'Python.Python.3.12'; $python = Find-Python }
+            if (-not $python) { throw 'Python 3.10+ was not found. Install Python 3.12 and rerun setup.' }
+            & $python -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create Python virtual environment.' }
+        }
+        & $venvPython -c 'import numpy, PIL, xxhash'
+        if ($LASTEXITCODE -ne 0) {
+            & $venvPython -m pip install numpy pillow xxhash
+            if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
+        }
+        if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            try { Install-Package 'Gyan.FFmpeg' } catch { Write-Warning 'FFmpeg unavailable; converter can use fallback formats for uncompressed source media.' }
+        }
+        $romFolder = $saveFolder
+        Write-Host "Looking for your Tekken 3 PlayStation image in $romFolder"
+        if (-not (Test-Path -LiteralPath $romFolder -PathType Container)) {
+            New-Item -ItemType Directory -Path $romFolder -Force | Out-Null
+            throw "Put your own Tekken 3 PlayStation image (.cue preferred, with its tracks) in $romFolder and run Setup.bat again."
+        }
+        & $venvPython (Join-Path $root 'tools\remake_import\convert.py') --auto-image-dir $romFolder
+        if ($LASTEXITCODE -ne 0 -or -not (Test-ConvertedAssets $imported $assetVersion)) {
+            throw 'Game data conversion failed or required core assets are missing. Check disc format and dependencies.'
+        }
+        $converted = $true
     }
-    & $venvPython -m pip install numpy pillow xxhash
-    if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
 
     $godot = Ensure-Godot
-
-    if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
-        try { Install-Package 'Gyan.FFmpeg' } catch { Write-Warning 'FFmpeg unavailable; converter can use fallback formats for uncompressed source media.' }
-    }
-
-    # Use the Windows known-folder API, including redirected/OneDrive Documents.
-    $documents = [Environment]::GetFolderPath('MyDocuments')
-    $romFolder = Join-Path $documents 'Tekken3'
-    Write-Host "Looking for your Tekken 3 PlayStation image in $romFolder"
-    if (-not (Test-Path -LiteralPath $romFolder -PathType Container)) {
-        New-Item -ItemType Directory -Path $romFolder -Force | Out-Null
-        throw "Put your own Tekken 3 PlayStation image (.cue preferred, with its tracks) in $romFolder and run Setup.bat again."
-    }
-    # Pass the folder as a single argument. The converter detects the actual
-    # game and release, regardless of filename, case, spaces or Unicode.
-    & $venvPython (Join-Path $root 'tools\remake_import\convert.py') --auto-image-dir $romFolder
-    if ($LASTEXITCODE -ne 0) { throw 'Game data conversion failed. Check disc format and dependencies.' }
-
     $godotConsole = Get-GodotConsole $godot
-    Write-Host 'Importing assets and scripts in Godot...'
-    $process = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--editor','--import') -WorkingDirectory $root -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "Godot import failed ($($process.ExitCode))." }
+    $inputs = Get-ImportInputs $project $godot
+    $importKey = Join-Path $project '.godot\tekken_setup_import.key'
+    $testKey = Join-Path $project '.godot\tekken_setup_smoke.key'
+    $didImport = $false
+    if ($ForceImport -or $converted -or -not (Test-ImportCurrent $project $inputs)) {
+        Write-Host 'Importing changed or missing assets and scripts in Godot...'
+        foreach ($keyFile in @($importKey,$testKey)) {
+            if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
+        }
+        $process = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--editor','--import') -WorkingDirectory $root -Wait -PassThru
+        if ($process.ExitCode -ne 0 -or -not (Get-ImportCache $project)) { throw "Godot import failed or cache is incomplete ($($process.ExitCode))." }
+        $didImport = $true
+        $inputs = Get-ImportInputs $project $godot
+    } else {
+        Write-Host 'Godot import cache is current; skipping editor import.'
+    }
+    Write-SetupKey $importKey $inputs.Key
 
-    Write-Host 'Running the NEAT engine smoke test...'
-    $test = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--script','res://tests/neat_smoke.gd') -WorkingDirectory $root -Wait -PassThru
-    if ($test.ExitCode -ne 0) { throw "NEAT smoke test failed ($($test.ExitCode)); shortcuts were not updated." }
+    $tested = $false
+    if (-not $didImport -and (Test-Path -LiteralPath $testKey -PathType Leaf)) {
+        $tested = ((Get-Content -LiteralPath $testKey -Raw).Trim() -eq $inputs.Key)
+    }
+    if (-not $tested) {
+        Write-Host 'Running the NEAT engine smoke test for this project version...'
+        $test = Start-Process -FilePath $godotConsole -ArgumentList @('--headless','--path',('"' + $project + '"'),'--script','res://tests/neat_smoke.gd') -WorkingDirectory $root -Wait -PassThru
+        if ($test.ExitCode -ne 0) { throw "NEAT smoke test failed ($($test.ExitCode)); shortcuts were not updated." }
+        Write-SetupKey $testKey $inputs.Key
+    } else {
+        Write-Host 'NEAT smoke test already passed for these inputs; skipping.'
+    }
 
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $shell = New-Object -ComObject WScript.Shell
+    $saveArgument = '"--neat-save-dir=' + $saveFolder + '"'
     $links = @(
-        @{ Name = 'Tekken 3 Remake'; Args = '' },
-        @{ Name = 'Tekken 3 NEAT'; Args = '-- --neat-arcade' },
-        @{ Name = 'Tekken 3 NEAT Champion Challenge'; Args = '-- --fight --neat' },
-        @{ Name = 'Tekken 3 NEAT Training'; Args = '-- --fight --neat-train' },
-        @{ Name = 'Tekken 3 NEAT Headless Training'; Args = '--headless --script res://app/neat_headless.gd -- --workers=1'; Console = $true }
+        @{ Name = 'Tekken 3 NEAT Arcade Auto-Play'; Args = ('-- --neat-arcade ' + $saveArgument); Console = $false },
+        @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Args = ('--headless --script res://app/neat_arcade_headless.gd -- ' + $saveArgument); Console = $true }
     )
     foreach ($link in $links) {
         $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
@@ -582,8 +479,22 @@ try {
         $shortcut.IconLocation = $godot + ',0'
         $shortcut.Save()
     }
-    Write-Host 'Setup complete. Starting autonomous NEAT Arcade...'
-    Start-Process -FilePath $godot -ArgumentList @('--path', ('"' + $project + '"'), '--', '--neat-arcade') -WorkingDirectory $project
+    # Remove only old shortcuts created for this installation, not links belonging
+    # to another copy of the project or unrelated desktop items.
+    foreach ($oldName in @('Tekken 3 Remake','Tekken 3 NEAT','Tekken 3 NEAT Champion Challenge','Tekken 3 NEAT Training','Tekken 3 NEAT Headless Training','Tekken 3 NEAT Headless Parallel Training')) {
+        $oldPath = Join-Path $desktop ($oldName + '.lnk')
+        if (Test-Path -LiteralPath $oldPath -PathType Leaf) {
+            $oldLink = $shell.CreateShortcut($oldPath)
+            if ($oldLink.WorkingDirectory.TrimEnd('\','/') -eq $project.TrimEnd('\','/')) {
+                Remove-Item -LiteralPath $oldPath -Force
+            }
+        }
+    }
+    Write-Host 'Setup complete. Arcade Auto-Play and Headless Auto-Play shortcuts refreshed.'
+    if (-not $NoLaunch) {
+        Write-Host 'Starting autonomous NEAT Arcade...'
+        Start-Process -FilePath $godot -ArgumentList @('--path', ('"' + $project + '"'), '--', '--neat-arcade', $saveArgument) -WorkingDirectory $project
+    }
     exit 0
 } catch {
     Write-Host ("SETUP FAILED: " + $_.Exception.Message) -ForegroundColor Red

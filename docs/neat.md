@@ -12,15 +12,12 @@ creates a local virtual environment, installs the converter dependencies, automa
 tries to install missing dependencies via Windows Package Manager (winget), and automatically searches the Windows Documents/Tekken3 folder (including subfolders and redirected Documents) for your PlayStation disc image. Any filename is accepted, with case-insensitive CUE, CHD, ISO, BIN or ECM extensions. The converter probes disc contents, not names, in that format order and continues past unrelated games, broken CUE sheets and unreadable images. It uses the first supported Tekken 3 disc (Japan Rev.1, Japan original or USA), with deterministic path ordering within each format. Keep CUE track references valid when renaming files. Unsupported or missing images produce an actionable error. FFmpeg is attempted but the converter can fall back for
 uncompressed media. CHD requires chdman on PATH. Extract compressed archives first; a MAME arcade-only ZIP cannot run this PlayStation-specific mod.
 Godot setup does not require winget or a manual executable path. Setup checks official releases for the newest stable 4.8 patch, reuses a compatible engine when found, or downloads the architecture-specific standard build (x64, x86 or ARM64), verifies its archive checksum and version, and stores it in `.tools/godot/`. If the release API is unavailable, it falls back to the pinned 4.8 stable release or a compatible cached installation. Existing Godot versions are not uninstalled. Python and FFmpeg may still use winget.
-The installer reuses a compatible completed PlayStation conversion and current Godot import cache, or creates them when needed. It creates six desktop shortcuts, then launches autonomous Arcade:
+The installer reuses a compatible completed PlayStation conversion and current Godot import cache, or creates them when needed. It creates exactly two desktop shortcuts for this installation:
 
-- Tekken 3 Remake: the original game.
-- Tekken 3 NEAT: autonomous Arcade runs with random fighters and adaptive original COM.
-- Tekken 3 NEAT Champion Challenge: human player 1 versus the NEAT champion, adaptive difficulty.
-- Tekken 3 NEAT Training: original CPU on player 1 versus the evolving population on player 2,
-  automatically starting the next match. Close the window to stop.
-- Tekken 3 NEAT Headless Training: render-free VS training in a console, one worker (close it to stop).
-- Tekken 3 NEAT Headless Parallel Training: render-free VS training with up to four workers (CPU-bounded).
+- Tekken 3 NEAT Arcade Auto-Play: visible autonomous Arcade with random fighters and adaptive original COM.
+- Tekken 3 NEAT Headless Auto-Play: the same autonomous Arcade ladder without graphics or sound presentation, running as fast as the CPU permits. Close the console to stop.
+
+Old installer-generated shortcuts for this installation are removed. Original game, VS and champion modes remain accessible via manual launch commands.
 
 Do not move or delete the installation folder without rerunning setup. No administrator
 access is requested by the scripts themselves; package installers may prompt for elevation.
@@ -40,6 +37,18 @@ godot --path remake -- --neat-arcade
 The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run selects a random fighter from the unlocked roster (all available in this isolated training session), avoiding the previous pick where possible. One fighter stays for the whole run. It continues twice per lost stage, then allows Game Over and starts a new run. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently.
 
 The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the new version-2 population. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
+
+### Headless Arcade autoplay
+
+```sh
+godot --headless --path remake --script res://app/neat_arcade_headless.gd
+godot --headless --path remake --script res://app/neat_arcade_headless.gd -- --matches=10 --seed=123
+```
+
+This runs the same Arcade controller and game flow, including the ladder, continues, character
+selection and adaptive CPU. It uses a single sequential simulation because ladder progression and
+curriculum are stateful. The separate parallel VS trainer remains available manually below.
+Both Arcade modes share a checkpoint. Never run them concurrently.
 
 ### Original VS training and champion challenge
 
@@ -98,13 +107,19 @@ initial genome is used instead. This does not guarantee a strong or balanced opp
 
 ## Persistent memory
 
-A versioned, object-free Godot binary checkpoint `user://neat_population_v2.dat` contains population,
-innovations, topology ranks, champion, generation, cursor, random state and adaptive difficulty.
-It is written after completed matches via a temporary file; the previous valid checkpoint is
-retained as `.bak`. Invalid/missing primary data attempts backup recovery. On Windows the
-default user data folder is `%APPDATA%\Godot\app_userdata\Tekken 3 Remake\`.
-Version 1 checkpoints (neat_population.dat and its backup) are deliberately left untouched: the expanded input/output schema and new fitness scale start a new population rather than comparing incompatible scores. To reset version 2 permanently, close the game and move both version-2 checkpoint files away. To resume, relaunch
-training. A closed or reset unfinished match is evaluated again from its beginning.
+A versioned, object-free Godot binary checkpoint `Documents/Tekken3/neat_population_v2.dat`
+contains population, innovations, topology ranks, champion, generation, cursor, RNG and
+adaptive difficulty. Its backup and temporary write file are in the same folder. Setup passes
+the Windows known Documents path (including redirected Documents); direct launches use the OS
+Documents directory. Parallel VS job snapshots and results are also stored there.
+
+On first persistent launch, legacy checkpoints (both v1 and v2, primary and backup) are copied
+from the old Godot user data directory if no corresponding Documents checkpoint exists.
+Existing Documents saves are never overwritten by migration. Originals are retained for safety;
+a migration marker prevents old saves from being resurrected after an intentional reset.
+Version 1 is archived only and is not compatible with version 2. To reset, close all NEAT modes
+and move the Documents v2 primary and backup away, leaving the migration marker.
+A closed or reset unfinished match is evaluated again from its beginning.
 
 ## Validation
 
