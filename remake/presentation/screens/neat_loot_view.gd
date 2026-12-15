@@ -284,7 +284,7 @@ func _draw_equipment() -> void:
 	var stat := loot.effective_profile(opponent_page)
 	var opposing := loot.effective_profile(not opponent_page)
 	var attack_ratio := Combat.loot_ratio(stat[1], opposing[2])
-	var critical_ratio := Combat.loot_ratio(stat[1], opposing[2], 0.176091259 + stat[4])
+	var critical_ratio := Combat.loot_ratio(stat[1], opposing[2], Combat.loot_critical_bonus(stat[4]))
 	_pair("MAX HP", "%.2fx" % stat[0], 308, 24, 156)
 	_pair("ATK VS", "%.2fx" % pow(10.0, attack_ratio), 308, 188, 156)
 	_pair("ARMOUR", "%+.1f%%" % ((1.0 - pow(10.0, -stat[2])) * 100.0), 326, 24, 156)
