@@ -455,10 +455,16 @@ static func combat_log(raw: float) -> float:
 		return 0.0
 	if not is_finite(raw):
 		return MAX_COMBAT_LOG
-	return minf(MAX_COMBAT_LOG, 2.0 * log10(1.0 + raw))
+	# Smooth diminishing returns instead of a hard early plateau.
+	var growth := 2.0 * log10(1.0 + raw)
+	return MAX_COMBAT_LOG * (1.0 - 1.0 / (1.0 + growth))
 
 static func hp_multiplier(raw: float) -> float:
-	return minf(MAX_HP_MULTIPLIER, pow(10.0, combat_log(raw)))
+	if is_nan(raw) or raw <= 0.0:
+		return 1.0
+	if not is_finite(raw):
+		return MAX_HP_MULTIPLIER
+	return 1.0 + (MAX_HP_MULTIPLIER - 1.0) * (1.0 - 1.0 / (1.0 + raw))
 
 static func scaled_health(base: int, raw: float) -> int:
 	if base <= 0:
