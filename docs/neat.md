@@ -12,10 +12,15 @@ creates a local virtual environment, installs the converter dependencies, automa
 tries to install missing dependencies via Windows Package Manager (winget), and automatically searches the Windows Documents/Tekken3 folder (including subfolders and redirected Documents) for your PlayStation disc image. Any filename is accepted, with case-insensitive CUE, CHD, ISO, BIN or ECM extensions. The converter probes disc contents, not names, in that format order and continues past unrelated games, broken CUE sheets and unreadable images. It uses the first supported Tekken 3 disc (Japan Rev.1, Japan original or USA), with deterministic path ordering within each format. Keep CUE track references valid when renaming files. Unsupported or missing images produce an actionable error. FFmpeg is attempted but the converter can fall back for
 uncompressed media. CHD requires chdman on PATH. Extract compressed archives first; a MAME arcade-only ZIP cannot run this PlayStation-specific mod.
 Godot setup does not require winget or a manual executable path. Setup checks official releases for the newest stable 4.8 patch, reuses a compatible engine when found, or downloads the architecture-specific standard build (x64, x86 or ARM64), verifies its archive checksum and version, and stores it in `.tools/godot/`. If the release API is unavailable, it falls back to the pinned 4.8 stable release or a compatible cached installation. Existing Godot versions are not uninstalled. Python and FFmpeg may still use winget.
-The installer reuses a compatible completed PlayStation conversion and current Godot import cache, or creates them when needed. It creates exactly two desktop shortcuts for this installation:
+The installer reuses a compatible completed PlayStation conversion and current Godot import cache, or creates them when needed. It creates four desktop shortcuts for this installation:
 
 - Tekken 3 NEAT Arcade Auto-Play: visible autonomous Arcade with random fighters and adaptive original COM.
-- Tekken 3 NEAT Headless Auto-Play: the same autonomous Arcade ladder without graphics or sound presentation, running at normal 60 Hz gameplay speed (no acceleration). Close the console to stop.
+- Tekken 3 NEAT Headless Auto-Play: the same autonomous Arcade ladder without graphics or sound presentation, running at normal 60 Hz gameplay speed (no acceleration). Use Stop Training to stop.
+
+- Tekken 3 NEAT Competitive Training: background VS training.
+- Tekken 3 NEAT Stop Training: requests a normal exit, preserving completed matches. Competitive mode finishes its current match or batch before stopping.
+
+All runtime shortcuts launch with a hidden Windows supervisor; only graphical Arcade displays a game window. Errors use a dialog and logs. To run setup without a console, double-click `Setup.vbs`; use `Setup.bat` for visible diagnostics.
 
 Old installer-generated shortcuts for this installation are removed. Original game, VS and champion modes remain accessible via manual launch commands.
 
@@ -26,7 +31,7 @@ they share the same checkpoint. Running Setup.bat again refreshes shortcuts with
 
 ## Setup troubleshooting
 
-Setup launches the actual Godot executable directly for imports and smoke tests, using a compatibility renderer and the project working directory. Version detection, imports and headless launching use the real engine, bypassing broken Windows console wrappers (including CreateProcess error 193). The headless shortcut opens a PowerShell console and keeps its log in Documents/Tekken3/neat_logs. Complete engine, stdout and stderr logs are retained in `.tools/setup-logs/`; the installer prints their paths. It does not mark a failed import or smoke test as successful. Existing converted game data is retained when import fails.
+Setup launches the actual Godot executable directly for imports and smoke tests, using a compatibility renderer and the project working directory. Version detection, imports and headless launching use the real engine, bypassing broken Windows console wrappers (including CreateProcess error 193). The shortcuts use Windows Script Host to start a hidden PowerShell supervisor. Engine logs and launcher transcripts are retained in Documents/Tekken3/neat_logs. Complete engine, stdout and stderr logs are retained in `.tools/setup-logs/`; the installer prints their paths. It does not mark a failed import or smoke test as successful. Existing converted game data is retained when import fails.
 
 ## Manual launch
 
