@@ -851,6 +851,16 @@ static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> fl
 	var bonus := 0.0 if is_nan(critical) else clampf(critical, 0.0, 0.75)
 	return clampf(clampf(base, -1.20, 1.20) + bonus, -1.20, 1.50)
 
+## Disjoint extra rolls retain the deterministic 5% base sequence.
+static func loot_critical_roll(roll: int, bonus_chance: float) -> bool:
+	var normalized := posmod(roll, 100)
+	var chance := clampf(bonus_chance, 0.0, 0.45) if is_finite(bonus_chance) else 0.0
+	var bonus_roll := normalized - normalized / 20 - 1
+	return normalized % 20 == 0 or bonus_roll < roundi(chance * 100.0)
+
+static func loot_critical_bonus(power: float) -> float:
+	return minf(0.75, 0.176091259 + (maxf(0.0, power) if is_finite(power) else 0.0))
+
 static func loot_hit_cap(scaled: float, maximum: int) -> float:
 	if is_nan(scaled) or maximum <= 0:
 		return 0.0
@@ -902,13 +912,9 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 				# Preserve the original 5% sequence and add disjoint deterministic bonus rolls.
 				var roll := posmod(posmod(fight.vblank, 100) * 37 + opp.index * 13 + f.index * 7, 100)
 				var bonus_chance := fight.loot_critical_chance[opp.index] if fight.loot_critical_chance.size() == 2 else 0.0
-				if not is_finite(bonus_chance):
-					bonus_chance = 0.0
-				var bonus_roll := roll - roll / 20 - 1
-				if slot.guarded == 0 and slot.damage > 0 and opp.index == 1 - f.index and (roll % 20 == 0 or bonus_roll < roundi(clampf(bonus_chance, 0.0, 0.45) * 100.0)):
-					critical_bonus = 0.176091259
-					if fight.loot_critical.size() == 2:
-						critical_bonus += maxf(0.0, fight.loot_critical[opp.index])
+				if slot.guarded == 0 and slot.damage > 0 and opp.index == 1 - f.index and loot_critical_roll(roll, bonus_chance):
+					var power := fight.loot_critical[opp.index] if fight.loot_critical.size() == 2 else 0.0
+					critical_bonus = loot_critical_bonus(power)
 					critical_hits += 1
 				var ratio := loot_ratio(fight.loot_attack[opp.index], fight.loot_guard[f.index], critical_bonus)
 				var hit_damage := loot_damage(slot.damage, f.health, ratio)
