@@ -249,6 +249,13 @@ static func _health(f: FighterState) -> float:
 static func _combat(f: FightState) -> bool:
 	return f.round_state == RoundState.FIGHT and f.pause_shown == 0 and f.paused_player == 0 and f.replay_playing == 0 and f.freeze == 0 and f.no_damage == 0
 
+## Keep the curriculum query inside the controller so callers never need to
+## resolve members through two preloaded script types.
+func initial_arcade_difficulty() -> float:
+	if arcade_matches == 0 and not engine.champion.is_empty():
+		return clampf(0.15 + maxf(0.0, engine.champion_score) / 1000.0, 0.15, 0.45)
+	return arcade_difficulty
+
 func _policy() -> Dictionary:
 	return policy_override if not policy_override.is_empty() else (engine.current() if training else engine.best())
 
@@ -258,7 +265,9 @@ func pad(f: FightState) -> int:
 		# Pauses and hit freezes must not consume a macro or recurrent decision.
 		return 0
 	if _seen_round != f.rounds_played:
-		var balance := f.fighters[side].round_wins - f.fighters[1 - side].round_wins
+		var own: FighterState = f.fighters[side]
+		var rival: FighterState = f.fighters[1 - side]
+		var balance: int = int(own.round_wins) - int(rival.round_wins)
 		var mix := Value.number(_policy().get("reward_mix", 0.0))
 		var carried: Dictionary = {}
 		if _seen_round >= 0 and mix > 0.0:
@@ -604,8 +613,11 @@ func _load() -> void:
 		return
 	if _read(save_path + ".bak"):
 		Log.warning("NEAT: recovered backup checkpoint")
-	elif FileAccess.file_exists(save_path):
-		Log.warning("NEAT: checkpoint invalid; starting new population")
+	elif FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak"):
+		# Never replace an existing checkpoint with a fresh population just
+		# because this version cannot read it.
+		persistent = false
+		Log.error("NEAT: existing checkpoint could not be loaded; saving disabled to preserve brain files")
 
 func _save() -> void:
 	var temp := save_path + ".tmp"
