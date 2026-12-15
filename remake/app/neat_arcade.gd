@@ -204,17 +204,17 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 						_apply_com(g)
 						if not _live:
 							agent.begin_match()
-							loot.new_enemy()
+							loot.new_enemy(g.region.fight_index)
+							loot.reset_combat_totals(g.fight)
 							active_match_steps = 0
 							reset_health_monitor()
-							loot.apply_profile(g.fight)
 							_live = true
 						# Reapply on round starts, including True Ogre fresh fight state.
 						if watchdog_sub != g.sub or _last_load != g.sim.loads or g.fight.loot_attack.size() != 2:
 							loot.apply_profile(g.fight)
 						if _last_load != g.sim.loads:
 							_last_load = g.sim.loads
-							Log.info("NEAT Arcade: stage %d, COM group %d level %d" % [g.region.fight_index + 1, _group, _level])
+							Log.info("NEAT Arcade: stage %d, COM group %d level %d | equipped %s vs enemy %s | HP %d/%d" % [g.region.fight_index + 1, _group, _level, Loot.format_power(Loot.mean_power(loot.gear)), Loot.format_power(Loot.mean_power(loot.enemy)), g.fight.fighters[0].health_max, g.fight.fighters[1].health_max])
 					MatchFlow.Sub.FIGHT:
 						_was_fight = _live
 						if _live and g.fight.round_state == RoundState.FIGHT:
@@ -236,6 +236,11 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 						word = _pulse(PadState.START)
 	# Use the standard physical pad mapping; the automated session has its own fresh card.
 	return PackedInt32Array([word, 0])
+
+## Refresh after manual crafting in a paused equipment window without refilling HP.
+func refresh_loot_profile(g: GameFlow) -> void:
+	if _live and g.state == GameFlow.State.FIGHT and g.region.mode == GameMode.ARCADE and g.sub == MatchFlow.Sub.FIGHT:
+		loot.apply_profile(g.fight)
 
 func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 	var completed := false
