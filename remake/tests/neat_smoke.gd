@@ -342,11 +342,13 @@ func _check_advanced_neat() -> void:
 	var p := Population.new(912)
 	check(p.peer_for(0).is_empty(), "CPU anchor has no neural peer")
 	var peer := p.peer_for(1)
-	check(not peer.is_empty() and peer["edges"] != p.current()["edges"], "self-play chooses a different genome")
+	var peer_edges: Dictionary = peer.get("edges", {}) as Dictionary
+	var current_edges: Dictionary = p.current()["edges"] as Dictionary
+	check(not peer.is_empty() and peer_edges != current_edges, "self-play chooses a different genome")
 	var stable := p.peer_for(1)
 	p.champion = p.current().duplicate(true)
 	check(p.peer_for(1) == stable, "peer choice independent of changing champion")
-	peer["edges"].clear()
+	peer_edges.clear()
 	check(not (p.peer_for(1)["edges"] as Dictionary).is_empty(), "peer graph is isolated")
 	var own := FighterState.new()
 	var enemy := FighterState.new()
@@ -373,6 +375,9 @@ func _check_advanced_neat() -> void:
 		r["peer"] = i % Trial.MATCHES != 0
 		check(p.record_trial(r), "mixed curriculum trial accepted")
 	check(p.curriculum > start and p.curriculum_count == 0, "CPU wins increase curriculum only at generation boundary")
-	check(not p.archive.is_empty() and p.peer_for(2) == p.archive[p.generation % p.archive.size()], "historical peer sampled")
+	check(not p.archive.is_empty(), "historical archive populated")
+	if not p.archive.is_empty():
+		var historical_peer: Dictionary = p.archive[p.generation % p.archive.size()]
+		check(p.peer_for(2) == historical_peer, "historical peer sampled")
 	var resumed := Population.new(7)
 	check(resumed.restore(p.snapshot()) and resumed.snapshot() == p.snapshot(), "advanced state round trip")
