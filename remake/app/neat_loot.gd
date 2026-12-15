@@ -23,8 +23,13 @@ const EQUIP_MARGIN := 0.004
 var reward_summary := ""
 const STRATEGIES: Array[String] = ["BALANCED", "ASSAULT", "GUARD", "SUSTAIN"]
 const STRATEGY_MATCHES := 40
-const REGEN_PER_FRAME := 0.00025
-const MAX_DRAIN := 0.15
+const REGEN_PER_FRAME := 0.0008 # 4.8% maximum HP per second at 60 Hz.
+const MAX_DRAIN := 0.30
+const MAX_CRIT_BONUS_CHANCE := 0.45
+const MAX_HP_MULTIPLIER := 4.0
+const MAX_COMBAT_LOG := 1.5
+const MAX_FIXED_HP := 0x07FFFFFF
+var encounter_stage := 0
 const DIVINE_CRAFT_FACTOR := 1.25
 const OFFLINE_CANDIDATES := 3
 var boss_matches := 0
@@ -286,9 +291,9 @@ static func profile(items: PackedFloat64Array, affinities: PackedInt32Array, bon
 				if bit < 5:
 					result[bit] += log10(1.08)
 				elif bit == 5:
-					result[5] += 0.025
+					result[5] += 0.04
 				else:
-					result[6] += 0.025
+					result[6] += 0.04
 	var counts := set_counts(sets)
 	for kind in counts.size():
 		var bonus := 0.0
@@ -309,7 +314,7 @@ static func profile(items: PackedFloat64Array, affinities: PackedInt32Array, bon
 				result[3] += bonus
 				if bonus > 0.0:
 					result[6] += bonus * 0.2
-	result[5] = minf(result[5], 0.30)
+	result[5] = minf(result[5], MAX_CRIT_BONUS_CHANCE)
 	result[6] = minf(result[6], MAX_DRAIN)
 	return result
 
@@ -340,7 +345,7 @@ func preferred_affix(mask: int) -> int:
 	for bit in order:
 		if (mask & (1 << bit)) != 0:
 			continue
-		if (bit == 5 and current[5] >= 0.30) or (bit == 6 and current[6] >= MAX_DRAIN):
+		if (bit == 5 and current[5] >= MAX_CRIT_BONUS_CHANCE) or (bit == 6 and current[6] >= MAX_DRAIN):
 			continue
 		return bit
 	return -1
@@ -411,14 +416,25 @@ func roll_player_set(slot: int, tier: int) -> int:
 	var target := preferred_set(slot)
 	return target if target >= 0 and rng.randf() < SET_BIAS else rolled
 
-func new_enemy() -> void:
-	# Scale each slot against its counterpart, not the strongest slot in the mean.
+## Encounter power depends on Arcade stage and slow career progression, NOT
+## the player's equipped gear. Old stages remain easier after upgrades.
+static func stage_power(stage: int, wins: int) -> float:
+	var career := minf(0.45, 0.15 * log10(1.0 + float(maxi(0, wins)) / 50.0))
+	return float(clampi(stage, 0, 9)) * 0.10 + career
+
+func new_enemy(stage: int = 0) -> void:
+	encounter_stage = clampi(stage, 0, 9)
 	boss = rng.randf() < boss_chance()
 	encounter_scale = boss_scale() if boss else 1.0
+	var baseline := stage_power(encounter_stage, live_wins)
+	if boss:
+		baseline += 0.18 + log10(encounter_scale)
+	if encounter_stage >= 8:
+		baseline += 0.12
 	for i in SLOTS.size():
-		var factor := rng.randf_range(1.00, 1.23) * encounter_scale if boss else rng.randf_range(0.70, 1.05) * (0.90 + recent_win_rate * 0.20)
-		enemy[i] = gear[i] + log10(factor)
-		enemy_affix[i] = gear_affix[i]
+		var factor := rng.randf_range(0.85, 1.12)
+		enemy[i] = maxf(0.0, baseline + log10(factor))
+		enemy_affix[i] = rng.randi_range(0, AFFINITIES.size() - 1)
 		enemy_rarity[i] = maxi(3, roll_rarity()) if boss else roll_rarity()
 		enemy_bonus[i] = roll_bonus(enemy_rarity[i])
 		enemy_set[i] = roll_set(enemy_rarity[i])
@@ -432,40 +448,88 @@ func boss_scale() -> float:
 func combat_assist() -> float:
 	return clampf((0.5 - recent_win_rate) * 0.20, -0.10, 0.10)
 
+## Convert the unbounded stored log power to a bounded, monotonic combat
+## modifier. No stored item values are changed; very large saves remain finite.
+static func combat_log(raw: float) -> float:
+	if is_nan(raw) or raw <= 0.0:
+		return 0.0
+	if not is_finite(raw):
+		return MAX_COMBAT_LOG
+	return minf(MAX_COMBAT_LOG, 2.0 * log10(1.0 + raw))
+
+static func hp_multiplier(raw: float) -> float:
+	return minf(MAX_HP_MULTIPLIER, pow(10.0, combat_log(raw)))
+
+static func scaled_health(base: int, raw: float) -> int:
+	if base <= 0:
+		return 0
+	# Preserve unusual original maxima rather than lowering them.
+	return maxi(base, roundi(minf(float(MAX_FIXED_HP), float(base) * hp_multiplier(raw))))
+
+static func resize_health(current: int, previous_max: int, next_max: int) -> int:
+	if current <= 0 or previous_max <= 0 or next_max <= 0:
+		return 0
+	return clampi(roundi(float(next_max) * clampf(float(current) / float(previous_max), 0.0, 1.0)), 1, next_max)
+
+## Effective values used by the simulator and the equipment screen.
+## HP is a real maximum-health multiplier; defence is independent of HP.
+func effective_profile(opponent: bool = false) -> PackedFloat64Array:
+	var raw := profile(enemy, enemy_affix, enemy_bonus, enemy_set) if opponent else profile(gear, gear_affix, gear_bonus, gear_set)
+	var result := PackedFloat64Array([hp_multiplier(raw[0]), combat_log(raw[1]), combat_log(raw[2]), combat_log(raw[3]), combat_log(raw[4]), raw[5], raw[6]])
+	if opponent:
+		var assist := combat_assist() * (0.5 if boss else 1.0)
+		result[1] -= assist
+		result[2] -= assist
+	return result
+
+func reset_combat_totals(f: FightState) -> void:
+	f.loot_damage_total.fill(0)
+	f.loot_heal_total.fill(0)
+	f.loot_critical_hits.fill(0)
+	f.loot_last_hit.fill(0)
+	f.loot_last_critical.fill(0)
+	f.loot_hit_count.fill(0)
+
 func apply_profile(f: FightState) -> void:
-	var a := profile(gear, gear_affix, gear_bonus, gear_set)
-	var b := profile(enemy, enemy_affix, enemy_bonus, enemy_set)
-	# Keep enemy bonus rolls from overwhelming a specialized player build.
-	# Clamp relative logarithmic multipliers; absolute player gear is unchanged.
-	for i in range(5):
-		b[i] = clampf(b[i], a[i] - 0.25, a[i] + (0.08 + 0.16 * boss_win_rate if boss else 0.08))
-	var assist := combat_assist() * (0.5 if boss else 1.0)
-	f.loot_attack = PackedFloat64Array([a[1], b[1] - assist])
-	f.loot_guard = PackedFloat64Array([a[0] * 0.5 + a[2] * 0.5, b[0] * 0.5 + b[2] * 0.5 - assist])
+	if f.fighters.size() < 2:
+		return
+	var a := effective_profile()
+	var b := effective_profile(true)
+	if f.loot_base_health.size() != 2:
+		f.loot_base_health = PackedInt64Array([f.fighters[0].health_max, f.fighters[1].health_max])
+	for i in 2:
+		var fighter := f.fighters[i]
+		var base := f.loot_base_health[i]
+		var multiplier := a[0] if i == 0 else b[0]
+		var next_max := maxi(base, roundi(minf(float(MAX_FIXED_HP), float(base) * multiplier)))
+		if next_max > 0 and fighter.health_max != next_max:
+			fighter.health = resize_health(fighter.health, fighter.health_max, next_max)
+			fighter.health_max = next_max
+	f.loot_attack = PackedFloat64Array([a[1], b[1]])
+	f.loot_guard = PackedFloat64Array([a[2], b[2]])
 	f.loot_critical = PackedFloat64Array([a[4], b[4]])
 	f.loot_regen = PackedFloat64Array([a[3], b[3]])
 	f.loot_critical_chance = PackedFloat64Array([a[5], b[5]])
 	f.loot_lifesteal = PackedFloat64Array([a[6], b[6]])
 
 func regenerate(f: FightState) -> void:
-	if f.round_state != RoundState.FIGHT or f.paused_player != 0 or f.loot_regen.size() != 2 or f.loot_attack.size() != 2 or f.fighters.size() < 2:
+	if f.round_state != RoundState.FIGHT or f.paused_player != 0 or f.loot_regen.size() != 2 or f.fighters.size() < 2:
 		return
 	for i in 2:
 		var fighter := f.fighters[i]
 		if fighter.health <= 0 or fighter.health >= fighter.health_max:
 			continue
-		# Subtract the neutral multiplier, and normalize against the opponent's power.
-		var relative := f.loot_regen[i] - f.loot_attack[1 - i]
-		if relative <= 0.0:
-			continue
-		var fraction := regen_fraction(relative)
+		# Regeneration is a property of your gear, not the enemy's attack.
+		var fraction := regen_fraction(f.loot_regen[i])
 		var missing := fighter.health_max - fighter.health
-		fighter.health += floori(minf(float(missing), float(fighter.health_max) * fraction))
+		var healed := floori(minf(float(missing), float(fighter.health_max) * fraction))
+		fighter.health += healed
+		f.loot_heal_total[i] += healed
 
 static func regen_fraction(relative: float) -> float:
 	if is_nan(relative) or relative <= 0.0:
 		return 0.0
-	return minf(REGEN_PER_FRAME, (pow(10.0, minf(relative, 2.0)) - 1.0) / 30000.0)
+	return minf(REGEN_PER_FRAME, (pow(10.0, minf(relative, 2.0)) - 1.0) / 10000.0)
 
 ## Always keep exactly one best item per slot. Inferior rolls never accumulate.
 func score(power: float, affinity: int) -> float:
