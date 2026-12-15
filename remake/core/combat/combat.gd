@@ -841,25 +841,28 @@ static func loot_damage(raw: int, health: int, log_ratio: float) -> float:
 static func loot_heal(damage: int, max_health: int, rate: float) -> int:
 	if damage <= 0 or max_health <= 0 or not is_finite(rate):
 		return 0
-	return floori(minf(float(max_health) * 0.06, float(damage) * clampf(rate, 0.0, 0.30)))
+	return floori(minf(float(max_health) * 0.12, float(damage) * clampf(rate, 0.0, 1.0)))
 
-## Clamp only the loot modifier, not original Tekken hit data or non-loot modes.
+## No arbitrary positive damage/critical log ceiling. Damage is resolved in
+## log space against actual HP and the per-hit safety bound. Keep at least
+## 1% of ordinary hit damage so defence cannot create literal invulnerability.
 static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> float:
 	var base := attack - guard
 	if is_nan(base):
 		base = 0.0
-	var bonus := 0.0 if is_nan(critical) else clampf(critical, 0.0, 0.75)
-	return clampf(clampf(base, -1.20, 1.20) + bonus, -1.20, 1.50)
+	var bonus := 0.0 if is_nan(critical) else maxf(0.0, critical)
+	var combined := base + bonus
+	return 0.0 if is_nan(combined) else maxf(-2.0, combined)
 
 ## Disjoint extra rolls retain the deterministic 5% base sequence.
 static func loot_critical_roll(roll: int, bonus_chance: float) -> bool:
 	var normalized := posmod(roll, 100)
-	var chance := clampf(bonus_chance, 0.0, 0.45) if is_finite(bonus_chance) else 0.0
+	var chance := clampf(bonus_chance, 0.0, 0.95) if is_finite(bonus_chance) else 0.0
 	var bonus_roll := normalized - normalized / 20 - 1
 	return normalized % 20 == 0 or bonus_roll < roundi(chance * 100.0)
 
 static func loot_critical_bonus(power: float) -> float:
-	return minf(0.75, 0.176091259 + (maxf(0.0, power) if is_finite(power) else 0.0))
+	return 0.176091259 + (maxf(0.0, power) if is_finite(power) else 0.0)
 
 static func loot_hit_cap(scaled: float, maximum: int) -> float:
 	if is_nan(scaled) or maximum <= 0:
