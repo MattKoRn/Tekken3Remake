@@ -2,6 +2,7 @@ extends RefCounted
 ## Global NEAT Arcade equipment. Values are base-10 logarithms of positive
 ## multipliers, not PlayStation 16.16 health or signed damage integers.
 ## No gameplay level or rarity ceiling; combat consumes only relative power.
+const Value = preload("res://core/ai/neat_value.gd")
 const SAVE_NAME := "neat_loot_v1.json"
 const SLOTS: Array[String] = ["HEAD", "CHEST", "GLOVES", "BOOTS", "WEAPON", "RING", "AMULET", "RELIC"]
 const SUFFIXES: Array[String] = ["", "K", "M", "B", "T", "QA", "QI", "SX", "SP", "OC", "NO", "DC"]
@@ -279,12 +280,12 @@ func merge_report(report: Dictionary) -> void:
 		pending = report
 		return
 	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded"]:
-		pending[key] = int(pending.get(key, 0)) + int(report.get(key, 0))
-	var xp := float(report.get("xp", -1.0))
-	var old_xp := float(pending.get("xp", -1.0))
+		pending[key] = Value.integer(pending.get(key, 0), 0) + Value.integer(report.get(key, 0), 0)
+	var xp := Value.number(report.get("xp", -1.0), -1.0)
+	var old_xp := Value.number(pending.get("xp", -1.0), -1.0)
 	if xp >= 0.0:
 		pending["xp"] = xp if old_xp < 0.0 else log_add(old_xp, xp)
-	if int(report.get("slot", -1)) >= 0 and (int(pending.get("slot", -1)) < 0 or float(report.get("best", -1.0)) > float(pending.get("best", -1.0))):
+	if Value.integer(report.get("slot", -1), -1) >= 0 and (Value.integer(pending.get("slot", -1), -1) < 0 or Value.number(report.get("best", -1.0), -1.0) > Value.number(pending.get("best", -1.0), -1.0)):
 		pending["best"] = report["best"]
 		pending["slot"] = report["slot"]
 	pending["after"] = report["after"]
@@ -310,7 +311,7 @@ func _snapshot() -> Dictionary:
 		"stolen": stolen, "last_seen": last_seen, "pending": pending.duplicate(true)}
 
 func _restore(data: Dictionary) -> bool:
-	if int(data.get("version", 0)) != 1:
+	if Value.integer(data.get("version", 0), 0) != 1:
 		return false
 	var raw: Variant = data.get("gear")
 	if not raw is Array:
@@ -320,11 +321,12 @@ func _restore(data: Dictionary) -> bool:
 		return false
 	var values := PackedFloat64Array()
 	for item: Variant in items:
-		if not (item is int or item is float) or not is_finite(float(item)) or float(item) < 0.0:
+		var power := Value.number(item, NAN)
+		if not is_finite(power) or power < 0.0:
 			return false
-		values.append(float(item))
-	var xp := float(data.get("experience", -1.0))
-	var duration := float(data.get("match_seconds", 120.0))
+		values.append(power)
+	var xp := Value.number(data.get("experience", -1.0), NAN)
+	var duration := Value.number(data.get("match_seconds", 120.0), NAN)
 	if not is_finite(xp) or not is_finite(duration) or duration <= 0.0:
 		return false
 	var report: Variant = data.get("pending", {})
@@ -338,20 +340,21 @@ func _restore(data: Dictionary) -> bool:
 		return false
 	var restored_affixes := PackedInt32Array()
 	for item: Variant in kinds:
-		if not (item is int or item is float) or int(item) < 0 or int(item) >= AFFINITIES.size():
+		var kind := Value.integer(item, -1)
+		if kind < 0 or kind >= AFFINITIES.size():
 			return false
-		restored_affixes.append(int(item))
+		restored_affixes.append(kind)
 	gear = values
 	gear_affix = restored_affixes
-	priority = clampi(int(data.get("priority", -1)), -1, AFFINITIES.size() - 1)
+	priority = clampi(Value.integer(data.get("priority", -1), -1), -1, AFFINITIES.size() - 1)
 	experience = xp
-	live_matches = maxi(0, int(data.get("live_matches", 0)))
-	live_wins = clampi(int(data.get("live_wins", 0)), 0, live_matches)
+	live_matches = maxi(0, Value.integer(data.get("live_matches", 0), 0))
+	live_wins = clampi(Value.integer(data.get("live_wins", 0), 0), 0, live_matches)
 	match_seconds = clampf(duration, 10.0, 1800.0)
-	equipped = maxi(0, int(data.get("equipped", 0)))
-	discarded = maxi(0, int(data.get("discarded", 0)))
-	stolen = maxi(0, int(data.get("stolen", 0)))
-	last_seen = maxi(0, int(data.get("last_seen", 0)))
+	equipped = maxi(0, Value.integer(data.get("equipped", 0), 0))
+	discarded = maxi(0, Value.integer(data.get("discarded", 0), 0))
+	stolen = maxi(0, Value.integer(data.get("stolen", 0), 0))
+	last_seen = maxi(0, Value.integer(data.get("last_seen", 0), 0))
 	pending = (report as Dictionary).duplicate(true)
 	return true
 
