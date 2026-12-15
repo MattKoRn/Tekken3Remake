@@ -15,7 +15,11 @@ weighted recent win rate (5% per match) and rotates Balanced, Assault, Guard,
 and Sustain every 40 live matches. After 12 actual end-of-match health samples,
 low survival or high remaining opponent HP can override rotation with Guard,
 Assault or Sustain. A bounded 8%-weight EMA records final HP fractions only;
-manual priorities override all automatic specialization. This is a heuristic, not a learned build policy or global inventory
+manual priorities override all automatic specialization. When manual priority or
+combat feedback is available, 35% of nonempty player affix rolls attempt to
+include a preferred useful affix without increasing roll count. Opponent rolls
+remain uniform. Divine crafting adds a preferred missing bit without removing
+any existing ones. This is a heuristic, not a learned build policy or global inventory
 search. Rejected and displaced gear is immediately salvaged.
 
 Common, Uncommon, Rare, Epic, Legendary, Mythic and Divine normal-drop
@@ -26,7 +30,9 @@ distinct bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
 tops out at 35% total and lifesteal at 15% of actual damage, with a second cap
 of 3% maximum HP per hit resolution. Drain applies only to actual unguarded
 opponent hit damage; self-damage, signed extra events and chip alone cannot heal
-the attacker. Signed loot healing per resolution is also capped at 3% maximum HP. Passive regeneration is limited to 1.5%
+the attacker. Signed loot healing per resolution is also capped at 3% maximum HP.
+Healing and damage cap conversions round down in fixed-point units; lifesteal
+cannot exceed remaining HP room and malformed regen arrays are ignored. Passive regeneration is limited to 1.5%
 maximum HP per second at 60 Hz. These caps affect NEAT loot combat only. Rare and better have a 45% set
 chance: Iron (HP/DEF), Fury (ATK/CRIT), Spirit (REGEN/lifesteal). Equipped
 2/4/8-piece thresholds grant cumulative 10/25/50% multipliers; Spirit also
@@ -69,7 +75,10 @@ gets first priority when affordable. Between promotions, the budget compares
 craft and reforge combat gain per material, allows at most two automatic spends,
 and reserves once the bank reaches 65–85% of the cheapest representable fusion
 (75% before 20 live samples). Scarce income starts saving earlier; healthy income
-allows more flexible spending, with the same two-spend limit.
+allows more flexible spending, with the same two-spend limit. After 20 spending
+observations, sustained live spending above income can move the reserve threshold
+up to five percentage points earlier, within existing 65–85% limits. Offline
+claims never train these income/spending statistics.
 The new quota resets on fusion instead of relying on lifetime totals. If no
 fusion can be represented, ordinary upgrades are not blocked. After 20 actual matches,
 a bounded material-income EMA can discount craft/fusion costs by up to 25%
@@ -82,8 +91,10 @@ Costs are 18 + 3 per rarity index before the economy discount. At most one
 reforge per automation transaction, sharing the craft quota and fusion reserve. Live drops
 favor the weaker of two randomly sampled slots with 25–60% probability, based
 on the gap between mean and weakest power; both live and offline
-normal drop bases are capped at the selected slot plus 0.50 log-power to avoid
-runaway cross-slot scaling from one unusually powerful item. Up to 64 actions run per
+normal drop bases are anchored to the selected slot, with at most +0.50 log-power
+of catch-up from the build mean. Live drought adds up to +0.12 inside that same
+cap; offline rolls do not use live drought pressure. Strong slots no longer get
+anchored below their current power. Up to 64 actions run per
 match or offline claim; surplus remains saved for subsequent matches.
 
 ## Offline rewards
@@ -149,7 +160,10 @@ no artificial match results or brain resets are generated. Warning and stop logs
 include state/substate, phase dwell, active and paused seconds, load count, stage,
 and fight health/result where available. A once-per-active-fight-second HP sample
 logs a single warning after 120 unchanged samples (not proof of a stall).
-Pauses do not advance active duration. Only bounded diagnostic state is kept. Both Arcade modes restart after abnormal runtime exits, with backoff and a stop
+Pauses do not advance active duration. A title/menu/select/continue phase that
+remains unchanged for five active minutes can trigger early recovery; loading
+or phase progress resets dwell, while ordinary combat retains the 20-minute
+watchdog. Only bounded diagnostic state is kept. Both Arcade modes restart after abnormal runtime exits, with backoff and a stop
 after five consecutive short failures or eleven automatic restarts per launcher
 session. Graphical watchdog shutdown uses a nonzero exit code; unsafe persistence
 uses exit 2 in both modes, stopping immediately. Normal exits and Ctrl+C stop. Logs are under
@@ -174,8 +188,12 @@ pause/reset, milestone persistence, legacy defaults and offline gross accounting
 Budget migration, set targeting, loss relief, bounded combat adjustment and
 zero-duration claim checks are included. Additional tests cover normalized rarity,
 reserve bounds, health-based specialization, malformed feedback/report fields,
-active fight timing, signed healing limits and bounded affix draws.
+active fight timing, signed healing limits and bounded affix draws. Tests also
+cover slot-local drop anchors, live-only drought power, biased affix count,
+spending feedback migration and integer damage/healing caps.
 Baseline profiles are reused during candidate scans, identical offers and unaffordable
 fusion scans are skipped, history and notices are bounded,
-and empty material banks skip upgrade scans. It does not construct a neural agent
+and empty material banks skip upgrade scans. The equipment panel shows signed
+percentage comparisons for close power values and remaining materials to fusion;
+high-rarity notices pulse subtly. It does not construct a neural agent
 or open brain files. Close other game/training instances before updating.

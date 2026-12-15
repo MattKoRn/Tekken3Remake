@@ -62,7 +62,8 @@ func _process(_delta: float) -> void:
 			notice.hide()
 		return
 	var fade := clampf(minf(float(elapsed) / 220.0, float(NOTICE_MS - elapsed) / 450.0), 0.0, 1.0)
-	notice.modulate = Color(1.0, 1.0, 1.0, fade)
+	var pulse := 0.92 + 0.08 * sin(float(elapsed) * 0.012) if loot.notification_tier >= 4 else 1.0
+	notice.modulate = Color(pulse, pulse, pulse, fade)
 	notice.offset_top = 12.0 - 16.0 * (1.0 - fade)
 	notice.offset_bottom = notice.offset_top + 40.0
 	notice.show()
@@ -193,7 +194,10 @@ func _draw_equipment() -> void:
 	var difference := items[selected_slot] - other[selected_slot]
 	var comparison := "VS EVEN"
 	if absf(difference) > 0.00001:
-		comparison = "VS " + (Loot.format_power(difference) + "X" if absf(difference) < 12.0 else ("HIGHER" if difference > 0.0 else "LOWER"))
+		if absf(difference) < 0.30:
+			comparison = "VS %+.1f PCT" % ((pow(10.0, difference) - 1.0) * 100.0)
+		else:
+			comparison = "VS " + (Loot.format_power(difference) + "X" if absf(difference) < 12.0 else ("HIGHER" if difference > 0.0 else "LOWER"))
 	text(comparison, 0, 6, 341 - text_width(comparison, 0), 254)
 	var names: Array[String] = []
 	for bit in Loot.BONUS_NAMES.size():
@@ -218,7 +222,7 @@ func _draw_equipment() -> void:
 	centred(craft_label if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
 	if not opponent_page:
 		var reserve := loot.fusion_reserve()
-		var budget := "FUSE READY" if reserve < Loot.MATERIAL_LIMIT and loot.materials >= reserve else ("SAVE %d" % reserve if reserve < Loot.MATERIAL_LIMIT and not loot.budget_allows(1, reserve) else "AUTO %d PCT" % roundi(loot.reserve_fraction() * 100.0))
+		var budget := "FUSE READY" if reserve < Loot.MATERIAL_LIMIT and loot.materials >= reserve else ("SAVE %d" % maxi(0, reserve - loot.materials) if reserve < Loot.MATERIAL_LIMIT and not loot.budget_allows(1, reserve) else "AUTO %d PCT" % roundi(loot.reserve_fraction() * 100.0))
 		text(budget, 0, 6, 341 - text_width(budget, 0), 420)
 	centred("U CLOSE TAB SWITCH H HISTORY", 0, 7, 184, 435)
 	if loot.save_error:

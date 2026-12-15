@@ -28,7 +28,10 @@ var watchdog_dwell := 0
 var watchdog_paused := 0
 var watchdog_diagnostic := ""
 var watchdog_stop_logged := false
+const PHASE_STOP_STEPS := 18000
 const HEALTH_SAMPLE_STEPS := 60
+var watchdog_load := -1
+var watchdog_phase_blocked := false
 const HEALTH_QUIET_LIMIT := 120
 var active_match_steps := 0
 var health_unchanged_seconds := 0
@@ -80,7 +83,7 @@ static func watchdog_next(steps: int, completed: bool, paused: bool) -> int:
 	return steps if paused else mini(WATCHDOG_STOP_STEPS, steps + 1)
 
 func watchdog_stalled() -> bool:
-	return watchdog_steps >= WATCHDOG_STOP_STEPS
+	return watchdog_steps >= WATCHDOG_STOP_STEPS or watchdog_phase_blocked
 
 func _init(seed_value: int, persistent: bool) -> void:
 	agent = Opponent.new(true, seed_value, persistent)
@@ -204,6 +207,7 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 							loot.new_enemy()
 							active_match_steps = 0
 							reset_health_monitor()
+							loot.apply_profile(g.fight)
 							_live = true
 						# Reapply on round starts, including True Ogre fresh fight state.
 						if watchdog_sub != g.sub or _last_load != g.sim.loads or g.fight.loot_attack.size() != 2:
@@ -255,10 +259,14 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 			_live = false
 	var paused := g.state == GameFlow.State.FIGHT and (g.pause_menu_open() or g.fight.paused_player != 0)
 	watchdog_steps = watchdog_next(watchdog_steps, completed, paused)
-	var changed := watchdog_state != int(g.state) or watchdog_sub != g.sub or completed
+	var changed := watchdog_state != int(g.state) or watchdog_sub != g.sub or watchdog_load != g.sim.loads or completed
+	watchdog_load = g.sim.loads
 	watchdog_dwell = watchdog_dwell_next(watchdog_dwell, changed, paused)
 	watchdog_state = int(g.state)
 	watchdog_sub = g.sub
+	# Early recovery is limited to non-combat transitions; quiet fights alone never restart.
+	var transition := g.state in [GameFlow.State.TITLE, GameFlow.State.MENU, GameFlow.State.SELECT] or (g.state == GameFlow.State.FIGHT and g.sub in [MatchFlow.Sub.CONTINUE_START, MatchFlow.Sub.CONTINUE])
+	watchdog_phase_blocked = transition and not paused and watchdog_dwell >= PHASE_STOP_STEPS
 	if paused:
 		watchdog_paused = mini(WATCHDOG_STOP_STEPS, watchdog_paused + 1)
 	if completed:
@@ -273,7 +281,7 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 		Log.warning("NEAT Arcade: watchdog warning | " + watchdog_diagnostic)
 	if watchdog_stalled() and not watchdog_stop_logged:
 		watchdog_stop_logged = true
-		watchdog_diagnostic = watchdog_details(g)
+		watchdog_diagnostic = ("transition stalled | " if watchdog_phase_blocked else "match stalled | ") + watchdog_details(g)
 		Log.warning("NEAT Arcade: watchdog stop | " + watchdog_diagnostic)
 	# MatchFlow's True Ogre setup loads fresh CPU parameters on the next round.
 	if g.state == GameFlow.State.FIGHT and g.region.mode == GameMode.ARCADE and g.sub == MatchFlow.Sub.ROUND_START:

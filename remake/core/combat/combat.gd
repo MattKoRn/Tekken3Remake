@@ -841,7 +841,7 @@ static func loot_damage(raw: int, health: int, log_ratio: float) -> float:
 static func loot_heal(damage: int, max_health: int, rate: float) -> int:
 	if damage <= 0 or max_health <= 0 or not is_finite(rate):
 		return 0
-	return roundi(minf(float(max_health) * 0.03, float(damage) * clampf(rate, 0.0, 0.15)))
+	return floori(minf(float(max_health) * 0.03, float(damage) * clampf(rate, 0.0, 0.15)))
 
 ## Clamp only the loot modifier, not original Tekken hit data or non-loot modes.
 static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> float:
@@ -854,13 +854,13 @@ static func loot_ratio(attack: float, guard: float, critical: float = 0.0) -> fl
 static func loot_hit_cap(scaled: float, maximum: int) -> float:
 	if is_nan(scaled) or maximum <= 0:
 		return 0.0
-	return clampf(scaled, -float(maximum) * 0.03, maxf(1.0, float(maximum) * 0.45))
+	return clampf(scaled, -floor(float(maximum) * 0.03), maxf(1.0, floor(float(maximum) * 0.45)))
 
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
 	var extra := _extra_damage(f)
 	var total := 0
-	var loot_enabled := fight.loot_attack.size() == 2 and fight.loot_guard.size() == 2 and f.index >= 0 and f.index < 2
+	var loot_enabled := fight.loot_attack.size() == 2 and fight.loot_guard.size() == 2 and fight.fighters.size() >= 2 and f.index >= 0 and f.index < 2
 	var scaled := 0.0
 	var direct_damage := 0.0
 	for slot in f.hit_slots:
@@ -871,7 +871,7 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			_classify(f, opp, slot)
 			_damage(f, opp, slot)
 			total += slot.damage
-			if loot_enabled and opp.index < 2:
+			if loot_enabled and opp.index >= 0 and opp.index < 2:
 				var critical_bonus := 0.0
 				# Preserve the original 5% sequence and add disjoint deterministic bonus rolls.
 				var roll := posmod(posmod(fight.vblank, 100) * 37 + opp.index * 13 + f.index * 7, 100)
@@ -930,8 +930,9 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			# Do not drain life from self-damage, signed extra events or guarded chip.
 			var attacker := fight.fighters[1 - f.index]
 			if fight.loot_lifesteal.size() == 2 and attacker.health > 0 and old > f.health and direct_damage > 0.0:
-				var attributable := roundi(minf(float(old - f.health), direct_damage))
-				attacker.health = mini(attacker.health_max, attacker.health + loot_heal(attributable, attacker.health_max, fight.loot_lifesteal[attacker.index]))
+				var attributable := floori(minf(float(old - f.health), direct_damage))
+				var room := maxi(0, attacker.health_max - attacker.health)
+				attacker.health += mini(room, loot_heal(attributable, attacker.health_max, fight.loot_lifesteal[1 - f.index]))
 		else:
 			f.health = Fx.w32(old - (extra + total) * 0x10000)
 	if fight.mode == GameMode.BALL and opp.index != TekkenBall.THIRD:

@@ -156,7 +156,9 @@ func _initialize() -> void:
 	var reopened := Loot.new(48, test_dir)
 	check(not reopened.save_error and reopened.pending == recovered.pending and reopened.gear == recovered.gear, "reopen does not duplicate pending rewards")
 	# Remove only these explicitly named synthetic loot fixtures.
-	DirAccess.remove_absolute(test_path + ".tmp")
+	for extension: String in [".tmp", ".pre-rpg.bak", ".pre-auto.bak", ".pre-reforge.bak"]:
+		if FileAccess.file_exists(test_path + extension):
+			DirAccess.remove_absolute(test_path + extension)
 	DirAccess.remove_absolute(test_path)
 	DirAccess.remove_absolute(test_dir)
 	# Long-session stress with synthetic match outcomes, no neural agents.
@@ -434,6 +436,47 @@ func _initialize() -> void:
 		for i in 100:
 			var rolled_mask := tuning.roll_bonus(tier)
 			check(Loot._bit_count(rolled_mask) == (mini(4, 1 + tier / 2) if tier > 0 else 0), "bounded distinct affix sampling")
+	# Adaptive drop/affix, spending, and strict compatibility regression.
+	var scaling_test := Loot.new(301)
+	scaling_test.quiet = true
+	scaling_test.gear[0] = 8.0
+	check(scaling_test.drop_base(0, 2.0) == 8.0, "strong slot drops use its own current power")
+	check(scaling_test.drop_base(1, 10000.0) <= Loot.DROP_CATCHUP_LIMIT, "weak slot catchup ceiling")
+	scaling_test.dry_wins = 20
+	check(is_equal_approx(scaling_test.drop_base(1, 0.0, true), Loot.DROP_PRESSURE_LIMIT), "bounded live drought power bonus")
+	check(scaling_test.drop_base(1, 0.0) == 0.0, "offline anchor excludes live drought")
+	scaling_test.priority = 2
+	var selected_affixes := 0
+	for i in 1000:
+		var generated := scaling_test.roll_player_bonus(2)
+		check(Loot._bit_count(generated) == 2, "biased affix count unchanged")
+		if generated & 4:
+			selected_affixes += 1
+	check(selected_affixes > 430, "manual affix specialization statistically favored")
+	scaling_test.gear_rarity[1] = 6
+	scaling_test.gear_bonus[1] = 1
+	check(scaling_test.craft_mask(1) == 5 and scaling_test.gear_bonus[1] == 1, "divine preview adds preferred bit without mutation")
+	scaling_test.economy_samples = 20
+	scaling_test.income_ema = Loot.ECONOMY_TARGET
+	var prior_reserve := scaling_test.reserve_fraction()
+	for i in 30:
+		scaling_test.observe_spending(20)
+	check(scaling_test.reserve_fraction() < prior_reserve and scaling_test.reserve_fraction() >= Loot.RESERVE_MIN, "spending pressure protects reserves")
+	var spend_samples := scaling_test.spending_samples
+	scaling_test.offline(3600)
+	check(scaling_test.spending_samples == spend_samples, "offline spending does not bias live economy")
+	var scale_copy := Loot.new(302)
+	check(scale_copy._restore(scaling_test._snapshot()) and scale_copy._snapshot() == scaling_test._snapshot(), "spending feedback save roundtrip")
+	var invalid_spend := scaling_test._snapshot()
+	invalid_spend["automation"]["spend_ema"] = NAN
+	var stable_spend := scale_copy._snapshot()
+	check(not scale_copy._restore(invalid_spend) and scale_copy._snapshot() == stable_spend, "invalid spending feedback rejected")
+	var legacy_spend := scaling_test._snapshot()
+	for key: String in ["spend_ema", "spending_samples"]:
+		(legacy_spend["automation"] as Dictionary).erase(key)
+	check(scale_copy._restore(legacy_spend) and scale_copy.gear == scaling_test.gear and scale_copy.materials == scaling_test.materials and scale_copy.spending_samples == 0, "legacy spending default preserves progression")
+	check(Combat.loot_heal(1, 1000, 0.15) == 0, "no fractional damage healing inflation")
+	check(Combat.loot_hit_cap(-100.0, 99) == -2.0 and Combat.loot_hit_cap(100.0, 99) == 44.0, "integer damage and heal caps")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

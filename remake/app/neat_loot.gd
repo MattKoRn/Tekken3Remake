@@ -57,6 +57,11 @@ var enemy_remaining_ema := 0.5
 const SPECIALIZE_SAMPLES := 12
 const RESERVE_MIN := 0.65
 const RESERVE_MAX := 0.85
+const DROP_CATCHUP_LIMIT := 0.50
+const DROP_PRESSURE_LIMIT := 0.12
+const AFFIX_BIAS := 0.35
+var spend_ema := 0.0
+var spending_samples := 0
 const DROUGHT_INTERVAL := 10
 const DROUGHT_CAP := 3
 const SET_BIAS := 0.65
@@ -317,6 +322,46 @@ func roll_rarity() -> int:
 			return tier
 	return RARITIES.size() - 1
 
+## Prefer one useful missing affix on player loot. Opponent rolls stay uniform.
+func preferred_affix(mask: int) -> int:
+	var order := PackedInt32Array([0, 1, 2, 3, 4, 5, 6])
+	if priority >= 0:
+		if (mask & (1 << priority)) == 0:
+			return priority
+	else:
+		match effective_strategy():
+			1:
+				order = PackedInt32Array([1, 4, 5, 0, 2, 3, 6])
+			2:
+				order = PackedInt32Array([2, 0, 3, 6, 1, 4, 5])
+			3:
+				order = PackedInt32Array([6, 3, 0, 2, 1, 4, 5])
+	var current := profile(gear, gear_affix, gear_bonus, gear_set)
+	for bit in order:
+		if (mask & (1 << bit)) != 0:
+			continue
+		if (bit == 5 and current[5] >= 0.30) or (bit == 6 and current[6] >= MAX_DRAIN):
+			continue
+		return bit
+	return -1
+
+func roll_player_bonus(tier: int) -> int:
+	var mask := roll_bonus(tier)
+	if mask == 0 or (priority < 0 and combat_samples < SPECIALIZE_SAMPLES) or rng.randf() >= AFFIX_BIAS:
+		return mask
+	var preferred := preferred_affix(0)
+	if preferred < 0 or (mask & (1 << preferred)) != 0:
+		return mask
+	# Replace one newly rolled bit, never an existing equipped affix.
+	var rank := rng.randi_range(0, _bit_count(mask) - 1)
+	for bit in BONUS_NAMES.size():
+		if (mask & (1 << bit)) == 0:
+			continue
+		if rank == 0:
+			return (mask & ~(1 << bit)) | (1 << preferred)
+		rank -= 1
+	return mask
+
 func roll_bonus(tier: int) -> int:
 	var mask := 0
 	var wanted := mini(4, 1 + tier / 2) if tier > 0 else 0
@@ -403,7 +448,7 @@ func apply_profile(f: FightState) -> void:
 	f.loot_lifesteal = PackedFloat64Array([a[6], b[6]])
 
 func regenerate(f: FightState) -> void:
-	if f.round_state != RoundState.FIGHT or f.paused_player != 0 or f.loot_regen.size() != 2:
+	if f.round_state != RoundState.FIGHT or f.paused_player != 0 or f.loot_regen.size() != 2 or f.loot_attack.size() != 2 or f.fighters.size() < 2:
 		return
 	for i in 2:
 		var fighter := f.fighters[i]
@@ -415,7 +460,7 @@ func regenerate(f: FightState) -> void:
 			continue
 		var fraction := regen_fraction(relative)
 		var missing := fighter.health_max - fighter.health
-		fighter.health += roundi(minf(float(missing), float(fighter.health_max) * fraction))
+		fighter.health += floori(minf(float(missing), float(fighter.health_max) * fraction))
 
 static func regen_fraction(relative: float) -> float:
 	if is_nan(relative) or relative <= 0.0:
@@ -604,6 +649,10 @@ func update_economy(income: int) -> void:
 	economy_samples = count_add(economy_samples, 1)
 	income_ema = lerpf(income_ema, clampf(float(income), 0.0, 20.0), 0.04)
 
+func observe_spending(spent: int) -> void:
+	spending_samples = count_add(spending_samples, 1)
+	spend_ema = lerpf(spend_ema, clampf(float(spent), 0.0, 20.0), 0.04)
+
 func craft_cost(slot: int) -> int:
 	if slot < 0 or slot >= SLOTS.size():
 		return MATERIAL_LIMIT
@@ -615,6 +664,9 @@ func craft_factor(slot: int) -> float:
 func craft_mask(slot: int) -> int:
 	var mask := gear_bonus[slot]
 	if gear_rarity[slot] == RARITIES.size() - 1:
+		var preferred := preferred_affix(mask) if priority >= 0 or combat_samples >= SPECIALIZE_SAMPLES else -1
+		if preferred >= 0:
+			return mask | (1 << preferred)
 		for bit in BONUS_NAMES.size():
 			if (mask & (1 << bit)) == 0:
 				return mask | (1 << bit)
@@ -658,7 +710,7 @@ func fuse(slot: int) -> bool:
 	materials -= cost
 	gear[slot] = power
 	gear_rarity[slot] = tier
-	gear_bonus[slot] |= roll_bonus(tier)
+	gear_bonus[slot] |= roll_player_bonus(tier)
 	if gear_set[slot] < 0:
 		gear_set[slot] = roll_player_set(slot, tier)
 	budget_spends = 0
@@ -798,7 +850,8 @@ func fusion_reserve() -> int:
 func reserve_fraction() -> float:
 	if economy_samples < 20:
 		return 0.75
-	return clampf(0.75 + (income_ema / ECONOMY_TARGET - 1.0) * 0.10, RESERVE_MIN, RESERVE_MAX)
+	var pressure := clampf((spend_ema - income_ema) / ECONOMY_TARGET, 0.0, 1.0) * 0.05 if spending_samples >= 20 else 0.0
+	return clampf(0.75 + (income_ema / ECONOMY_TARGET - 1.0) * 0.10 - pressure, RESERVE_MIN, RESERVE_MAX)
 
 func reserve_threshold(reserve: int) -> int:
 	if reserve == MATERIAL_LIMIT:
@@ -861,8 +914,14 @@ func weakest_slot() -> int:
 			slot = i
 	return slot
 
-func drop_base(slot: int, average: float) -> float:
-	return minf(average, gear[slot] + 0.50)
+## Anchor to current slot and overall power; never let one extreme slot inflate all others.
+## Live drought pressure is optional so offline calculations do not consume live assistance.
+func drop_base(slot: int, average: float, live: bool = false) -> float:
+	var current := gear[slot]
+	var catchup := clampf(average - current, 0.0, DROP_CATCHUP_LIMIT)
+	var pressure := clampf(float(dry_wins) * 0.006, 0.0, DROP_PRESSURE_LIMIT) if live else 0.0
+	var anchor := current + minf(DROP_CATCHUP_LIMIT, catchup + pressure)
+	return anchor if is_finite(anchor) else current
 
 ## Reward difficulty at encounter start, not the updated rate after the victory.
 func drought_rarity_chance() -> float:
@@ -890,9 +949,9 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) 
 		# Harder encounters get an extra chance at Legendary or better.
 		if rng.randf() < (reward_factor - 1.0) * 0.5:
 			tier = maxi(tier, 4)
-	var power := maxf(0.0, drop_base(slot, average) + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
+	var power := maxf(0.0, drop_base(slot, average, true) + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
 	var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
-	var mask := roll_bonus(tier)
+	var mask := roll_player_bonus(tier)
 	var set_id := roll_player_set(slot, tier)
 	if guaranteed:
 		# Outscore even the previous item's preferred affinity and set synergy.
@@ -964,7 +1023,9 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 			drought_materials = count_add(drought_materials, materials - bank)
 			remember("DROUGHT RELIEF +" + str(materials - bank))
 	update_economy(maxi(0, materials - before_materials))
+	var before_automation := materials
 	automate()
+	observe_spending(maxi(0, before_automation - materials))
 	check_milestone()
 	var gains := equipped - before_equipped
 	var rejects := discarded - before_discarded
@@ -1093,7 +1154,7 @@ func offline(seconds: int) -> Dictionary:
 				var factor := (0.7 + 0.7 * pow(rng.randf(), 1.0 / float(group_size))) * RARITY_FACTORS[tier]
 				var power := maxf(0.0, anchor + log10(factor))
 				var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
-				var mask := roll_bonus(tier)
+				var mask := roll_player_bonus(tier)
 				var set_id := roll_player_set(slot, tier)
 				if best_slot < 0 or power > best:
 					best = power
@@ -1187,7 +1248,8 @@ func _snapshot() -> Dictionary:
 		"income_ema": income_ema, "economy_samples": economy_samples, "power_milestone": power_milestone, "offline_materials_earned": offline_materials_earned,
 		"dry_matches": dry_matches, "live_pity_rewards": live_pity_rewards, "reforged": reforged,
 		"budget_spends": budget_spends, "loss_streak": loss_streak, "drought_materials": drought_materials,
-		"combat_samples": combat_samples, "survival_ema": survival_ema, "enemy_remaining_ema": enemy_remaining_ema}, "rarities": Array(gear_rarity), "bonuses": Array(gear_bonus), "sets": Array(gear_set),
+		"combat_samples": combat_samples, "survival_ema": survival_ema, "enemy_remaining_ema": enemy_remaining_ema,
+		"spend_ema": spend_ema, "spending_samples": spending_samples}, "rarities": Array(gear_rarity), "bonuses": Array(gear_bonus), "sets": Array(gear_set),
 		"materials": materials, "crafted": crafted, "boss_wins": boss_wins, "dry_wins": dry_wins,
 		"history": history.duplicate(), "rarity_drops": Array(rarity_drops), "gear": Array(gear), "affixes": Array(gear_affix), "priority": priority, "experience": experience, "live_matches": live_matches,
 		"live_wins": live_wins, "match_seconds": match_seconds, "equipped": equipped, "discarded": discarded,
@@ -1351,6 +1413,12 @@ func _restore(data: Dictionary) -> bool:
 	var restored_enemy_remaining := Value.number(auto.get("enemy_remaining_ema", 0.5), NAN)
 	if restored_combat_samples < 0 or not is_finite(restored_survival) or restored_survival < 0.0 or restored_survival > 1.0 or not is_finite(restored_enemy_remaining) or restored_enemy_remaining < 0.0 or restored_enemy_remaining > 1.0:
 		return false
+	var restored_spend := Value.number(auto.get("spend_ema", 0.0), NAN)
+	var restored_spending_samples := _exact_integer(auto.get("spending_samples", 0), -1)
+	if not is_finite(restored_spend) or restored_spend < 0.0 or restored_spend > 20.0 or restored_spending_samples < 0:
+		return false
+	spend_ema = restored_spend
+	spending_samples = restored_spending_samples
 	combat_samples = restored_combat_samples
 	survival_ema = restored_survival
 	enemy_remaining_ema = restored_enemy_remaining
