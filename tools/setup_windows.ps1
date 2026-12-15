@@ -100,7 +100,7 @@ function Ensure-Godot {
     $minimum = [version]'4.8.0'
     $release = $null
     try {
-        $releases = @(Invoke-RestMethod -Uri ($godotApi + '?per_page=100') -Headers $godotHeaders -TimeoutSec 20)
+        $releases = Invoke-RestMethod -Uri ($godotApi + '?per_page=100') -Headers $godotHeaders -TimeoutSec 20
         foreach ($item in $releases) {
             if ($item.draft -or $item.prerelease -or $item.tag_name -notmatch '^4\.8(?:\.(\d+))?-stable$') { continue }
             $patch = 0
