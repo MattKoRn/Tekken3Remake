@@ -38,7 +38,11 @@ func _run() -> void:
 	var limit := maxi(0, _option(args, "--matches", "0").to_int())
 	var done := 0
 	var started := Time.get_ticks_msec()
+	var stop_path := _option(args, "--neat-stop-file", "")
 	while limit == 0 or done < limit:
+		if not stop_path.is_empty() and FileAccess.file_exists(stop_path):
+			print("NEAT competitive: graceful stop requested at match boundary")
+			break
 		var count := (agent.engine.population.size() - agent.engine.cursor) * Trial.MATCHES - agent.engine.pending_trials.size()
 		if limit > 0:
 			count = mini(count, limit - done)
