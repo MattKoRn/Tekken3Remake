@@ -16,7 +16,9 @@ func _option(args: PackedStringArray, key: String, fallback: String) -> String:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if not Assets.is_available() or Assets.arcade_only():
+	# A --script SceneTree is parsed before project autoload identifiers exist.
+	var assets := root.get_node_or_null(^"Assets") as AssetCatalog
+	if assets == null or not assets.is_available() or assets.arcade_only():
 		printerr("NEAT headless: converted PlayStation assets required")
 		quit(1)
 		return
@@ -98,7 +100,8 @@ func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Ar
 	var failed := false
 	for i in workers:
 		var pid := OS.create_process(OS.get_executable_path(), PackedStringArray([
-			"--headless", "--path", ProjectSettings.globalize_path("res://"), "--script",
+			"--headless", "--log-file", job + ".log.%d" % i,
+			"--path", ProjectSettings.globalize_path("res://"), "--script",
 			"res://app/neat_headless.gd", "--", "--worker-job=" + job, "--worker-index=" + str(i)]))
 		if pid < 0:
 			failed = true
@@ -122,17 +125,23 @@ func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Ar
 		if not result is Dictionary:
 			failed = true
 		else:
-			for index: Variant in result:
-				if not index is int or merged.has(index) or not is_finite(float(result[index])):
+			var records := result as Dictionary
+			for index: Variant in records:
+				if not index is int or merged.has(index) or not is_finite(float(records[index])):
 					failed = true
 				else:
-					merged[index] = float(result[index])
+					merged[index] = float(records[index])
 		if FileAccess.file_exists(result_path):
 			DirAccess.remove_absolute(result_path)
 	DirAccess.remove_absolute(job)
 	var scores: Array[float] = []
 	if failed or merged.size() != count:
+		printerr("NEAT worker logs: " + job + ".log.*")
 		return scores
+	for i in workers:
+		var log_path := job + ".log.%d" % i
+		if FileAccess.file_exists(log_path):
+			DirAccess.remove_absolute(log_path)
 	for i in count:
 		var index := agent.engine.cursor + i
 		if not merged.has(index):

@@ -11,6 +11,9 @@ func check(condition: bool, message: String) -> void:
 		printerr("NEAT FAIL: " + message)
 
 func _initialize() -> void:
+	var headless := load("res://app/neat_headless.gd") as GDScript
+	check(headless != null and headless.can_instantiate(), "headless entry point compiles")
+	_check_controller()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -73,3 +76,34 @@ func _initialize() -> void:
 	if failures == 0:
 		print("NEAT smoke checks passed")
 	quit(0 if failures == 0 else 1)
+
+## Synthetic state: exercises the real controller without converted game assets.
+func _check_controller() -> void:
+	var agent := Opponent.new(true, 42, false)
+	var fight := FightState.new(FightTables.new(), RuleSet.original())
+	fight.round_state = RoundState.FIGHT
+	fight.fighter_distance = 1000
+	fight.fighters[1].screen_x = 100
+	fight.fighters[0].screen_x = 200
+	for fighter in fight.fighters:
+		fighter.health_max = 1000
+		fighter.health = 1000
+	# Select forward, neutral, forward, with two frames per phase.
+	agent.engine.current()["edges"] = {
+		0: [8, Population.INPUTS + 25, 5.0, true],
+		1: [8, Population.INPUTS + Opponent.ACTIONS.size(), -5.0, true]}
+	agent.begin_match()
+	check(agent.pad(fight) == PadState.RIGHT, "dash first phase")
+	check(agent.pad(fight) == PadState.RIGHT, "dash held phase")
+	check(agent.pad(fight) == 0, "dash neutral phase")
+	check(agent.pad(fight) == 0, "dash neutral held")
+	check(agent.pad(fight) == PadState.RIGHT, "dash second press")
+	fight.rounds_played += 1
+	fight.fighters[1].screen_x = 200
+	fight.fighters[0].screen_x = 100
+	check(agent.pad(fight) == PadState.LEFT, "round resets macro; relative direction flips")
+	fight.fighters[0].health = 900
+	fight.fighters[0].counter_hit = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent.score > 12.0, "damage and counter-hit rewarded")
