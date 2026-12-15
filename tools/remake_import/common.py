@@ -163,14 +163,17 @@ class Disc:
         try:
             release, exe = _identify(image)
             bns = compare_bns.read_iso_file(image.sectors, release.bns_path)[0]
+            records = []
+            for record_id in range(BNS_RECORDS):
+                lba, size = struct.unpack_from("<II", exe, release.bns_table + release.bns_entry * record_id)
+                records.append(bns[lba * 2048:lba * 2048 + size])
+            return cls(release, exe, records, image, release)
         except (ValueError, DiscError) as e:
             image.close()
             raise DiscError(f"{path.name}: {e}") from e
-        records = []
-        for record_id in range(BNS_RECORDS):
-            lba, size = struct.unpack_from("<II", exe, release.bns_table + release.bns_entry * record_id)
-            records.append(bns[lba * 2048:lba * 2048 + size])
-        return cls(release, exe, records, image, release)
+        except BaseException:
+            image.close()
+            raise
 
     def image_sha256(self) -> str:
         if not self._sha256:
