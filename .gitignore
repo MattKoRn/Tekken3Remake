@@ -15,6 +15,7 @@
 /remake/imported/
 
 # Godot
+/.tools/
 /remake/.godot/
 /remake/export/*
 !/remake/export/.gdignore
