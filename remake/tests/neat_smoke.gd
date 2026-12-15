@@ -77,6 +77,7 @@ func _initialize() -> void:
 		var output := a.evaluate(g, input)
 		for value in output:
 			check(is_finite(value) and absf(value) <= 1.0, "finite bounded activation")
+	_check_roulette()
 	var arcade := Arcade.new(42, false)
 	check(arcade.agent.side == 0 and arcade.agent.training, "Arcade uses NEAT on player one")
 	var initial := arcade.agent.arcade_difficulty
@@ -150,3 +151,24 @@ func _check_save_migration() -> void:
 	DirAccess.remove_absolute(target)
 	DirAccess.remove_absolute(old)
 	DirAccess.remove_absolute(base)
+
+## Test the uniform roster sampler without loading converted game assets.
+func _check_roulette() -> void:
+	check(Arcade.SELECT_FRAMES == 300, "five-second character roulette at 60 Hz")
+	var random := RandomNumberGenerator.new()
+	random.seed = 9876
+	var keys := PackedInt32Array([0, 1, 2, 2, CharacterSelect.NO_CELL, -1])
+	var seen := PackedInt32Array([0, 0, 0])
+	for i in 1200:
+		var cell := Arcade.pick_cell(keys, -1, random)
+		if cell < 0 or cell > 2:
+			check(false, "roulette selects only distinct valid fighters")
+			return
+		seen[cell] += 1
+	for count in seen:
+		check(count > 300 and count < 500, "roster draws are approximately uniform")
+	for i in 50:
+		var cell := Arcade.pick_cell(keys, 1, random)
+		check(cell == 0 or cell == 2, "reselection excludes previous fighter")
+	check(Arcade.pick_cell(PackedInt32Array([1]), 1, random) == 0, "one-fighter fallback")
+	check(Arcade.pick_cell(PackedInt32Array([CharacterSelect.NO_CELL]), -1, random) == -1, "empty roster fallback")

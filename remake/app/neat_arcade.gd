@@ -3,12 +3,13 @@ extends RefCounted
 ## the original COM, ladder, bosses, round logic and transitions remain intact.
 
 const Opponent = preload("res://app/neat_opponent.gd")
+const SELECT_FRAMES := 5 * 60
+const ROULETTE_INTERVAL := 6
 var agent: Opponent
 var rng := RandomNumberGenerator.new()
 var _pulse_frame := 0
 var _selection := -1
-var _retry_stage := -1
-var _retries := 0
+var _selection_frames := 0
 var _live := false
 var _was_fight := false
 var _last_load := -1
@@ -28,19 +29,45 @@ func _init(seed_value: int, persistent: bool) -> void:
 func _pulse(word: int) -> int:
 	return word if _pulse_frame % 12 == 0 else 0
 
-func _choose_cell(g: GameFlow) -> int:
+## One equal-probability entry per unlocked fighter, not per grid position.
+## Exclude the previous confirmed fighter when possible, but never lock out
+## selection when the grid has only one valid fighter.
+static func pick_cell(keys: PackedInt32Array, excluded_key: int, random: RandomNumberGenerator) -> int:
 	var cells: Array[int] = []
 	var alternate: Array[int] = []
-	for i in CharacterSelect.CELL_COUNT:
-		var key := g.select.cell_key(i)
-		if key < 0 or key >= CharacterSelect.NO_CELL:
+	var seen: Array[int] = []
+	for i in keys.size():
+		var key := keys[i]
+		if key < 0 or key >= CharacterSelect.NO_CELL or seen.has(key):
 			continue
+		seen.append(key)
 		cells.append(i)
-		if key != _last_pick:
+		if key != excluded_key:
 			alternate.append(i)
 	if not alternate.is_empty():
 		cells = alternate
-	return -1 if cells.is_empty() else cells[rng.randi_range(0, cells.size() - 1)]
+	return -1 if cells.is_empty() else cells[random.randi_range(0, cells.size() - 1)]
+
+func _choose_cell(g: GameFlow, excluded_key: int) -> int:
+	var keys := PackedInt32Array()
+	for i in CharacterSelect.CELL_COUNT:
+		keys.append(g.select.cell_key(i))
+	return pick_cell(keys, excluded_key, rng)
+
+func _highlight(g: GameFlow, cell: int) -> void:
+	if cell < 0:
+		return
+	var moved := g.select.r32(0, CharacterSelect.R_CELL) != cell
+	g.select.w32(0, CharacterSelect.R_CELL, cell)
+	g.select.w32(0, CharacterSelect.R_KEY, g.select.cell_key(cell))
+	g.select.w32(0, CharacterSelect.R_COSTUME, 0)
+	if moved:
+		g.select.ctx.put32(0xC, 2)
+		g.sound(CharacterSelect.SOUND_MOVE)
+
+func _reset_selection() -> void:
+	_selection = -1
+	_selection_frames = 0
 
 static func com_parameters(difficulty: float, stage: int) -> Vector2i:
 	var d := clampf(difficulty, 0.0, 1.0)
@@ -66,34 +93,39 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 			word = _pulse(PadState.START)
 		GameFlow.State.MENU:
 			_live = false
-			_selection = -1
-			_retry_stage = -1
-			_retries = 0
+			_reset_selection()
 			if g.sub == 1:
 				for i in g.menu.entries.size():
 					if g.menu.entries[i].entry.mode == GameMode.ARCADE:
 						g.progress.menu_cursor = i
 						break
 				g.progress.quick_select = 0
-				g.progress.character_change = 0
+				g.progress.character_change = 1
 				g.progress.round_time = 2
 				g.progress.fight_count = 1
 				word = _pulse(PadState.START)
 		GameFlow.State.SELECT:
 			if g.region.mode == GameMode.ARCADE and g.sub == 1:
 				if g.select.r32(0, CharacterSelect.R_STATE) == CharacterSelect.CHOOSING:
-					if _selection < 0:
-						_selection = _choose_cell(g)
+					# Spend five full seconds rolling the highlight before confirming.
+					# The final draw is independent of the visual roulette.
+					if _selection_frames < SELECT_FRAMES:
+						if _selection_frames % ROULETTE_INTERVAL == 0:
+							var current_key := g.select.r32(0, CharacterSelect.R_KEY)
+							_selection = _choose_cell(g, current_key)
+							_highlight(g, _selection)
+						_selection_frames += 1
+					else:
+						_selection = _choose_cell(g, _last_pick)
 						if _selection >= 0:
+							_highlight(g, _selection)
 							_last_pick = g.select.cell_key(_selection)
-							Log.info("NEAT Arcade: selected fighter id %d" % _last_pick)
-					if _selection >= 0:
-						g.select.w32(0, CharacterSelect.R_CELL, _selection)
-						word = _pulse(PadState.SQUARE)
+							Log.info("NEAT Arcade: selected fighter id %d after five-second roulette" % _last_pick)
+							word = PadState.SQUARE
 				else:
 					word = _pulse(PadState.START)
 			elif g.sub == 0:
-				_selection = -1
+				_reset_selection()
 		GameFlow.State.FIGHT:
 			if g.region.mode != GameMode.ARCADE:
 				word = _pulse(PadState.START)
@@ -115,20 +147,16 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 						if physical[0] & PadState.START:
 							word = PadState.START
 					MatchFlow.Sub.CONTINUE_START, MatchFlow.Sub.CONTINUE:
-						# Two retries per stage, then let Game Over start a new random run.
-						if _retry_stage != g.region.fight_index:
-							_retry_stage = g.region.fight_index
-							_retries = 0
-						if _retries < 2:
-							word = _pulse(PadState.START)
-						else:
-							word = _pulse(PadState.SQUARE)
+						# The original Continue path returns to character select when
+						# character_change is set, retaining the current ladder stage.
+						g.region.character_change = 1
+						word = _pulse(PadState.START)
 					MatchFlow.Sub.OGRE:
 						word = _pulse(PadState.START)
 	# Use the standard physical pad mapping; the automated session has its own fresh card.
 	return PackedInt32Array([word, 0])
 
-func after_step(g: GameFlow, prior_sub: int, prior_state: int) -> void:
+func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 	if _was_fight:
 		agent.observe(g.fight)
 		# Ordinary round transitions keep the same genome. Ogre's transformation
@@ -140,8 +168,6 @@ func after_step(g: GameFlow, prior_sub: int, prior_state: int) -> void:
 			_live = false
 		elif g.state != GameFlow.State.FIGHT or g.sub == MatchFlow.Sub.EXIT:
 			_live = false
-	if prior_state == GameFlow.State.FIGHT and prior_sub == MatchFlow.Sub.CONTINUE and g.state == GameFlow.State.FIGHT and g.sub == MatchFlow.Sub.NEXT_FIGHT:
-		_retries += 1
 	# MatchFlow's True Ogre setup loads fresh CPU parameters on the next round.
 	if g.state == GameFlow.State.FIGHT and g.region.mode == GameMode.ARCADE and g.sub == MatchFlow.Sub.ROUND_START:
 		_apply_com(g)

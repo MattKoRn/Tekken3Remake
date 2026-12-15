@@ -122,6 +122,8 @@ const NeatArcade = preload("res://app/neat_arcade.gd")
 var _neat_arcade: NeatArcade
 var _neat_arcade_requested := false
 var _neat_arcade_persistent := true
+var _neat_background_muted := false
+var _neat_master_was_muted := false
 var _replay: Object                        ## the flow trace a replay reads its pads from
 var replay_frames := -1                    ## the replay's steps played (−1: all)
 var _fight_loads := -1
@@ -177,7 +179,7 @@ func _ready() -> void:
 		fresh = true
 		unlock_all = true
 		skip_movies = true
-		options.stats = true
+		# Stats stay hidden unless explicitly requested with --stats or F3.
 		var neat_seed := seed if seed >= 0 else Time.get_ticks_usec() & 0x7FFFFFFF
 		_neat_arcade = NeatArcade.new(neat_seed, _neat_arcade_persistent)
 	Net.host_config = _net_config
@@ -210,6 +212,8 @@ func _ready() -> void:
 	blackout.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	blackout.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_setup_labels()
+	if _neat_arcade != null:
+		_set_neat_background(not get_window().has_focus())
 	movie.visible = false
 	movie.finished.connect(_on_movie_finished)
 	if not Assets.is_available() or not FileAccess.file_exists(Assets.path("tables/flow.json")):
@@ -546,14 +550,35 @@ func _notification(what: int) -> void:
 		NOTIFICATION_WM_CLOSE_REQUEST:
 			_quit()
 		NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_WINDOW_FOCUS_OUT:
-			_pause_owed = flow != null and flow.state == GameFlow.State.FIGHT and not flow.pause_menu_open()
+			if _neat_arcade != null:
+				_set_neat_background(true)
+			else:
+				_pause_owed = flow != null and flow.state == GameFlow.State.FIGHT and not flow.pause_menu_open()
 		NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_RESUMED, NOTIFICATION_WM_WINDOW_FOCUS_IN:
-			# A mobile app does not step in the background: its pause comes after the return. A
-			# fight that was not yet open to a pause (its intro) does not pause a player who is back.
-			_pause_owed = _pause_owed and flow != null and flow.pause_pad() >= 0
+			if _neat_arcade != null:
+				_set_neat_background(not get_window().has_focus())
+			else:
+				# Preserve ordinary gameplay's focus pause behaviour.
+				_pause_owed = _pause_owed and flow != null and flow.pause_pad() >= 0
+
+
+## Autoplay must keep stepping when unfocused. Mute the entire master mix only
+## for this session, preserving the user's prior mute state and saved volumes.
+func _set_neat_background(background: bool) -> void:
+	_pause_owed = false
+	if background == _neat_background_muted:
+		return
+	if background:
+		_neat_master_was_muted = AudioServer.is_bus_mute(0)
+		AudioServer.set_bus_mute(0, true)
+	else:
+		AudioServer.set_bus_mute(0, _neat_master_was_muted)
+	_neat_background_muted = background
 
 
 func _quit() -> void:
+	if _neat_background_muted:
+		_set_neat_background(false)
 	Net.shutdown()
 	Settings.save()
 	movie.stop()
@@ -690,6 +715,9 @@ func _physics_process(_delta: float) -> void:
 	for i in options.speed:
 		var pads := _pads()
 		if _neat_arcade != null and not settings_view.visible:
+			# Background keyboard/gamepad input must not accidentally pause autoplay.
+			if _neat_background_muted:
+				pads = PackedInt32Array([0, 0])
 			pads = _neat_arcade.pads(flow, pads)
 		steps += 1
 		if settings_view.visible:
@@ -991,7 +1019,7 @@ func _net_word(player: int, records: bool) -> int:
 ## A fight whose window lost focus (or went to the background) opens its pause as the human's Start
 ## would, as soon as the round state takes one; a trace replay and the pad script keep their pads.
 func _apply_focus_pause(pads: PackedInt32Array) -> void:
-	if _replay != null or not _pad_script.is_empty():
+	if _neat_arcade != null or _replay != null or not _pad_script.is_empty():
 		_pause_owed = false
 		return
 	var pad := _take_focus_pause()
@@ -1231,6 +1259,9 @@ func _rebuild_stages() -> void:
 func _process(_delta: float) -> void:
 	if flow == null:
 		return
+	if _neat_arcade != null:
+		# Reconcile duplicate or out-of-order desktop focus notifications.
+		_set_neat_background(not get_window().has_focus())
 	if _message_until >= 0 and Time.get_ticks_msec() >= _message_until:
 		message.visible = false
 		_message_until = -1
