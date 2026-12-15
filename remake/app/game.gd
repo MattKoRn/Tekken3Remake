@@ -242,6 +242,7 @@ func _load() -> void:
 	content.locale = locale
 	effect_data = EffectData.load_from(Assets.path("effects"))
 	hud_data = HudData.load_from(Assets.path("hud"))
+	settings_view.native_hud = hud_data
 	var screens_dir := Assets.path("screens")
 	screens = ScreenData.load_from(screens_dir)
 	ram = GameRam.load_from(screens_dir)
