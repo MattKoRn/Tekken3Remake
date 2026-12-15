@@ -356,10 +356,10 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
         $stderr = $process.StandardError.ReadToEndAsync()
         # Asset imports on slow computers may take a long time; wait for the
         # actual process to finish, not a detached console launcher.
-        if ($Phase -eq 'smoke') {
+        if ($Phase -eq 'smoke' -or $Phase.StartsWith('check-')) {
             if (-not $process.WaitForExit(120000)) {
                 $process.Kill()
-                throw 'NEAT smoke test timed out after 120 seconds.'
+                throw "Godot $Phase timed out after 120 seconds."
             }
         } else { $process.WaitForExit() }
         if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) {
@@ -384,8 +384,15 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
     $scriptFailure = $combined -match '(?im)(?:SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|GDScript.*compilation failed)'
     if ($exitCode -ne 0 -or $scriptFailure) {
         Write-Warning "Godot $Phase returned $exitCode. Logs: $prefix.*.log"
-        $tail = @($combined -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 35)
-        foreach ($line in $tail) { Write-Host $line }
+        if ($scriptFailure) {
+            # Show the first parser errors with their source locations. The last
+            # lines of an import often contain only cascading dependent errors.
+            $scriptLines = @($combined -split '\r?\n' | Where-Object { $_ -match '(?i)SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|\bat:\s' } | Select-Object -Unique -First 60)
+            foreach ($line in $scriptLines) { Write-Host $line }
+        } else {
+            $tail = @($combined -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 35)
+            foreach ($line in $tail) { Write-Host $line }
+        }
     }
     return @{ ExitCode = $exitCode; ScriptFailure = $scriptFailure; Output = $combined; Log = $engineLog }
 }
@@ -507,6 +514,17 @@ try {
         }
         $result = Invoke-GodotSetup $godot $project 'import' '--editor --import'
         if ($result.ExitCode -ne 0 -or $result.ScriptFailure -or -not (Get-ImportCache $project)) {
+            if ($result.ScriptFailure) {
+                Write-Host 'Checking NEAT script dependencies individually (parse only; no training or saves)...'
+                foreach ($script in @('core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd','app/neat_opponent.gd','app/neat_arcade.gd','app/game.gd')) {
+                    $phase = 'check-' + [IO.Path]::GetFileNameWithoutExtension($script)
+                    $check = Invoke-GodotSetup $godot $project $phase ('--check-only --script res://' + $script)
+                    if ($check.ExitCode -ne 0 -or $check.ScriptFailure) {
+                        Write-Warning "First failing dependency: $script. Log: $($check.Log)"
+                        break
+                    }
+                }
+            }
             throw "Godot import failed or cache is incomplete (exit $($result.ExitCode)). See $($result.Log) and companion stdout/stderr logs. Converted ROM data has been retained."
         }
         $didImport = $true
