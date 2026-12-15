@@ -22,6 +22,25 @@ const WATCHDOG_WARN_STEPS := 18000
 const WATCHDOG_STOP_STEPS := 72000
 var watchdog_steps := 0
 var watchdog_warned := false
+var watchdog_state := -1
+var watchdog_sub := -1
+var watchdog_dwell := 0
+var watchdog_paused := 0
+var watchdog_diagnostic := ""
+var watchdog_stop_logged := false
+
+static func watchdog_dwell_next(dwell: int, changed: bool, paused: bool) -> int:
+	if changed:
+		return 0
+	return dwell if paused else mini(WATCHDOG_STOP_STEPS, dwell + 1)
+
+func watchdog_details(g: GameFlow) -> String:
+	var hp := ""
+	if g.state == GameFlow.State.FIGHT and g.fight.fighters.size() >= 2:
+		hp = " hp %d/%d result %d" % [g.fight.fighters[0].health, g.fight.fighters[1].health, g.fight.match_result]
+	return "state %d/%d dwell %d sec active %d sec paused %d sec loads %d stage %d%s" % [
+		g.state, g.sub, watchdog_dwell / 60, watchdog_steps / 60, watchdog_paused / 60,
+		g.sim.loads, g.region.fight_index + 1, hp]
 
 static func watchdog_next(steps: int, completed: bool, paused: bool) -> int:
 	if completed:
@@ -192,14 +211,28 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 			_live = false
 	var paused := g.state == GameFlow.State.FIGHT and (g.pause_menu_open() or g.fight.paused_player != 0)
 	watchdog_steps = watchdog_next(watchdog_steps, completed, paused)
+	var changed := watchdog_state != int(g.state) or watchdog_sub != g.sub or completed
+	watchdog_dwell = watchdog_dwell_next(watchdog_dwell, changed, paused)
+	watchdog_state = int(g.state)
+	watchdog_sub = g.sub
+	if paused:
+		watchdog_paused = mini(WATCHDOG_STOP_STEPS, watchdog_paused + 1)
 	if completed:
 		watchdog_warned = false
+		watchdog_stop_logged = false
+		watchdog_paused = 0
+		watchdog_diagnostic = ""
 	elif watchdog_steps >= WATCHDOG_WARN_STEPS and not watchdog_warned:
 		watchdog_warned = true
-		Log.warning("NEAT Arcade: no completed match for 5 active minutes; state %d/%d" % [g.state, g.sub])
+		watchdog_diagnostic = watchdog_details(g)
+		Log.warning("NEAT Arcade: watchdog warning | " + watchdog_diagnostic)
+	if watchdog_stalled() and not watchdog_stop_logged:
+		watchdog_stop_logged = true
+		watchdog_diagnostic = watchdog_details(g)
+		Log.warning("NEAT Arcade: watchdog stop | " + watchdog_diagnostic)
 	# MatchFlow's True Ogre setup loads fresh CPU parameters on the next round.
 	if g.state == GameFlow.State.FIGHT and g.region.mode == GameMode.ARCADE and g.sub == MatchFlow.Sub.ROUND_START:
 		_apply_com(g)
 
 func status() -> String:
-	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + " | cost %.0f%%" % (loot.economy_factor() * 100.0) + (" | WATCHDOG" if watchdog_warned else "") + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")
+	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + " | cost %.0f%%" % (loot.economy_factor() * 100.0) + " | reforge %d | pity %d/%d" % [loot.reforged, loot.dry_wins, loot.pity_target()] + (" | WATCHDOG " + watchdog_diagnostic if watchdog_warned else "") + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")

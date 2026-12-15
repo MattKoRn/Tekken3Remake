@@ -73,7 +73,7 @@ func _run() -> void:
 				quit(0)
 				return
 		if flow.quit_requested or arcade.watchdog_stalled():
-			printerr("NEAT Arcade stopped without completing a match; state %d/%d" % [flow.state, flow.sub])
+			printerr("NEAT Arcade stopped without completing a match | " + arcade.watchdog_details(flow))
 			arcade.loot.heartbeat(true)
 			quit(1)
 			return

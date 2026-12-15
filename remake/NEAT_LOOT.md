@@ -40,14 +40,15 @@ attack/guard log ratio is limited to -0.60..+0.60, with critical bonus at most
 retain their existing damage path. Boss victories guarantee Epic-or-better
 drops and have 20% steal chance. Encounter-start boss difficulty scales reward
 power up to +18%, gives up to 9% extra Legendary-floor chance, and grants 2–6
-salvage materials on victory. Easier bosses retain the base rewards. After 20 live wins without a drop improvement
+salvage materials on victory. Easier bosses retain the base rewards. After 12–20 live wins without a drop improvement (depending on recent win rate
+and drought), or 80 active matches without an upgrade on the next victory,
 a pity roll targets the weakest slot and preserves its affixes, set and rarity.
 At extreme floating-point magnitudes it uses a representable increment; if no
 finite increment is possible the pity remains due. Bosses are enhanced existing opponents.
 
 Salvage yields 1 + rarity index materials. Auto-crafting spends 12 + 6 per
 rarity index for +15% power (+25% at Divine), choosing marginal whole-build gain
-per material with up to 75% preference for lagging slots. Divine crafts add one
+per material with up to 100% preference for lagging slots. Divine crafts add one
 missing affix until all seven are unlocked, retaining existing affixes and sets.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
@@ -58,8 +59,13 @@ bank reaches 75% of the cheapest eligible fusion. After 20 actual matches,
 a bounded material-income EMA can discount craft/fusion costs by up to 25%
 when earnings are low. Prices never exceed the original costs; offline claims
 do not change the economy EMA. Auto-equip requires a small
-positive whole-build improvement and protects near-complete sets. Live drops
-sometimes favor the weaker of two randomly sampled slots; both live and offline
+positive whole-build improvement and protects near-complete sets. Rare through
+Mythic equipment can be automatically reforged: add one useful missing affix
+(up to 2 + rarity index / 2 affixes), never remove a stat, set or item power.
+Costs are 18 + 3 per rarity index before the economy discount. At most one
+reforge per automation transaction, sharing the craft quota and fusion reserve. Live drops
+favor the weaker of two randomly sampled slots with 25–60% probability, based
+on the gap between mean and weakest power; both live and offline
 normal drop bases are capped at the selected slot plus 0.50 log-power to avoid
 runaway cross-slot scaling from one unusually powerful item. Up to 64 actions run per
 match or offline claim; surplus remains saved for subsequent matches.
@@ -71,14 +77,17 @@ drops at 0.75% and separate Epic-or-better boss rewards at 0.15% per estimated
 win. Fractional estimated wins and the offline pity drought carry across claims.
 Rarity counts/salvage are aggregated by slot and rarity; up to three representative
 maxima per group improve affix/set selection while bounding work independently of
-duration. Small groups sample individual rolls. After 200 accumulated estimated
-wins with no upgrade, one pity reward is attempted. The lifetime salvage count
+duration. Small groups sample individual rolls. After 150–200 accumulated estimated
+wins with no upgrade (based on actual recent win rate), one pity reward is attempted.
+Offline slot assignment uses fixed start-of-claim catch-up weights. Complement
+sampling improves rare-failure accuracy for large binomial probabilities; empty
+batches and unused rarity scans are skipped. The lifetime salvage count
 includes every rejected item in each batch.
 Crafting and fusion run on the resulting materials. This is a bounded
 approximation, not a frame-by-frame replay; no offline duration cap and no
 offline neural matches, generations or checkpoint writes. Offline boss and pity
 counts are separate from actual live victories. Reports include craft/fusion
-counts, gross credited materials, spending, net material change, pity and power
+counts, reforge totals, gross credited materials, spending, net material change, pity and power
 change. Gross totals exclude materials lost to the bank cap; older reports keep
 their net totals without inventing unavailable gross numbers; the graphical report automatically
 continues after 15 seconds (Enter/Space also dismisses). Headless retains the
@@ -86,7 +95,9 @@ report for the next graphical launch.
 
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
-Manually opened menus still pause gameplay. Legendary, Mythic and Divine drops
+The player equipment screen marks the weakest slot with an asterisk and displays
+pity progress; history includes reforge and drought counters. Manually opened
+menus still pause gameplay. Legendary, Mythic and Divine drops
 and promotions display a short fading/sliding notification that never pauses play.
 Only one notice is retained, preferring higher rarity during a short burst.
 Whole-log average power milestones celebrate newly crossed powers of ten once;
@@ -96,10 +107,13 @@ existing saves start at their current milestone without replaying old rewards.
 
 The existing Documents/Tekken3/neat_loot_v1.json (or configured save directory)
 retains its filename and version-2 schema, with optional automation counters.
-New boss samples, fractional offline wins, economy, milestones and offline drought fields default safely
+New boss samples, fractional offline wins, economy, milestones, reforge counters
+and live/offline drought fields default safely
 when absent. No existing equipment, counters or stored brain data are reset.
 Version-1 migration retains the existing .pre-rpg.bak; first upgrade of a v2
-document creates .pre-auto.bak without replacing an existing backup. Unknown or
+document creates .pre-auto.bak without replacing an existing backup. Existing
+v2 automation saves receive a one-time .pre-reforge.bak before the new system
+spends materials; no existing backup is replaced. Unknown or
 invalid loot saves disable writes. Loot-only atomic writes retain a verified temporary file on rename failure and
 recover it before another write. Full float precision is retained; new counters
 saturate at 9 quadrillion without lowering older values. Invalid report and affinity
@@ -112,7 +126,9 @@ directory. Existing directly launched Godot sessions using the same explicit
 save directory are checked when possible; use only the supplied shortcuts.
 The shared Arcade watchdog warns after 5 active minutes and stops after 20
 active minutes without a completed match. Intentional pause frames are excluded;
-no artificial match results or brain resets are generated. Graphical mode exits
+no artificial match results or brain resets are generated. Warning and stop logs
+include state/substate, phase dwell, active and paused seconds, load count, stage,
+and fight health/result where available. Only bounded diagnostic state is kept. Graphical mode exits
 through its existing shutdown path; Headless Arcade restarts after abnormal runtime exits, with backoff and a stop
 after five consecutive short failures. Exit 2 (assets or persistence unsafe)
 stops immediately. Normal exits stop; Ctrl+C ends supervision. Logs are under
@@ -130,7 +146,9 @@ and counter regression checks. It uses in-memory gear and a unique temporary
 loot-only save directory to exercise interrupted-write recovery and reopening.
 A 5,000-match seeded synthetic stress loop also covers boss adaptation, offline
 accounting, Divine crafting, rotation, healing bounds and a save roundtrip.
-The audit also checks economy bounds, boss reward scaling, damage caps, watchdog
+The audit also checks additive/automatic reforging, adaptive pity, weighted slot
+allocation, binomial symmetry, legacy and invalid reforge state, economy bounds,
+boss reward scaling, damage caps, watchdog
 pause/reset, milestone persistence, legacy defaults and offline gross accounting.
 Baseline profiles are reused during candidate scans, identical offers and unaffordable
 fusion scans are skipped, history and notices are bounded,

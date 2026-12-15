@@ -269,6 +269,59 @@ func _initialize() -> void:
 	var total_before := Value.integer(offline_audit.pending["materials_earned"], 0)
 	offline_audit.merge_report(offline_result)
 	check(Value.integer(offline_audit.pending["materials_earned"], -1) == total_before * 2, "merged offline gross reporting")
+	# Reforge/pity and compatibility audit, in memory only.
+	var reforge_test := Loot.new(101)
+	reforge_test.quiet = true
+	reforge_test.gear[0] = 2.0
+	reforge_test.gear_affix[0] = 0
+	reforge_test.gear_rarity[0] = 2
+	reforge_test.gear_set[0] = 0
+	reforge_test.gear_bonus[0] = 1
+	reforge_test.add_materials(100)
+	var before_reforge := reforge_test.materials
+	var reforge_price := reforge_test.reforge_cost(0)
+	var bit := reforge_test.reforge_bit(0)
+	check(bit >= 0 and reforge_test.reforge(0, bit), "useful additive reforge")
+	check(reforge_test.gear[0] == 2.0 and reforge_test.gear_affix[0] == 0 and reforge_test.gear_rarity[0] == 2 and reforge_test.gear_set[0] == 0 and (reforge_test.gear_bonus[0] & 1) == 1, "reforge retains all original gear metadata")
+	check(reforge_test.materials == before_reforge - reforge_price and reforge_test.reforged == 1, "reforge exact cost and count")
+	check(not reforge_test.reforge(0, bit), "duplicate affix cannot charge materials")
+	var reforge_auto := Loot.new(102)
+	reforge_auto.quiet = true
+	reforge_auto.gear_rarity.fill(2)
+	reforge_auto.gear_bonus.fill(1)
+	reforge_auto.add_materials(25)
+	reforge_auto.automate()
+	check(reforge_auto.reforged == 1 and reforge_auto.materials == 1, "automatic reforge bounded to one and pays once")
+	var pity_adaptive := Loot.new(103)
+	pity_adaptive.quiet = true
+	check(pity_adaptive.pity_target() == Loot.PITY_WINS, "neutral pity target")
+	pity_adaptive.recent_win_rate = 0.0
+	pity_adaptive.dry_matches = 40
+	check(pity_adaptive.pity_target() == Loot.MIN_PITY_WINS and pity_adaptive.offline_pity_target() == 150, "losing drought receives earlier pity")
+	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT
+	check(pity_adaptive.pity_due(), "match drought pity due on next victory")
+	pity_adaptive.record_result(false)
+	check(pity_adaptive.live_pity_rewards == 0 and pity_adaptive.live_wins == 0, "loss does not award pity")
+	var parity := Loot.new(104)
+	parity.gear[7] = 10.0
+	check(parity.catchup_chance(Loot.mean_power(parity.gear)) > 0.25 and parity.slot_weight(0, Loot.mean_power(parity.gear)) > parity.slot_weight(7, Loot.mean_power(parity.gear)), "dominant slot does not dominate future allocation")
+	check(parity.binomial(100, 1.0) == 100 and parity.binomial(100, 0.0) == 0, "binomial endpoints")
+	var symmetric := Loot.new(105)
+	var complement := Loot.new(105)
+	check(symmetric.binomial(100000, 0.99) + complement.binomial(100000, 1.0 - 0.99) == 100000, "binomial complement for rare failures")
+	check(Arcade.watchdog_dwell_next(12, false, true) == 12 and Arcade.watchdog_dwell_next(12, true, false) == 0 and Arcade.watchdog_dwell_next(12, false, false) == 13, "watchdog phase dwell tracks transitions and pause")
+	var reforge_copy := Loot.new(106)
+	check(reforge_copy._restore(reforge_test._snapshot()) and reforge_copy._snapshot() == reforge_test._snapshot(), "reforge counters and gear roundtrip")
+	var legacy_reforge := reforge_test._snapshot()
+	for key: String in ["reforged", "dry_matches", "live_pity_rewards"]:
+		(legacy_reforge["automation"] as Dictionary).erase(key)
+	check(reforge_copy._restore(legacy_reforge) and reforge_copy.gear == reforge_test.gear and reforge_copy.gear_bonus == reforge_test.gear_bonus and reforge_copy.reforged == 0, "pre-reforge save metadata retained")
+	var corrupt_reforge := reforge_test._snapshot()
+	corrupt_reforge["automation"]["reforged"] = -1
+	var stable_reforge := reforge_copy._snapshot()
+	check(not reforge_copy._restore(corrupt_reforge) and reforge_copy._snapshot() == stable_reforge, "invalid reforge counter rejected transactionally")
+	var reforge_offline := reforge_auto.offline(86400 * 365)
+	check(Value.integer(reforge_offline["reforges"], -1) >= 0 and Value.integer(reforge_offline["drops"], -1) == Value.integer(reforge_offline["upgrades"], -1) + Value.integer(reforge_offline["discarded"], -1), "offline weighted allocation and reforge accounting")
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
 	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
 	print("NEAT loot smoke: %d failures" % failures)

@@ -166,12 +166,19 @@ func _draw_equipment() -> void:
 	var masks := loot.enemy_bonus if opponent_page else loot.gear_bonus
 	var sets := loot.enemy_set if opponent_page else loot.gear_set
 	_pair("AVERAGE POWER", Loot.format_power(Loot.mean_power(items)), 85)
+	if not opponent_page:
+		var progress := 1.0 if loot.pity_due() else clampf(float(loot.dry_wins) / float(loot.pity_target()), 0.0, 1.0)
+		fill(25, 101, 318, 3, Color(0.20, 0.22, 0.34))
+		fill(25, 101, 318 * progress, 3, Color.GOLD if loot.pity_due() else Color.DODGER_BLUE)
 	for i in Loot.SLOTS.size():
 		var y := 108 + 18 * i
 		if i == selected_slot:
 			fill(25, y, 318, 18, Color(0.25, 0.26, 0.42, 0.9))
 		fill(27, y + 3, 5, 12, RARITY_COLORS[tiers[i]])
-		text(Loot.SLOTS[i] + " " + Loot.AFFINITIES[affinities[i]], 0, 6, 37, y)
+		var slot_name := Loot.SLOTS[i] + " " + Loot.AFFINITIES[affinities[i]]
+		if not opponent_page and i == loot.weakest_slot():
+			slot_name += " *"
+		text(slot_name, 0, 6, 37, y)
 		var value := Loot.format_power(items[i])
 		text(value, 0, 7, 341 - text_width(value, 0), y)
 	var detail := Loot.RARITIES[tiers[selected_slot]]
@@ -182,7 +189,7 @@ func _draw_equipment() -> void:
 	var difference := items[selected_slot] - other[selected_slot]
 	var comparison := "VS EVEN"
 	if absf(difference) > 0.00001:
-		comparison = "VS " + ("+" if difference > 0.0 else "-") + (Loot.format_power(absf(difference)) + "X" if absf(difference) < 12.0 else "HUGE")
+		comparison = "VS " + (Loot.format_power(difference) + "X" if absf(difference) < 12.0 else ("HIGHER" if difference > 0.0 else "LOWER"))
 	text(comparison, 0, 6, 341 - text_width(comparison, 0), 254)
 	var names: Array[String] = []
 	for bit in Loot.BONUS_NAMES.size():
@@ -204,7 +211,7 @@ func _draw_equipment() -> void:
 	var craft_label := "C +%d PCT / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), cost] if loot.materials >= cost and not loot.save_error else "NEED %d MATS" % cost
 	centred(craft_label if not opponent_page else "TEMPORARY OPPONENT GEAR", 0, 7, 100 if not opponent_page else 184, 420)
 	if not opponent_page:
-		text("UP DOWN SLOT", 0, 6, 205, 420)
+		text("* WEAKEST SLOT", 0, 6, 205, 420)
 	centred("U CLOSE TAB SWITCH H HISTORY", 0, 7, 184, 435)
 	if loot.save_error:
 		centred("LOOT SAVE ERROR", 0, 7, 184, 446)
@@ -218,16 +225,17 @@ func _draw_history() -> void:
 	_bar(51)
 	centred("LOOT HISTORY", 1, 6, 184, 54)
 	_pair("EQUIPPED / SALVAGED", "%d / %d" % [loot.equipped, loot.discarded], 83)
-	_pair("CRAFTS / FUSIONS", "%d / %d" % [loot.crafted, loot.fused], 100)
-	_pair("BOSS / PITY WINS", "%d / %d/%d" % [loot.boss_wins, mini(loot.dry_wins, Loot.PITY_WINS), Loot.PITY_WINS], 117)
+	_pair("CRAFT/FUSE/REFORGE", "%d/%d/%d" % [loot.crafted, loot.fused, loot.reforged], 100)
+	_pair("PITY WINS / LIMIT", "%d/%d%s" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target(), " DUE" if loot.pity_due() else ""], 117)
 	_pair("EXPERIENCE", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 134)
 	for i in Loot.RARITIES.size():
 		fill(27, 155 + 16 * i, 5, 12, RARITY_COLORS[i])
 		text(Loot.RARITIES[i], 0, 6, 37, 155 + 16 * i)
 		var count := str(loot.rarity_drops[i])
 		text(count, 0, 7, 341 - text_width(count, 0), 155 + 16 * i)
-	for i in mini(8, loot.history.size()):
-		centred(loot.history[i], 0, 7, 184, 272 + 17 * i)
+	centred("BOSS %d PITY %d DRY %d" % [loot.boss_wins, loot.live_pity_rewards, loot.dry_matches], 0, 6, 184, 270)
+	for i in mini(7, loot.history.size()):
+		centred(loot.history[i], 0, 7, 184, 288 + 17 * i)
 	centred("H BACK U CLOSE TAB SWITCH", 0, 7, 184, 433)
 
 func _draw_report() -> void:
@@ -253,7 +261,7 @@ func _draw_report() -> void:
 	var gain_label := ("+" if power_gain >= 0.0 else "-") + Loot.format_power(absf(power_gain)) + "X"
 	centred("POWER CHANGE " + gain_label, 0, 6, 184, 134)
 	_pair("MATERIALS / RARE", "%d / %d" % [Value.integer(d.get("materials", 0), 0), Value.integer(d.get("rare_drops", 0), 0)], 318)
-	centred("C %d F %d BOSS %d PITY %d" % [Value.integer(d.get("crafts", 0), 0), Value.integer(d.get("fusions", 0), 0), Value.integer(d.get("boss_drops", 0), 0), Value.integer(d.get("pity_rewards", 0), 0)], 0, 6, 184, 390)
+	centred("C %d F %d R %d B %d P %d" % [Value.integer(d.get("crafts", 0), 0), Value.integer(d.get("fusions", 0), 0), Value.integer(d.get("reforges", 0), 0), Value.integer(d.get("boss_drops", 0), 0), Value.integer(d.get("pity_rewards", 0), 0)], 0, 6, 184, 390)
 	var slot := Value.integer(d.get("slot", -1), -1)
 	if slot >= 0 and slot < Loot.SLOTS.size():
 		centred("BEST FOUND " + Loot.RARITIES[clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)], 0, 6, 184, 342)

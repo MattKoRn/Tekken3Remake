@@ -711,7 +711,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _physics_process(_delta: float) -> void:
 	if _neat_arcade != null and (_neat_arcade.loot.save_error or _neat_arcade.watchdog_stalled() or (_neat_arcade_persistent and not _neat_arcade.agent.persistent)):
-		Log.warning("NEAT Arcade: persistence unsafe or watchdog stalled; stopping without resetting progression")
+		Log.warning("NEAT Arcade: persistence unsafe or watchdog stalled; stopping without resetting progression | " + _neat_arcade.watchdog_diagnostic)
 		_quit()
 		return
 	if _neat_loot_view != null and _neat_loot_view.visible:
