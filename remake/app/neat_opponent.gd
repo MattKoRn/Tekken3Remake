@@ -5,6 +5,7 @@ extends RefCounted
 const Population = preload("res://core/ai/neat_population.gd")
 const Value = preload("res://core/ai/neat_value.gd")
 const Trial = preload("res://core/ai/neat_trial.gd")
+const FighterContext = preload("res://core/ai/neat_fighter_context.gd")
 const SAVE_NAME := "neat_population_v2.dat"
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
@@ -264,6 +265,7 @@ func pad(f: FightState) -> int:
 				1.0 if enemy.attack_alert != 0 else 0.0,
 				clampf(float(self_f.char_id) / 31.0, 0.0, 1.0),
 				clampf(float(enemy.char_id) / 31.0, 0.0, 1.0)])
+			features = FighterContext.append_to(features, self_f, enemy)
 			_previous_delta = delta
 			var outputs := engine.evaluate(engine.current() if training else engine.best(), features, _memory)
 			var previous := _action

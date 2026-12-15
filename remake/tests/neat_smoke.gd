@@ -3,6 +3,7 @@ extends SceneTree
 const Population = preload("res://core/ai/neat_population.gd")
 const Value = preload("res://core/ai/neat_value.gd")
 const Trial = preload("res://core/ai/neat_trial.gd")
+const FighterContext = preload("res://core/ai/neat_fighter_context.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
 const Opponent = preload("res://app/neat_opponent.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
@@ -30,6 +31,7 @@ func _initialize() -> void:
 	_check_save_migration()
 	_check_controller()
 	_check_trial_evolution()
+	_check_fighter_context()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -255,3 +257,82 @@ func _check_trial_evolution() -> void:
 	check((copy["edges"] as Dictionary).size() == 2, "zero/disabled connections pruned")
 	for i in 4:
 		check(p.evaluate(pruned, input, before) == p.evaluate(copy, input, after), "pruning preserves recurrent outputs")
+
+## The same genome must be able to produce different decisions from identity
+## and actual move data, while legacy inputs retain their numerical meaning.
+func _check_fighter_context() -> void:
+	var own := FighterState.new()
+	var enemy := FighterState.new()
+	own.char_id = Character.PAUL
+	own.bank_type = BankType.PAUL
+	enemy.char_id = Character.JIN
+	enemy.bank_type = BankType.JIN
+	var base := PackedFloat32Array()
+	base.resize(Population.LEGACY_FEATURE_COUNT)
+	base[8] = 1.0
+	var features := FighterContext.append_to(base, own, enemy)
+	check(features.size() == Population.FEATURE_COUNT and Population.FEATURE_COUNT == 220, "fighter context feature count")
+	var start := Population.LEGACY_FEATURE_COUNT
+	check(features[start + Character.PAUL] == 1.0 and features[start + Character.KING] == 0.0, "own identity is one-hot")
+	check(features[start + Population.CONTEXT_PER_FIGHTER + Character.JIN] == 1.0, "opponent identity independent")
+	var p := Population.new(123)
+	var genome := {"edges": {0: [Population.CONTEXT_BASE + Character.PAUL, Population.INPUTS, 1.0, true],
+		1: [Population.CONTEXT_BASE + Character.KING, Population.INPUTS, -1.0, true],
+		2: [Population.CONTEXT_BASE + Population.CONTEXT_PER_FIGHTER + Character.JIN, Population.INPUTS + 1, 1.0, true]}}
+	var paul := p.evaluate(genome, features)
+	own.char_id = Character.KING
+	own.bank_type = BankType.KING
+	var king := p.evaluate(genome, FighterContext.append_to(base, own, enemy))
+	check(paul[0] > 0.7 and king[0] < -0.7 and paul[1] == king[1], "one shared genome distinguishes fighters")
+	enemy.char_id = Character.NINA
+	check(p.evaluate(genome, FighterContext.append_to(base, own, enemy))[1] == 0.0, "same genome distinguishes opponent")
+	own.char_id = Character.MOKUJIN
+	own.bank_type = BankType.PAUL
+	var borrowed := FighterContext.encode(own)
+	own.bank_type = BankType.KING
+	var copied := FighterContext.encode(own)
+	check(borrowed[Character.MOKUJIN] == 1.0 and copied[Character.MOKUJIN] == 1.0, "Mokujin selected identity retained")
+	check(borrowed[Population.CONTEXT_CHARACTER_COUNT + BankType.PAUL] == 1.0 and copied[Population.CONTEXT_CHARACTER_COUNT + BankType.KING] == 1.0, "Mokujin actual move bank distinguished")
+	var row := MoveRow.new()
+	row.index = 3
+	row.attack = 1
+	row.length = 40
+	row.active_first = 12
+	row.active_last = 16
+	row.damage_word = 25
+	own.root_move = row
+	own.cur_slot = 2
+	own.move_frame = 5
+	var first := FighterContext.encode(own)
+	var slot_offset := Population.CONTEXT_CHARACTER_COUNT + Population.CONTEXT_BANK_COUNT
+	var row_offset := slot_offset + Population.CONTEXT_SLOT_BITS
+	var trait_offset := row_offset + Population.CONTEXT_ROW_BITS
+	check(first[slot_offset + 1] == 1.0 and first[row_offset] == 1.0 and first[row_offset + 1] == 1.0, "exact discrete slot and row bits")
+	check(first[trait_offset] == 1.0 and absf(first[trait_offset + 2] - 0.25) < 0.001, "actual move damage feature")
+	var move_genome := {"edges": {0: [Population.CONTEXT_BASE + row_offset, Population.INPUTS, 1.0, true]}}
+	var first_output := p.evaluate(move_genome, FighterContext.append_to(base, own, enemy))[0]
+	row.index = 4
+	own.cur_slot = 4
+	own.move_frame = 15
+	var second := FighterContext.encode(own)
+	check(first != second and second[trait_offset + 8] == 0.0, "move identity and timing update")
+	check(first_output > 0.7 and p.evaluate(move_genome, FighterContext.append_to(base, own, enemy))[0] == 0.0, "same neural weights distinguish executed moves")
+	var legacy_genome := {"edges": {0: [8, Population.INPUTS, 1.0, true]}}
+	check(p.evaluate(legacy_genome, base) == p.evaluate(legacy_genome, FighterContext.append_to(base, own, enemy)), "42-input policy stays compatible")
+	# Revision-2 checkpoint fixture: old graph only, no new input ranks.
+	var previous := p.snapshot().duplicate(true)
+	previous["revision"] = 2
+	var old_population: Array[Dictionary] = []
+	for i in Population.SIZE:
+		old_population.append({"edges": {0: [8, Population.INPUTS, 0.5, true]}, "score": 1.0})
+	previous["population"] = old_population
+	previous["champion"] = old_population[0].duplicate(true)
+	for i in Population.CONTEXT_FEATURES:
+		(previous["ranks"] as Dictionary).erase(Population.CONTEXT_BASE + i)
+	var restored := Population.new(456)
+	check(restored.restore(previous), "revision-2 checkpoint migrates")
+	check(restored.best()["edges"] == old_population[0]["edges"], "previous frozen champion unchanged")
+	check(restored._has_context(restored.current()), "training population receives new context links")
+	check((restored.current()["edges"] as Dictionary)[0] == (old_population[0]["edges"] as Dictionary)[0], "original connection weight retained")
+	var again := Population.new(789)
+	check(again.restore(restored.snapshot()) and again.snapshot() == restored.snapshot(), "new context persists in one checkpoint")

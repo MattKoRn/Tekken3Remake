@@ -40,7 +40,7 @@ godot --path remake -- --neat-arcade
 
 The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run spends five seconds moving the highlight between random unlocked fighters (all available in this isolated training session). A final uniform draw across distinct fighters avoids the last confirmed fighter when possible. A win keeps the same fighter for the next stage; every loss automatically continues into a fresh five-second character roulette and retries the current ladder stage. There is no automatic retry limit. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently. Visible autoplay keeps simulating when its window loses focus, mutes the entire game mix until focus returns, and hides the statistics overlay by default (F3 or --stats can show it). Ordinary non-NEAT gameplay retains its existing focus behaviour.
 
-The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the version-2 population container, now with revision-2 evolution. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. The upgrade retains legacy node IDs, weights, historical markings and RNG; old fitness scores are invalidated once and the old champion is placed first for reevaluation. The generation counter and curriculum are retained. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
+The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the version-2 population container, now with revision-3 evolution. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. The upgrade retains legacy node IDs, weights, historical markings and RNG; old fitness scores are invalidated once and the old champion is placed first for reevaluation. The generation counter and curriculum are retained. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
 
 ### Enhanced evolution (revision 1)
 
@@ -61,7 +61,39 @@ Fitness averages raw match outcomes with a bounded difficulty correction. The co
 
 A character-specific library retains up to four distinct two-action follow-ups observed on consecutive decisions with actual damage in hit reaction/juggle conditions. The bank is updated only at generation boundaries and provides a small output-score hint after a confirmed hit; it never bypasses physical pad inputs or forces a combo. Timing, matchup and actual move execution can vary. Pruning applies only to offspring, removing disabled, exactly-zero and output-disconnected links while retaining innovation IDs and preserving active recurrent paths.
 
-The checkpoint remains in the version-2 container. Revision-0/1 scores are invalidated once because objectives and evaluation budget changed; existing weights, topology, archives, curriculum and generation history remain. Previously archived donor scores are reset so new evaluated scores can replace them.
+The checkpoint remains in the version-2 container. Revision-0/1 scores were invalidated because objectives and evaluation budget changed; existing weights, topology, archives, curriculum and generation history remain. Previously archived donor scores are reset so new evaluated scores can replace them.
+
+### Revision 3: one fighter-aware brain
+
+The trainer has exactly one shared evolving population, innovation registry, champion and
+checkpoint, rather than loading separate networks for individual fighters. All matches contribute
+to the same evolutionary process. The current genome still plays three matches even when the
+Arcade roulette selects a different fighter between them. The champion is shared in play mode;
+character-specific archived genomes remain breeding donors, not separate active policies.
+
+The first 42 input channels and all previous output and hidden node IDs retain their meanings.
+Two additional 89-channel blocks separately describe the controlled fighter and opponent:
+
+- 23 one-hot character identity channels (22 known IDs plus unknown).
+- 22 one-hot actual motion-bank channels (21 possible bank IDs plus unknown). Mokujin can
+  therefore retain his selected identity while showing the fighting style he currently copies.
+- 16 exact binary move-slot bits and 16 move-row-index bits, rather than a scalar move ID.
+- 12 move traits: row availability, own-bank flag, damage, attack flag, animation length,
+  first/last active frame, progress, time until active, time remaining, attack class and branch
+  availability. These describe the current executing move, not future enemy commands.
+
+There are 220 total inputs and the same 31 outputs. New genomes receive small outgoing links
+from context channels up to the existing edge limit. Revision-2 checkpoints migrate in place:
+existing weights and innovation IDs are retained, the old frozen champion remains intact,
+and new context links are added to the training population where capacity permits. Existing
+fitness and partial evaluations are invalidated once because the policies have changed;
+generation history, archives, curriculum and checkpoint location remain. Legacy 32- and
+42-input inference is still accepted. No separate per-character saves are created.
+
+The architecture gives the shared brain the ability to condition decisions on the actual fighter,
+opponent and move; effective character-specific strategies must still evolve through gameplay.
+The physical-pad action vocabulary is unchanged. The manual headless VS trainer uses its
+existing fixed roster, whereas both Arcade shortcuts continue training across random fighters.
 
 ### Headless Arcade autoplay
 
@@ -104,7 +136,7 @@ checkpoint reads/writes. Do not start a second coordinator, rendered training or
 
 ## Evolution and scoring
 
-24–64 genomes per generation, 42 normalized observations, 30 physical-pad actions and one
+24–64 genomes per generation, 220 normalized/discrete observations, 30 physical-pad actions and one
 phase-duration output. The network evolves feed-forward and recurrent connections, including
 self-loops; backward/same-rank connections use the previous decision's activation. Memory is
 per controller and resets on each round/match. Historical markings, crossover, fitness sharing,

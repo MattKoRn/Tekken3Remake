@@ -7,11 +7,22 @@ const Trial = preload("res://core/ai/neat_trial.gd")
 const INPUTS := 32
 # Keep old output/hidden IDs stable: appended observations have reserved IDs.
 const EXTRA_INPUT_BASE := 1000000
-const EXTRA_INPUTS := 10
+const LEGACY_EXTRA_INPUTS := 10
+const LEGACY_FEATURE_COUNT := INPUTS + LEGACY_EXTRA_INPUTS
+# A stable append-only feature ABI. Separate blocks for controlled fighter/enemy.
+const CONTEXT_CHARACTER_COUNT := 23 # 22 IDs and unknown
+const CONTEXT_BANK_COUNT := 22 # bank types 0..20 and unknown
+const CONTEXT_SLOT_BITS := 16
+const CONTEXT_ROW_BITS := 16
+const CONTEXT_TRAITS := 12
+const CONTEXT_PER_FIGHTER := CONTEXT_CHARACTER_COUNT + CONTEXT_BANK_COUNT + CONTEXT_SLOT_BITS + CONTEXT_ROW_BITS + CONTEXT_TRAITS
+const CONTEXT_FEATURES := CONTEXT_PER_FIGHTER * 2
+const CONTEXT_BASE := EXTRA_INPUT_BASE + LEGACY_EXTRA_INPUTS
+const EXTRA_INPUTS := LEGACY_EXTRA_INPUTS + CONTEXT_FEATURES
 const FEATURE_COUNT := INPUTS + EXTRA_INPUTS
 const ARCHIVE_LIMIT := 16
 const CHARACTER_LIMIT := 64
-const REVISION := 2
+const REVISION := 3
 const OUTPUTS := 31
 const FIRST_HIDDEN := INPUTS + OUTPUTS
 const SIZE := 24
@@ -60,7 +71,7 @@ static func _input_node(n: int) -> bool:
 
 func _fresh_genome() -> Dictionary:
 	var edges: Dictionary = {}
-	for a in FEATURE_COUNT:
+	for a in LEGACY_FEATURE_COUNT:
 		var source := a if a < INPUTS else EXTRA_INPUT_BASE + a - INPUTS
 		for b in range(INPUTS, FIRST_HIDDEN):
 			if rng.randf() < (0.10 if a < INPUTS else 0.06) or a == 8:
@@ -70,7 +81,31 @@ func _fresh_genome() -> Dictionary:
 		var a := rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
 		var b := a if i == 0 else rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
 		edges[_mark(a, b)] = [a, b, rng.randf_range(-0.5, 0.5), true]
-	return {"edges": edges, "score": 0.0}
+	var genome := {"edges": edges, "score": 0.0}
+	_seed_context(genome)
+	return genome
+
+## Seed one small outgoing link per context channel wherever capacity allows.
+## Interleave sides so a nearly-full legacy genome gets both perspectives.
+## The existing connections and innovation IDs are never replaced.
+func _seed_context(genome: Dictionary) -> void:
+	var edges: Dictionary = genome["edges"] as Dictionary
+	for channel in CONTEXT_PER_FIGHTER:
+		for side in 2:
+			if edges.size() >= MAX_EDGES:
+				return
+			var source := CONTEXT_BASE + side * CONTEXT_PER_FIGHTER + channel
+			var target := rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
+			var mark := _mark(source, target)
+			if not edges.has(mark):
+				edges[mark] = [source, target, rng.randf_range(-0.10, 0.10), true]
+
+func _has_context(genome: Dictionary) -> bool:
+	for e: Array in (genome["edges"] as Dictionary).values():
+		var source := Value.integer(e[0])
+		if source >= CONTEXT_BASE and source < CONTEXT_BASE + CONTEXT_FEATURES and Value.flag(e[3]):
+			return true
+	return false
 
 func _mark(a: int, b: int) -> int:
 	var key := "%d:%d" % [a, b]
@@ -79,12 +114,13 @@ func _mark(a: int, b: int) -> int:
 		next_mark += 1
 	return Value.integer(marks[key])
 
-func _nodes(edges: Dictionary) -> Array[int]:
+func _nodes(edges: Dictionary, include_all_inputs: bool = false) -> Array[int]:
 	var nodes: Array[int] = []
 	for n in FIRST_HIDDEN:
 		nodes.append(n)
-	for i in EXTRA_INPUTS:
-		nodes.append(EXTRA_INPUT_BASE + i)
+	if include_all_inputs:
+		for i in EXTRA_INPUTS:
+			nodes.append(EXTRA_INPUT_BASE + i)
 	for item: Array in edges.values():
 		for n: int in [Value.integer(item[0]), Value.integer(item[1])]:
 			if not nodes.has(n):
@@ -100,7 +136,7 @@ func _nodes(edges: Dictionary) -> Array[int]:
 func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictionary = {}) -> PackedFloat32Array:
 	var result := PackedFloat32Array()
 	result.resize(OUTPUTS)
-	if features.size() != INPUTS and features.size() != FEATURE_COUNT:
+	if features.size() != INPUTS and features.size() != LEGACY_FEATURE_COUNT and features.size() != FEATURE_COUNT:
 		return result
 	var edges: Dictionary = genome["edges"] as Dictionary
 	var incoming: Dictionary = {}
@@ -114,7 +150,7 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 	for n in INPUTS:
 		values[n] = features[n]
 	for i in EXTRA_INPUTS:
-		values[EXTRA_INPUT_BASE + i] = features[INPUTS + i] if features.size() == FEATURE_COUNT else 0.0
+		values[EXTRA_INPUT_BASE + i] = features[INPUTS + i] if INPUTS + i < features.size() else 0.0
 	for n in _nodes(edges):
 		if _input_node(n):
 			continue
@@ -141,11 +177,15 @@ func _mutate(genome: Dictionary) -> void:
 		if rng.randf() < 0.02 * mutation_scale:
 			e[3] = not Value.flag(e[3])
 	if edges.size() < MAX_EDGES and rng.randf() < minf(0.65, 0.25 * mutation_scale):
-		var nodes := _nodes(edges)
+		var nodes := _nodes(edges, true)
+		var targets: Array[int] = []
+		for node in nodes:
+			if not _input_node(node):
+				targets.append(node)
 		for attempt in 20:
 			var a := nodes[rng.randi_range(0, nodes.size() - 1)]
-			var b := nodes[rng.randi_range(0, nodes.size() - 1)]
-			if _input_node(b) or (Value.number(ranks[a]) >= Value.number(ranks[b]) and rng.randf() >= 0.65):
+			var b := targets[rng.randi_range(0, targets.size() - 1)]
+			if Value.number(ranks[a]) >= Value.number(ranks[b]) and rng.randf() >= 0.65:
 				continue
 			var mark := _mark(a, b)
 			if not edges.has(mark):
@@ -459,6 +499,8 @@ func _evolve() -> void:
 		if donors.size() >= 2 and rng.randf() < 0.20:
 			var donor: Dictionary = character_archive[donors[rng.randi_range(0, donors.size() - 1)]] as Dictionary
 			child = _transfer(child, donor)
+		if not _has_context(child):
+			_seed_context(child)
 		_mutate(child)
 		if rng.randf() < 0.15 or (child["edges"] as Dictionary).size() >= MAX_EDGES - 2:
 			_prune(child)
@@ -598,11 +640,18 @@ func restore(data: Dictionary) -> bool:
 	difficulty_stats = (data.get("difficulty_stats", {}) as Dictionary).duplicate(true)
 	difficulty_reference = (data.get("difficulty_reference", {}) as Dictionary).duplicate(true)
 	if revision < REVISION:
-		# Reevaluate structures without erasing learned weights.
-		if not champion.is_empty():
+		# Reevaluate structures without erasing learned weights. Keep the frozen
+		# champion unchanged for play and seed small new links in the training
+		# population. Old checkpoints with a full graph can acquire links later.
+		if revision < 2 and not champion.is_empty():
 			population[0] = champion.duplicate(true)
 		for genome in population:
 			genome["score"] = 0.0
+			genome.erase("objectives")
+			genome.erase("descriptor")
+			genome.erase("combo_candidates")
+			if not _has_context(genome):
+				_seed_context(genome)
 		for genome in archive:
 			genome["score"] = -1.0e20
 		for donor: Dictionary in character_archive.values():
