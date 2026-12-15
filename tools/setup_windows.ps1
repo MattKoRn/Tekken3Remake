@@ -556,24 +556,23 @@ try {
 
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $shell = New-Object -ComObject WScript.Shell
-    $saveArgument = '"--neat-save-dir=' + $saveFolder + '"'
-    $headlessLauncher = Join-Path $root 'tools\launch_headless.ps1'
+    $hiddenLauncher = Join-Path $root 'tools\launch_hidden.vbs'
+    $scriptHost = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if (-not (Test-Path -LiteralPath $hiddenLauncher -PathType Leaf) -or -not (Test-Path -LiteralPath $scriptHost -PathType Leaf)) {
+        throw 'Windowless launcher or Windows Script Host is missing.'
+    }
+    $launchArguments = '"' + $hiddenLauncher + '" -Godot "' + $godot + '" -Project "' + $project + '" -SaveFolder "' + $saveFolder + '"'
     $links = @(
-        @{ Name = 'Tekken 3 NEAT Arcade Auto-Play'; Args = ('-- --neat-arcade ' + $saveArgument); Console = $true; Graphical = $true },
-        @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Args = ('--headless --rendering-method gl_compatibility --script res://app/neat_arcade_headless.gd -- ' + $saveArgument); Console = $true },
-        @{ Name = 'Tekken 3 NEAT Competitive Training'; Args = ''; Console = $true; Competitive = $true }
+        @{ Name = 'Tekken 3 NEAT Arcade Auto-Play'; Mode = ' -Graphical' },
+        @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Mode = '' },
+        @{ Name = 'Tekken 3 NEAT Competitive Training'; Mode = ' -Competitive' },
+        @{ Name = 'Tekken 3 NEAT Stop Training'; Mode = ' -Stop' }
     )
     foreach ($link in $links) {
         $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
-        if ($link.Console) {
-            $shortcut.TargetPath = (Get-Command powershell.exe -CommandType Application).Source
-            $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $headlessLauncher + '" -Godot "' + $godot + '" -Project "' + $project + '" -SaveFolder "' + $saveFolder + '"'
-            if ($link.Competitive) { $shortcut.Arguments += ' -Competitive' }
-            if ($link.Graphical) { $shortcut.Arguments += ' -Graphical' }
-        } else {
-            $shortcut.TargetPath = $godot
-            $shortcut.Arguments = ('--path "' + $project + '" ' + $link.Args).Trim()
-        }
+        $shortcut.TargetPath = $scriptHost
+        $shortcut.Arguments = $launchArguments + $link.Mode
+        $shortcut.WindowStyle = 1
         $shortcut.WorkingDirectory = $project
         $shortcut.IconLocation = $godot + ',0'
         $shortcut.Save()
@@ -589,10 +588,10 @@ try {
             }
         }
     }
-    Write-Host 'Setup complete. Arcade Auto-Play, Headless Auto-Play and Competitive Training shortcuts refreshed.'
+    Write-Host 'Setup complete. Arcade, Headless, Competitive and Stop Training shortcuts refreshed (no runtime terminal).'
     if (-not $NoLaunch) {
-        Write-Host 'Starting autonomous NEAT Arcade...'
-        Start-Process -FilePath (Get-Command powershell.exe -CommandType Application).Source -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $headlessLauncher + '"'), '-Godot', ('"' + $godot + '"'), '-Project', ('"' + $project + '"'), '-SaveFolder', ('"' + $saveFolder + '"'), '-Graphical') -WorkingDirectory $project
+        Write-Host 'Starting autonomous NEAT Arcade with hidden supervisor...'
+        Start-Process -FilePath $scriptHost -ArgumentList ($launchArguments + ' -Graphical') -WorkingDirectory $project
     }
     exit 0
 } catch {
