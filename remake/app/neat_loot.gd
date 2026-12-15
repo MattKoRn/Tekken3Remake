@@ -595,7 +595,7 @@ func notify(message: String, tier: int) -> void:
 	notification_serial += 1
 
 func check_milestone() -> void:
-	var level := floor(mean_power(gear))
+	var level := floorf(mean_power(gear))
 	if not is_finite(level) or level <= power_milestone or level < 1.0:
 		return
 	power_milestone = level
@@ -1165,8 +1165,8 @@ func offline(seconds: int) -> Dictionary:
 					chosen_score = candidate_score
 					chosen = {"power": power, "affinity": affinity, "tier": tier, "mask": mask, "set": set_id}
 		if not chosen.is_empty():
-			var tier := int(chosen["tier"])
-			if offer(slot, float(chosen["power"]), int(chosen["affinity"]), tier, int(chosen["mask"]), int(chosen["set"]), "OFFLINE", false):
+			var tier := Value.integer(chosen["tier"], 0)
+			if offer(slot, Value.number(chosen["power"], NAN), Value.integer(chosen["affinity"], -1), tier, Value.integer(chosen["mask"], 0), Value.integer(chosen["set"], -1), "OFFLINE", false):
 				upgrades += 1
 			discarded = count_add(discarded, count - 1)
 			add_materials(salvage - (1 + tier))
@@ -1257,8 +1257,8 @@ func _snapshot() -> Dictionary:
 
 static func _exact_integer(value: Variant, fallback: int) -> int:
 	if value is float:
-		var number := float(value)
-		if not is_finite(number) or floor(number) != number:
+		var number: float = value
+		if not is_finite(number) or floorf(number) != number:
 			return fallback
 	return Value.integer(value, fallback)
 
@@ -1394,7 +1394,7 @@ func _restore(data: Dictionary) -> bool:
 		return false
 	var restored_income := Value.number(auto.get("income_ema", ECONOMY_TARGET), NAN)
 	var restored_samples := _exact_integer(auto.get("economy_samples", 0), -1)
-	var restored_milestone := Value.number(auto.get("power_milestone", maxf(0.0, floor(mean_power(values)))), NAN)
+	var restored_milestone := Value.number(auto.get("power_milestone", maxf(0.0, floorf(mean_power(values)))), NAN)
 	var restored_offline_materials := _exact_integer(auto.get("offline_materials_earned", 0), -1)
 	if not is_finite(restored_income) or restored_income < 0.0 or restored_income > 20.0 or restored_samples < 0 or not is_finite(restored_milestone) or restored_milestone < 0.0 or restored_offline_materials < 0:
 		return false
