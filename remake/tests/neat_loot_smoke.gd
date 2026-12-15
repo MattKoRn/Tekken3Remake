@@ -4,7 +4,6 @@ extends SceneTree
 const Value = preload("res://core/ai/neat_value.gd")
 const Loot = preload("res://app/neat_loot.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
-const LootView = preload("res://presentation/screens/neat_loot_view.gd")
 var failures := 0
 
 func check(condition: bool, message: String) -> void:
@@ -13,6 +12,11 @@ func check(condition: bool, message: String) -> void:
 		printerr("LOOT FAIL: " + message)
 
 func _initialize() -> void:
+	# --script compiles before autoload identifiers exist. Defer UI loading until
+	# the project autoloads (including Settings) have been initialized.
+	_run.call_deferred()
+
+func _run() -> void:
 	var loot := Loot.new(42)
 	check(loot.gear.size() == 8 and loot.enemy.size() == 8, "eight global slots")
 	check(is_zero_approx(Loot.mean_power(loot.gear)), "neutral starter")
@@ -489,27 +493,42 @@ func _initialize() -> void:
 	check(scale_copy._restore(legacy_spend) and scale_copy.gear == scaling_test.gear and scale_copy.materials == scaling_test.materials and scale_copy.spending_samples == 0, "legacy spending default preserves progression")
 	check(Combat.loot_heal(1, 1000, 0.15) == 0, "no fractional damage healing inflation")
 	check(Combat.loot_hit_cap(-100.0, 99) == -2.0 and Combat.loot_hit_cap(100.0, 99) == 44.0, "integer damage and heal caps")
+	_check_popup()
+	print("NEAT loot smoke: %d failures" % failures)
+	quit(0 if failures == 0 else 1)
+
+## Keep the UI dependency out of the SceneTree script's compile-time graph.
+## The actual view is still instantiated and exercised after autoload startup.
+func _check_popup() -> void:
 	var view_script := load("res://presentation/screens/neat_loot_view.gd") as GDScript
-	check(view_script != null and view_script.can_instantiate(), "native menu script compiles")
-	# Memory-only UI fixture: no real HUD assets, disk saves or neural agents.
+	if view_script == null or not view_script.can_instantiate():
+		check(false, "native menu script compiles")
+		return
+	check(true, "native menu script compiles")
 	var popup_fixture := Loot.new(999)
 	popup_fixture.pending = {"wins": 17}
+	var popup_view := view_script.new() as Control
+	if popup_view == null:
+		check(false, "instantiate offline popup")
+		return
 	var popup_host := Control.new()
-	var popup_view := LootView.new()
+	popup_host.size = Vector2(960.0, 720.0)
+	root.add_child(popup_host)
 	popup_host.add_child(popup_view)
-	popup_view.setup(null, null, popup_fixture)
+	# Use Object.call on the typed Control rather than a Variant receiver.
+	# The fixture is memory-only: no HUD assets, saves or neural agents.
+	popup_view.call("setup", null, null, popup_fixture)
 	check(popup_view.visible and not popup_fixture.pending.is_empty(), "offline popup starts open")
-	popup_view._process(120.0)
+	popup_view.call("_process", 120.0)
 	var toggle_key := InputEventKey.new()
 	toggle_key.pressed = true
 	toggle_key.keycode = KEY_U
-	popup_view.handle(toggle_key)
+	popup_view.call("handle", toggle_key)
 	check(popup_view.visible and not popup_fixture.pending.is_empty(), "offline popup is not implicitly dismissed")
 	var continue_key := InputEventKey.new()
 	continue_key.pressed = true
 	continue_key.keycode = KEY_ENTER
-	check(popup_view.handle(continue_key), "offline continue input consumed")
+	var consumed: Variant = popup_view.call("handle", continue_key)
+	check(Value.flag(consumed), "offline continue input consumed")
 	check(not popup_view.visible and popup_fixture.pending.is_empty(), "manual continue acknowledges offline report")
 	popup_host.free()
-	print("NEAT loot smoke: %d failures" % failures)
-	quit(0 if failures == 0 else 1)
