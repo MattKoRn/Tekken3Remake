@@ -293,35 +293,9 @@ try {
         New-Item -ItemType Directory -Path $romFolder -Force | Out-Null
         throw "Put your own Tekken 3 PlayStation image (.cue preferred, with its tracks) in $romFolder and run Setup.bat again."
     }
-    $images = @(Get-ChildItem -LiteralPath $romFolder -Recurse -File |
-        Where-Object { $_.Extension -in @('.cue','.iso','.bin','.ecm','.chd') })
-    # A cue sheet represents a whole disc, unlike the individual .bin audio/data tracks.
-    $cues = @($images | Where-Object { $_.Extension -eq '.cue' })
-    $standalone = @($images | Where-Object { $_.Extension -in @('.chd','.iso') })
-    if ($cues.Count -gt 0) { $images = $cues }
-    elseif ($standalone.Count -gt 0) { $images = $standalone }
-    if ($images.Count -eq 0) {
-        throw "No supported PlayStation disc found in $romFolder. Extract ZIP/7z archives first. MAME arcade-only ROM sets cannot be used by the PlayStation NEAT Arcade mode."
-    }
-    # Prefer filenames identifying Tekken 3, then the supported Japan Rev.1 / USA releases.
-    # The converter validates the real disc contents; filenames alone are not validation.
-    $named = @($images | Where-Object { $_.BaseName -match '(?i)tekken[ _.-]*3|SLPS[ _.-]*(91202|01300)|SLUS[ _.-]*00402' })
-    if ($named.Count -gt 0) { $images = $named }
-    $images = @($images | Sort-Object @{Expression={
-        if ($_.BaseName -match '(?i)rev[ ._-]*1|91202') { 0 }
-        elseif ($_.BaseName -match '(?i)usa|00402') { 1 }
-        else { 2 }
-    }}, FullName)
-    $image = $images[0].FullName
-    if ($images.Count -gt 1) {
-        Write-Host "Found $($images.Count) candidate images; using $image"
-    } else {
-        Write-Host "Detected: $image"
-    }
-    if ([IO.Path]::GetExtension($image) -eq '.chd' -and -not (Get-Command chdman.exe -ErrorAction SilentlyContinue)) {
-        throw 'CHD conversion requires chdman from MAME on PATH. Install it or use a CUE/BIN image.'
-    }
-    & $venvPython (Join-Path $root 'tools\remake_import\convert.py') --image $image
+    # Pass the folder as a single argument. The converter detects the actual
+    # game and release, regardless of filename, case, spaces or Unicode.
+    & $venvPython (Join-Path $root 'tools\remake_import\convert.py') --auto-image-dir $romFolder
     if ($LASTEXITCODE -ne 0) { throw 'Game data conversion failed. Check disc format and dependencies.' }
 
     $godotConsole = Get-GodotConsole $godot
