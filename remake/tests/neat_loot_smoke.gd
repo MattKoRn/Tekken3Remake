@@ -157,7 +157,11 @@ func _initialize() -> void:
 	var recovered := Loot.new(47, test_dir)
 	check(not recovered.save_error, "recover complete newer transaction without save error")
 	check(recovered.gear[0] == 2.0, "recover newer transaction equipment")
-	check(expected_pending is Dictionary and recovered.pending == expected_pending, "recover complete newer transaction report")
+	if expected_pending is Dictionary:
+		var expected_report: Dictionary = expected_pending
+		check(recovered.pending == expected_report, "recover complete newer transaction report")
+	else:
+		check(false, "recover complete newer transaction report: invalid expected fixture")
 	check(Value.integer(recovered.pending.get("wins"), -1) == 10 and Value.integer(recovered.pending.get("drops"), -1) == 1 and Value.integer(recovered.pending.get("upgrades"), -1) == 1 and Value.integer(recovered.pending.get("discarded"), -1) == 0 and Value.number(recovered.pending.get("after"), NAN) == 2.0, "recovered reward values unchanged")
 	check(not FileAccess.file_exists(test_path + ".tmp"), "temporary transaction finalized")
 	var reopened := Loot.new(48, test_dir)
