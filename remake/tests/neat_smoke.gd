@@ -34,6 +34,7 @@ func _initialize() -> void:
 	_check_fighter_context()
 	_check_advanced_neat()
 	_check_revision_five()
+	_check_revision_six()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -425,3 +426,64 @@ func _check_revision_five() -> void:
 	var pattern := {"edges": {0: [Population.HISTORY_BASE + Population.OLD_HISTORY_INPUTS, Population.INPUTS, 1.0, true]}}
 	check(p.evaluate(pattern, history)[0] > 0.7, "opponent pattern input drives decision")
 	check(p.evaluate(pattern, history.slice(0, Population.REV4_FEATURE_COUNT))[0] == 0.0, "revision four input ABI accepted")
+
+func _check_revision_six() -> void:
+	var p := Population.new(71)
+	var input := PackedFloat32Array()
+	input.resize(Population.INPUTS)
+	input[8] = 1.0
+	var g := {"edges": {0: [8, Population.INPUTS, 0.5, true, 0.08], 1: [8, Population.INPUTS + 1, 0.5, true, -0.08]}, "score": 0.0, "reward_mix": 1.0}
+	var memory: Dictionary = {}
+	var first := p.evaluate(g, input, memory)
+	var second := p.evaluate(g, input, memory, 1.0)
+	check(second[0] > first[0] and second[1] < first[1], "opposite per-edge rates respond independently to reward")
+	memory.clear()
+	p.evaluate(g, input, memory)
+	var punished := p.evaluate(g, input, memory, -1.0)
+	check(punished[0] < first[0], "negative reward reverses adaptation")
+	check(p.evaluate(g, input) == first, "controller traces do not leak")
+	var node := Population.FIRST_HIDDEN
+	p.ranks[node] = 0.5
+	var modulated := {"edges": {0: [8, node, 2.0, true, 0.0], 1: [8, Population.INPUTS, 0.5, true, 0.08]}, "score": 0.0, "reward_mix": 1.0, "node_genes": {node: [2, 0.0, 1.0, 1.0]}}
+	memory.clear()
+	p.evaluate(modulated, input, memory)
+	p.evaluate(modulated, input, memory)
+	var eligibility: Dictionary = memory["eligibility"]
+	check(Value.number(eligibility["8:32"]) > 0.06, "hidden modulator amplifies learning")
+	p._prune(modulated)
+	check((modulated["edges"] as Dictionary).has(0), "pruning preserves implicit modulation path")
+	var inherited := p._offspring_seed(modulated)
+	check(inherited["node_genes"] == modulated["node_genes"], "node genes inherited by elite")
+	var crossed := p._cross(g, g)
+	check(Value.number(((crossed["edges"] as Dictionary)[0] as Array)[4]) == 0.08, "per-edge rate inherited by crossover")
+	check(Population.activate(2, 2.0) == 1.0 and Population.activate(1, 2.0) < 1.0, "distinct bounded activation functions")
+	check(Population.phase_frames({"tempo": -1.0}, -1.0) == 1 and Population.phase_frames({"tempo": 1.0}, 1.0) == 12, "evolvable phase limits")
+	check(Population.elo_update(1000.0, 1000.0, 1.0) == 1012.0 and Population.elo_update(1000.0, 1000.0, 0.0) == 988.0, "Elo win/loss update")
+	var behavior := PackedFloat32Array()
+	behavior.resize(Trial.DESCRIPTOR_SIZE)
+	var exemplar := p.current().duplicate(true)
+	exemplar["descriptor"] = behavior
+	exemplar["score"] = 10.0
+	p._map_remember(exemplar)
+	exemplar["score"] = 5.0
+	p._map_remember(exemplar)
+	check(p.style_map.size() == 1 and Value.number((p.style_map[0] as Dictionary)["score"]) == 10.0, "MAP cell retains better exemplar")
+	var restored := Population.new(8)
+	check(restored.restore(p.snapshot()) and restored.snapshot() == p.snapshot(), "revision six archive persists")
+	var pairs: Dictionary = {}
+	for generation_index in 140:
+		for trial_index in Trial.MATCHES:
+			var pair := Trial.benchmark_pair(17, generation_index, trial_index)
+			check(pair.x != pair.y and pair.x >= 0 and pair.x < Trial.ROSTER_SIZE and pair.y >= 0 and pair.y < Trial.ROSTER_SIZE, "valid full-roster pair")
+			pairs[pair] = true
+	check(pairs.size() == 420, "every ordered non-mirror roster pairing covered")
+	var report := {"score": 20.0, "character": 1, "group": 1, "level": 0, "descriptor": behavior, "objectives": PackedFloat32Array([0.5, 0.5, 0.5]), "combos": [], "outcome": 1.0, "peer": true, "peer_elo": 1000.0}
+	check(p.record_trial(report), "rated neural peer trial accepted")
+	check(Population.rating(p.current()) == 1000.0 and Value.number(p.current()["elo_next"]) == 1012.0, "rating frozen during generation")
+	check(restored.restore(p.snapshot()) and restored.snapshot() == p.snapshot(), "partial Elo checkpoint persists")
+	var malformed := p.snapshot().duplicate(true)
+	var bad_genome: Dictionary = (malformed["population"] as Array)[0]
+	var bad_edges: Dictionary = bad_genome["edges"]
+	var bad_edge: Array = bad_edges.values()[0]
+	bad_edge[4] = 1.0
+	check(not restored.restore(malformed), "invalid per-edge plasticity rejected")

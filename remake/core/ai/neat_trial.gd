@@ -9,6 +9,14 @@ const MAX_COMBO_LENGTH := 5
 const OBJECTIVES := 3
 const NOVELTY_LIMIT := 32
 const COMBO_LIMIT := 4
+const ROSTER_SIZE := 21
+
+## All ordered non-mirror VS pairs occur once per 140 generations.
+static func benchmark_pair(seed_value: int, generation: int, trial_index: int) -> Vector2i:
+	var index := generation * MATCHES + trial_index
+	var own := posmod(posmod(seed_value, ROSTER_SIZE) + index, ROSTER_SIZE)
+	var offset := 1 + posmod(floori(float(index) / float(ROSTER_SIZE)), ROSTER_SIZE - 1)
+	return Vector2i(own, (own + offset) % ROSTER_SIZE)
 
 static func vector_valid(v: Variant, size: int) -> bool:
 	if not v is PackedFloat32Array:
@@ -71,6 +79,10 @@ static func report_valid(raw: Variant) -> bool:
 		return false
 	if r.has("peer") and not r["peer"] is bool:
 		return false
+	if r.has("peer_elo"):
+		var peer_elo := Value.number(r["peer_elo"], NAN)
+		if not Value.flag(r.get("peer", false)) or not is_finite(peer_elo) or peer_elo < 100.0 or peer_elo > 3000.0:
+			return false
 	if r.has("outcome"):
 		var outcome := Value.number(r["outcome"], NAN)
 		if not is_finite(outcome) or outcome < 0.0 or outcome > 1.0:

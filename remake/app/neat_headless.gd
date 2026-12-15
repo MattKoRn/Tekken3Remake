@@ -4,6 +4,7 @@ extends SceneTree
 const Opponent = preload("res://app/neat_opponent.gd")
 const Value = preload("res://core/ai/neat_value.gd")
 const Trial = preload("res://core/ai/neat_trial.gd")
+const Population = preload("res://core/ai/neat_population.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
 const MAX_STEPS := 24000
 var content: FightContent
@@ -73,7 +74,7 @@ func _run() -> void:
 func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary:
 	var setup := FightSetup.new()
 	var peer_genome := agent.engine.peer_for(trial_index)
-	agent.side = 0 if trial_index == 2 else 1
+	agent.side = (agent.engine.generation * Trial.MATCHES + trial_index + floori(float(agent.engine.generation) / 140.0)) % 2
 	var peer: Opponent = null
 	if peer_genome.is_empty():
 		setup.cpu[1 - agent.side] = 1
@@ -88,8 +89,10 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 		peer.begin_match()
 	setup.seed = (seed_value + trial_index * 104729) & 0x7FFFFFFF
 	# Identical roster/seed schedule for every genome in a generation.
-	setup.chars[0] = posmod(seed_value + agent.engine.generation * 2 + trial_index * 3, 10)
-	setup.chars[1] = posmod(seed_value + agent.engine.generation * 2 + trial_index * 3 + 1, 10)
+	var pair := Trial.benchmark_pair(agent.engine.rng.seed, agent.engine.generation, trial_index)
+	setup.chars[agent.side] = pair.x
+	setup.chars[1 - agent.side] = pair.y
+	setup.unlocked = (1 << Trial.ROSTER_SIZE) - 1
 	var sim := FightSimulation.new(content, setup, RuleSet.original())
 	agent.begin_match()
 	var clock := RealtimeClock.new()
@@ -106,6 +109,8 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 		if sim.finished and sim.fight.match_result != 0 and agent.frames > 0:
 			var report := agent.match_report(sim.fight)
 			report["peer"] = peer != null
+			if peer != null:
+				report["peer_elo"] = Population.rating(peer_genome)
 			return report
 		if sim.exit_requested:
 			break

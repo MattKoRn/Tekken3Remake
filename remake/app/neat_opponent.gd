@@ -77,6 +77,8 @@ var _trial_group := 1
 var _trial_level := 0
 var _decision_left := 0
 var _memory: Dictionary = {}
+var _learning_reward := 0.0
+var _round_balance := 0
 var _phase := 0
 var _phase_length := 4
 var _prior_distance := -1
@@ -196,10 +198,12 @@ func begin_match() -> void:
 	_last_word = 0
 	_reset_policy()
 	_seen_round = -1
+	_round_balance = 0
 	_last_dodge = -1000
 
 func _reset_policy() -> void:
 	_memory.clear()
+	_learning_reward = 0.0
 	_decision_left = 0
 	_phase = 0
 	_action = 0
@@ -245,13 +249,27 @@ static func _health(f: FighterState) -> float:
 static func _combat(f: FightState) -> bool:
 	return f.round_state == RoundState.FIGHT and f.pause_shown == 0 and f.paused_player == 0 and f.replay_playing == 0 and f.freeze == 0 and f.no_damage == 0
 
+func _policy() -> Dictionary:
+	return policy_override if not policy_override.is_empty() else (engine.current() if training else engine.best())
+
 func pad(f: FightState) -> int:
 	_active = _combat(f)
 	if not _active:
 		# Pauses and hit freezes must not consume a macro or recurrent decision.
 		return 0
 	if _seen_round != f.rounds_played:
+		var balance := f.fighters[side].round_wins - f.fighters[1 - side].round_wins
+		var mix := Value.number(_policy().get("reward_mix", 0.0))
+		var carried: Dictionary = {}
+		if _seen_round >= 0 and mix > 0.0:
+			Population.reinforce(_memory, clampf(_learning_reward + float(balance - _round_balance), -1.0, 1.0), mix)
+			var traces: Dictionary = _memory.get("plastic_traces", {})
+			for key: Variant in traces:
+				carried[key] = 0.5 * Value.number(traces[key])
 		_reset_policy()
+		if not carried.is_empty():
+			_memory["plastic_traces"] = carried
+		_round_balance = balance
 		_seen_round = f.rounds_played
 	var self_f := f.fighters[side]
 	var enemy := f.fighters[1 - side]
@@ -348,8 +366,9 @@ func pad(f: FightState) -> int:
 				_enemy_crouch_rate, _enemy_whiff_rate, _enemy_recovery_rate, float(_enemy_attack_interval) / 120.0])
 			features = FighterContext.append_to(features, self_f, enemy, history)
 			_previous_delta = delta
-			var genome := policy_override if not policy_override.is_empty() else (engine.current() if training else engine.best())
-			var outputs := engine.evaluate(genome, features, _memory)
+			var genome := _policy()
+			var outputs := engine.evaluate(genome, features, _memory, _learning_reward)
+			_learning_reward = 0.0
 			var previous := _action
 			_action = 0
 			for i in range(1, ACTIONS.size()):
@@ -368,8 +387,7 @@ func pad(f: FightState) -> int:
 				_attack_decisions += 1
 			_repeat = _repeat + 1 if previous == _action else 0
 			_phase = 0
-			var duration := (outputs[ACTIONS.size()] + 1.0) * 0.5
-			_phase_length = clampi(roundi(lerpf(2.0, 8.0, duration)), 2, 8)
+			_phase_length = Population.phase_frames(genome, outputs[ACTIONS.size()])
 			if not training:
 				_phase_length = clampi(roundi(float(_phase_length) * lerpf(2.0, 0.75, difficulty)), 2, 16)
 			_prior_distance = _old_dist
@@ -410,11 +428,13 @@ func observe(f: FightState) -> void:
 	score += dealt * 100.0 - taken * 75.0
 	_last_dealt += dealt
 	_last_taken += taken
+	_learning_reward = clampf(_learning_reward + 5.0 * (dealt - taken), -1.0, 1.0)
 	if taken > 0.0:
 		_last_taken_frame = frames
 	if not _old_self_whiff and me.whiffed != 0 and dealt == 0.0:
 		score -= 0.30
 		_whiff_events += 1
+		_learning_reward = clampf(_learning_reward - 0.05, -1.0, 1.0)
 	if dealt > 0.0:
 		# Counter-hit and juggle state are recorded on the defender by Combat.
 		if enemy.counter_hit != 0:
@@ -448,12 +468,14 @@ func observe(f: FightState) -> void:
 	if guarding and not _last_guard and frames - _last_block_frame > 12:
 		score += 0.60
 		_defense_events += 1
+		_learning_reward = clampf(_learning_reward + 0.08, -1.0, 1.0)
 		_last_block_frame = frames
 	_last_guard = guarding
 	# A nearby attack that actually whiffs while we move and take no damage.
 	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and frames - _last_dodge > 30:
 		score += 0.35
 		_defense_events += 1
+		_learning_reward = clampf(_learning_reward + 0.05, -1.0, 1.0)
 		_last_dodge = frames
 	if _repeat >= 4 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
 		score -= minf(0.04, 0.004 * float(_repeat))
@@ -544,8 +566,8 @@ func record_arcade_result(won: float) -> void:
 func status() -> String:
 	if arcade_training:
 		return "NEAT Arcade | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | COM %d%% | matches %d" % [engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, arcade_difficulty * 100.0, arcade_matches]
-	return "NEAT %s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx" % [
-		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale]
+	return "NEAT %s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx | Elo %.0f | niches %d" % [
+		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale, Population.rating(engine.current()), engine.style_map.size()]
 
 ## Only the coordinator calls this; evaluation workers never write checkpoints.
 func record_training_report(report: Dictionary) -> bool:
