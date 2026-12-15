@@ -168,6 +168,12 @@ func prepare_mode() -> void:
 func load_fighters(chars: PackedInt32Array, costumes: PackedInt32Array, cpu_flags: PackedInt32Array) -> void:
 	# The upcoming NEAT round captures the newly loaded original HP, never a prior scaled value.
 	fight.loot_base_health.clear()
+	fight.loot_attack.clear()
+	fight.loot_guard.clear()
+	fight.loot_critical.clear()
+	fight.loot_regen.clear()
+	fight.loot_critical_chance.clear()
+	fight.loot_lifesteal.clear()
 	fight.rounds_played = 0
 	fight.rounds_to_win = mini(fight.rounds_option + 1, 5)
 	fight.max_rounds = fight.rounds_to_win * 2 - 1
