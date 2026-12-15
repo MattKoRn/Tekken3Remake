@@ -3,6 +3,7 @@ extends RefCounted
 ## uses a frozen champion and adjusts reaction speed/noise only between matches.
 
 const Population = preload("res://core/ai/neat_population.gd")
+const Value = preload("res://core/ai/neat_value.gd")
 const SAVE_NAME := "neat_population_v2.dat"
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
@@ -170,7 +171,7 @@ func pad(f: FightState) -> int:
 	_old_enemy_whiff = enemy.whiffed != 0
 	_old_enemy_air = enemy.in_air != 0
 	if _decision_left <= 0:
-		var phases: Array = ACTIONS[_action]
+		var phases := ACTIONS[_action] as Array
 		if _phase + 1 < phases.size():
 			_phase += 1
 		else:
@@ -224,7 +225,8 @@ func pad(f: FightState) -> int:
 			_last_taken = 0.0
 		_decision_left = _phase_length
 	_decision_left -= 1
-	var raw := int(ACTIONS[_action][_phase])
+	var sequence := ACTIONS[_action] as Array
+	var raw := Value.integer(sequence[_phase])
 	var forward := PadState.RIGHT if self_f.screen_x < enemy.screen_x else PadState.LEFT
 	var back := PadState.LEFT if forward == PadState.RIGHT else PadState.RIGHT
 	_word = raw & ~3
@@ -332,16 +334,16 @@ func _read(path: String) -> bool:
 	if not raw is Dictionary:
 		return false
 	var data: Dictionary = raw as Dictionary
-	if int(data.get("version", -1)) != VERSION or not data.get("engine") is Dictionary:
+	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary:
 		return false
 	if not engine.restore(data["engine"] as Dictionary):
 		return false
-	difficulty = clampf(float(data.get("difficulty", 0.5)), 0.0, 1.0)
-	skill = clampf(float(data.get("skill", 0.5)), 0.0, 1.0)
-	arcade_difficulty = clampf(float(data.get("arcade_difficulty", 0.15)), 0.0, 1.0)
-	arcade_skill = clampf(float(data.get("arcade_skill", 0.5)), 0.0, 1.0)
-	arcade_matches = maxi(0, int(data.get("arcade_matches", 0)))
-	_rng.state = int(data.get("play_rng", _rng.state))
+	difficulty = clampf(Value.number(data.get("difficulty", 0.5)), 0.0, 1.0)
+	skill = clampf(Value.number(data.get("skill", 0.5)), 0.0, 1.0)
+	arcade_difficulty = clampf(Value.number(data.get("arcade_difficulty", 0.15)), 0.0, 1.0)
+	arcade_skill = clampf(Value.number(data.get("arcade_skill", 0.5)), 0.0, 1.0)
+	arcade_matches = maxi(0, Value.integer(data.get("arcade_matches", 0)))
+	_rng.state = Value.integer(data.get("play_rng", _rng.state))
 	return true
 
 func _load() -> void:
@@ -380,7 +382,7 @@ func _save() -> void:
 		var valid := false
 		if prior is Dictionary:
 			var previous: Dictionary = prior as Dictionary
-			if int(previous.get("version", -1)) == VERSION and previous.get("engine") is Dictionary:
+			if Value.integer(previous.get("version", -1), -1) == VERSION and previous.get("engine") is Dictionary:
 				var probe := Population.new(1)
 				valid = probe.restore(previous["engine"] as Dictionary)
 		if valid:

@@ -2,6 +2,7 @@ extends SceneTree
 ## Render-free VS training. Optional isolated subprocesses evaluate disjoint genomes;
 ## only the coordinator records results in cursor order and writes the checkpoint.
 const Opponent = preload("res://app/neat_opponent.gd")
+const Value = preload("res://core/ai/neat_value.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
 const MAX_STEPS := 24000
 var content: FightContent
@@ -133,10 +134,10 @@ func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Ar
 		else:
 			var records := result as Dictionary
 			for index: Variant in records:
-				if not index is int or merged.has(index) or not is_finite(float(records[index])):
+				if not index is int or merged.has(index) or not is_finite(Value.number(records[index], NAN)):
 					failed = true
 				else:
-					merged[index] = float(records[index])
+					merged[index] = Value.number(records[index], NAN)
 		if FileAccess.file_exists(result_path):
 			DirAccess.remove_absolute(result_path)
 	DirAccess.remove_absolute(job)
@@ -153,7 +154,7 @@ func _parallel(agent: Opponent, seed_value: int, count: int, workers: int) -> Ar
 		if not merged.has(index):
 			scores.clear()
 			return scores
-		scores.append(float(merged[index]))
+		scores.append(Value.number(merged[index], NAN))
 	return scores
 
 func _worker(job: String, index: int) -> int:
@@ -165,14 +166,14 @@ func _worker(job: String, index: int) -> int:
 	if not agent.engine.restore(data["engine"] as Dictionary):
 		return 1
 	var first := agent.engine.cursor
-	var count := int(data["count"])
-	var workers := int(data["workers"])
+	var count := Value.integer(data["count"], -1)
+	var workers := Value.integer(data["workers"], -1)
 	if workers < 1 or index < 0 or index >= workers or count < 1 or first + count > agent.engine.population.size():
 		return 1
 	var scores: Dictionary = {}
 	for i in range(index, count, workers):
 		agent.engine.cursor = first + i
-		var score := _evaluate(agent, int(data["seed"]))
+		var score := _evaluate(agent, Value.integer(data["seed"], -1))
 		if not is_finite(score):
 			return 1
 		scores[first + i] = score

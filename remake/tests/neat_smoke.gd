@@ -1,6 +1,7 @@
 extends SceneTree
 ## Standalone smoke test: godot --headless --path remake --script res://tests/neat_smoke.gd
 const Population = preload("res://core/ai/neat_population.gd")
+const Value = preload("res://core/ai/neat_value.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
 const Opponent = preload("res://app/neat_opponent.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
@@ -20,6 +21,11 @@ func _initialize() -> void:
 	check(RealtimeClock.remaining_usec(100000, 100000) == 16667, "normal speed frame interval")
 	check(RealtimeClock.remaining_usec(100000, 110000) == 6667, "wait remaining frame time")
 	check(RealtimeClock.remaining_usec(100000, 150000) == 0, "slow step does not require waiting")
+	check(Value.integer(9223372036854775807) == 9223372036854775807, "integer conversion preserves RNG precision")
+	check(Value.integer("invalid", -1) == -1, "invalid integer rejected")
+	check(Value.number(2) == 2.0 and Value.number(0.25) == 0.25, "typed float conversion")
+	check(is_nan(Value.number("invalid", NAN)), "invalid number rejected")
+	check(Value.flag(true) and not Value.flag("true"), "strict boolean conversion")
 	_check_save_migration()
 	_check_controller()
 	var a := Population.new(12345)
@@ -64,6 +70,9 @@ func _initialize() -> void:
 			c.record(float(i))
 		check(a.snapshot() == c.snapshot(), "resumed evolution is deterministic")
 	check(not c.restore({}), "invalid checkpoint rejected")
+	var malformed := a.snapshot().duplicate(true)
+	malformed["cursor"] = "bad"
+	check(not c.restore(malformed), "non-numeric checkpoint cursor rejected")
 	for g in a.population:
 		var output := a.evaluate(g, input)
 		for value in output:
@@ -97,7 +106,8 @@ func _check_controller() -> void:
 		fighter.health_max = 1000
 		fighter.health = 1000
 	# Select forward, neutral, forward, with two frames per phase.
-	agent.engine.current()["edges"] = {
+	var genome := agent.engine.current()
+	genome["edges"] = {
 		0: [8, Population.INPUTS + 25, 5.0, true],
 		1: [8, Population.INPUTS + Opponent.ACTIONS.size(), -5.0, true]}
 	agent.begin_match()

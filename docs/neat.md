@@ -26,7 +26,7 @@ they share the same checkpoint. Running Setup.bat again refreshes shortcuts with
 
 ## Setup troubleshooting
 
-Setup launches the actual Godot executable directly for imports and smoke tests, using a compatibility renderer and the project working directory. If an import fails without a script error, it retries with the console companion when present. Complete engine, stdout and stderr logs are retained in `.tools/setup-logs/`; the installer prints their paths. It does not mark a failed import or smoke test as successful. Existing converted game data is retained when import fails.
+Setup launches the actual Godot executable directly for imports and smoke tests, using a compatibility renderer and the project working directory. Version detection, imports and headless launching use the real engine, bypassing broken Windows console wrappers (including CreateProcess error 193). The headless shortcut opens a PowerShell console and keeps its log in Documents/Tekken3/neat_logs. Complete engine, stdout and stderr logs are retained in `.tools/setup-logs/`; the installer prints their paths. It does not mark a failed import or smoke test as successful. Existing converted game data is retained when import fails.
 
 ## Manual launch
 
@@ -135,7 +135,7 @@ godot --path remake -- --fight --neat-train --quit-after-match --speed=4
 godot --path remake -- --fight --neat
 ```
 
-The standalone smoke test checks seeded inference, recurrent feedback/reset, adaptive population growth, topology evolution, champion retention,
+Strict Variant conversion helpers keep the project's warnings-as-errors enabled. The standalone smoke test checks numeric conversion, malformed checkpoints, seeded inference, recurrent feedback/reset, adaptive population growth, topology evolution, champion retention,
 bounded outputs, checkpoint serialization, invalid-state rejection and deterministic resume.
 Manual checks: verify one completed match advances the genome, restart and verify persistence,
 play matches and check difficulty changes, then launch the original game and confirm its normal
