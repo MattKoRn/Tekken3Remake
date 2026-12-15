@@ -43,6 +43,8 @@ func _run() -> void:
 		printerr("NEAT Arcade: cannot persist neural checkpoints")
 		quit(1)
 		return
+	if not arcade.loot.pending.is_empty():
+		print("NEAT offline rewards (saved for manual dismissal in graphical mode): ", arcade.loot.pending)
 	var physical := PackedInt32Array([0, 0])
 	var initial := arcade.agent.arcade_matches
 	var last := initial
@@ -63,11 +65,14 @@ func _run() -> void:
 			idle_steps = 0
 			print("%s | %.2f matches/min" % [arcade.status(), float(last - initial) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - start))])
 			if limit > 0 and last - initial >= limit:
+				arcade.loot.heartbeat(true)
 				quit(0)
 				return
 		if flow.quit_requested or idle_steps >= STALL_STEPS:
 			printerr("NEAT Arcade stopped without completing a match; state %d/%d" % [flow.state, flow.sub])
+			arcade.loot.heartbeat(true)
 			quit(1)
 			return
 		await process_frame
+	arcade.loot.heartbeat(true)
 	quit(0)

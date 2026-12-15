@@ -544,6 +544,11 @@ try {
         if ($test.ExitCode -ne 0 -or $test.ScriptFailure -or $test.Output -notmatch 'NEAT smoke checks passed') {
             throw "NEAT smoke test failed (exit $($test.ExitCode)); shortcuts were not updated. See $($test.Log) and companion stdout/stderr logs."
         }
+        Write-Host 'Running the NEAT loot smoke test for this project version...'
+        $lootTest = Invoke-GodotSetup $godot $project 'loot-smoke' '--script res://tests/neat_loot_smoke.gd'
+        if ($lootTest.ExitCode -ne 0 -or $lootTest.ScriptFailure -or $lootTest.Output -notmatch 'NEAT loot smoke: 0 failures') {
+            throw "NEAT loot smoke test failed (exit $($lootTest.ExitCode)); shortcuts were not updated. See $($lootTest.Log) and companion stdout/stderr logs."
+        }
         Write-SetupKey $testKey $inputs.Key
     } else {
         Write-Host 'NEAT smoke test already passed for these inputs; skipping.'

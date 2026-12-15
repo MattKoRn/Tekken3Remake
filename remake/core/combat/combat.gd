@@ -822,11 +822,25 @@ func _damage(defender: FighterState, attacker: FighterState, slot: HitSlot) -> v
 	slot.damage = Fx.s16(slot.damage + d)
 
 
+## Gear power is a logarithmic ratio; saturate at remaining health before any integer conversion.
+## This leaves the original signed fixed-point combat path untouched for all ordinary modes.
+static func loot_damage(raw: int, health: int, log_ratio: float) -> float:
+	if raw <= 0 or health <= 0:
+		return float(raw) * 65536.0
+	var log_damage := log(float(raw) * 65536.0) / log(10.0) + log_ratio
+	var log_health := log(float(health)) / log(10.0)
+	if log_damage >= log_health:
+		return float(health)
+	return maxf(1.0, pow(10.0, log_damage))
+
+
 ## HitApply (0x80044634): classification, damage, the best slot, the reaction record and KO.
 func hit_apply(f: FighterState, events: SimEvents) -> void:
 	var opp := fight.opponent(f)
 	var extra := _extra_damage(f)
 	var total := 0
+	var loot_enabled := fight.loot_attack.size() == 2 and f.index < 2
+	var scaled := 0.0
 	for slot in f.hit_slots:
 		if slot.used != 0:
 			f.fixed_facing = 0
@@ -835,6 +849,12 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			_classify(f, opp, slot)
 			_damage(f, opp, slot)
 			total += slot.damage
+			if loot_enabled and opp.index < 2:
+				var ratio := fight.loot_attack[opp.index] - fight.loot_guard[f.index]
+				# Deterministic 5% critical roll per hit; does not consume the game/NEAT RNG.
+				if slot.guarded == 0 and (fight.vblank * 37 + opp.index * 13 + f.index * 7) % 20 == 0:
+					ratio += maxf(0.0, fight.loot_critical[opp.index] - fight.loot_critical[f.index]) + 0.176091259
+				scaled += loot_damage(slot.damage, f.health, ratio)
 	if f.got_hit != 0:
 		var best := 0
 		var other := f.hit_slots[1]
@@ -870,7 +890,12 @@ func hit_apply(f: FighterState, events: SimEvents) -> void:
 			_set_reaction(f, t.close_reactions[opp.pose_move.close_reaction][0] & 0xFFFF)
 	var old := f.health
 	if fight.no_damage == 0 and fight.practice == 0:
-		f.health = Fx.w32(old - (extra + total) * 0x10000)
+		if loot_enabled:
+			var extra_ratio := fight.loot_attack[1 - f.index] - fight.loot_guard[f.index]
+			scaled += loot_damage(extra, old, extra_ratio)
+			f.health = clampi(old - roundi(scaled), 0, f.health_max)
+		else:
+			f.health = Fx.w32(old - (extra + total) * 0x10000)
 	if fight.mode == GameMode.BALL and opp.index != TekkenBall.THIRD:
 		# Tekken Ball: only the ball (the third record) does damage.
 		f.health = old

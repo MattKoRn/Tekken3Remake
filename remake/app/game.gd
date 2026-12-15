@@ -120,6 +120,8 @@ var replay_name := ""
 var dev_screen := ""
 const NeatArcade = preload("res://app/neat_arcade.gd")
 var _neat_arcade: NeatArcade
+const NeatLootView = preload("res://presentation/screens/neat_loot_view.gd")
+var _neat_loot_view: NeatLootView
 var _neat_arcade_requested := false
 var _neat_arcade_persistent := true
 var _neat_background_muted := false
@@ -222,6 +224,10 @@ func _ready() -> void:
 		set_physics_process(false)
 		return
 	_load()
+	if _neat_arcade != null:
+		_neat_loot_view = NeatLootView.new()
+		top.add_child(_neat_loot_view)
+		_neat_loot_view.setup(hud_data, TexturePacks.texture(Assets.path("screens/options.png")), _neat_arcade.loot)
 	_wait_for_gesture()
 
 
@@ -577,6 +583,8 @@ func _set_neat_background(background: bool) -> void:
 
 
 func _quit() -> void:
+	if _neat_arcade != null:
+		_neat_arcade.loot.heartbeat(true)
 	if _neat_background_muted:
 		_set_neat_background(false)
 	Net.shutdown()
@@ -684,6 +692,13 @@ func _switch_card() -> void:
 	flow.goto_transition(GameFlow.State.MENU)
 
 
+func _input(event: InputEvent) -> void:
+	if _neat_loot_view != null and _neat_loot_view.handle(event):
+		get_viewport().set_input_as_handled()
+		return
+	super._input(event)
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	# With the touch controls shown, Start is their button: other taps do nothing.
 	if touch.visible:
@@ -695,6 +710,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _physics_process(_delta: float) -> void:
+	if _neat_loot_view != null and _neat_loot_view.visible:
+		_neat_arcade.loot.heartbeat()
+		return
 	# Android's Back backs out of the settings but does not open them from the main menu.
 	Pads.back_allowed = flow.state != GameFlow.State.MENU or settings_view.visible
 	settings_button.visible = _settings_allowed() and not settings_view.visible

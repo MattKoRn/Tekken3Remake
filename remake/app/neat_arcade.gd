@@ -3,6 +3,8 @@ extends RefCounted
 ## the original COM, ladder, bosses, round logic and transitions remain intact.
 
 const Opponent = preload("res://app/neat_opponent.gd")
+const Loot = preload("res://app/neat_loot.gd")
+var loot: Loot
 const SELECT_FRAMES := 5 * 60
 const ROULETTE_INTERVAL := 6
 var agent: Opponent
@@ -21,6 +23,7 @@ func _init(seed_value: int, persistent: bool) -> void:
 	agent = Opponent.new(true, seed_value, persistent)
 	agent.side = 0
 	agent.arcade_training = true
+	loot = Loot.new(seed_value, Opponent.save_directory() if agent.persistent else "")
 	rng.seed = seed_value ^ 0xACAD
 	# Older checkpoints already contain learned weights, but no curriculum history.
 	agent.arcade_difficulty = agent.initial_arcade_difficulty()
@@ -81,6 +84,7 @@ func _apply_com(g: GameFlow) -> void:
 	g.fight.ai_level = _level
 
 func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
+	loot.heartbeat()
 	_pulse_frame += 1
 	_was_fight = false
 	# Human intervention can pause/resume an active match; never let player 2 join.
@@ -134,12 +138,15 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 						_apply_com(g)
 						if not _live:
 							agent.begin_match()
+							loot.new_enemy()
+							loot.apply_profile(g.fight)
 							_live = true
 						if _last_load != g.sim.loads:
 							_last_load = g.sim.loads
 							Log.info("NEAT Arcade: stage %d, COM group %d level %d" % [g.region.fight_index + 1, _group, _level])
 					MatchFlow.Sub.FIGHT:
 						_was_fight = _live
+						loot.regenerate(g.fight)
 						word = agent.pad(g.fight)
 						if g.fight.round_state > RoundState.FIGHT:
 							word = _pulse(PadState.START)
@@ -163,7 +170,9 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 		var ended := g.state != GameFlow.State.FIGHT or g.sub in [
 			MatchFlow.Sub.NEXT_FIGHT, MatchFlow.Sub.CONTINUE_START, MatchFlow.Sub.GAME_OVER_START]
 		if ended and g.fight.match_result != 0:
+			var won := g.fight.match_result == agent.side + 1
 			agent.finish(g.fight)
+			loot.record_result(won)
 			_live = false
 		elif g.state != GameFlow.State.FIGHT or g.sub == MatchFlow.Sub.EXIT:
 			_live = false
@@ -172,4 +181,4 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 		_apply_com(g)
 
 func status() -> String:
-	return agent.status() + " | group %d level %d" % [_group, _level]
+	return agent.status() + " | group %d level %d | loot %s" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear))]
