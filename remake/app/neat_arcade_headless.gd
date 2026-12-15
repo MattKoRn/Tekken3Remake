@@ -53,8 +53,15 @@ func _run() -> void:
 	var last := initial
 	var start := Time.get_ticks_msec()
 	var clock := RealtimeClock.new()
+	var stop_path := _option(args, "--neat-stop-file", "")
+	var stop_check := 0
 	print("NEAT headless Arcade autoplay | normal speed (60 Hz) | " + arcade.status())
 	while limit == 0 or arcade.agent.arcade_matches - initial < limit:
+		if not stop_path.is_empty() and Time.get_ticks_msec() >= stop_check:
+			stop_check = Time.get_ticks_msec() + 1000
+			if FileAccess.file_exists(stop_path):
+				print("NEAT Arcade: graceful stop requested")
+				break
 		clock.wait_for_step()
 		var prior_state := int(flow.state)
 		var prior_sub := flow.sub
