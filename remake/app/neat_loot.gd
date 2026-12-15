@@ -23,13 +23,15 @@ const EQUIP_MARGIN := 0.004
 var reward_summary := ""
 const STRATEGIES: Array[String] = ["BALANCED", "ASSAULT", "GUARD", "SUSTAIN"]
 const STRATEGY_MATCHES := 40
-const REGEN_PER_FRAME := 0.0008 # 4.8% maximum HP per second at 60 Hz.
-const MAX_DRAIN := 0.30
-const MAX_CRIT_BONUS_CHANCE := 0.45
-const MAX_HP_MULTIPLIER := 4.0
-const MAX_COMBAT_LOG := 1.5
+# Only fight-integrity limits remain: no invulnerability, instant refill or
+# signed fixed-point overflow. Stored gear power never has a combat tier cap.
+const REGEN_PER_FRAME := 0.08 / 60.0
+const MAX_DRAIN := 1.0
+const MAX_CRIT_BONUS_CHANCE := 0.95 # 5% base + bonus cannot exceed certainty.
 const MAX_FIXED_HP := 0x07FFFFFF
+const MAX_FINITE_LOG := 616.0
 var encounter_stage := 0
+var combat_base_health := PackedInt64Array()
 const DIVINE_CRAFT_FACTOR := 1.25
 const OFFLINE_CANDIDATES := 3
 var boss_matches := 0
@@ -448,28 +450,24 @@ func boss_scale() -> float:
 func combat_assist() -> float:
 	return clampf((0.5 - recent_win_rate) * 0.20, -0.10, 0.10)
 
-## Convert the unbounded stored log power to a bounded, monotonic combat
-## modifier. No stored item values are changed; very large saves remain finite.
+## The logarithmic curve has diminishing gains without an arbitrary plateau.
+## Even the largest finite double maps to a finite log; damage resolves in
+## log space and saturates against real HP, not an arbitrary stat ceiling.
 static func combat_log(raw: float) -> float:
 	if is_nan(raw) or raw <= 0.0:
 		return 0.0
 	if not is_finite(raw):
-		return MAX_COMBAT_LOG
-	# Smooth diminishing returns instead of a hard early plateau.
-	var growth := 2.0 * log10(1.0 + raw)
-	return MAX_COMBAT_LOG * (1.0 - 1.0 / (1.0 + growth))
+		return MAX_FINITE_LOG
+	return 2.0 * log10(1.0 + raw)
 
 static func hp_multiplier(raw: float) -> float:
-	if is_nan(raw) or raw <= 0.0:
-		return 1.0
-	if not is_finite(raw):
-		return MAX_HP_MULTIPLIER
-	return 1.0 + (MAX_HP_MULTIPLIER - 1.0) * (1.0 - 1.0 / (1.0 + raw))
+	# The largest representable useful multiplier is bounded solely by HP
+	# storage; scaled_health applies the actual per-fighter base-dependent limit.
+	return pow(10.0, minf(combat_log(raw), log10(float(MAX_FIXED_HP))))
 
 static func scaled_health(base: int, raw: float) -> int:
 	if base <= 0:
 		return 0
-	# Preserve unusual original maxima rather than lowering them.
 	return maxi(base, roundi(minf(float(MAX_FIXED_HP), float(base) * hp_multiplier(raw))))
 
 static func resize_health(current: int, previous_max: int, next_max: int) -> int:
@@ -481,7 +479,12 @@ static func resize_health(current: int, previous_max: int, next_max: int) -> int
 ## HP is a real maximum-health multiplier; defence is independent of HP.
 func effective_profile(opponent: bool = false) -> PackedFloat64Array:
 	var raw := profile(enemy, enemy_affix, enemy_bonus, enemy_set) if opponent else profile(gear, gear_affix, gear_bonus, gear_set)
-	var result := PackedFloat64Array([hp_multiplier(raw[0]), combat_log(raw[1]), combat_log(raw[2]), combat_log(raw[3]), combat_log(raw[4]), raw[5], raw[6]])
+	var hp := hp_multiplier(raw[0])
+	if combat_base_health.size() == 2:
+		var base := combat_base_health[1 if opponent else 0]
+		if base > 0:
+			hp = float(scaled_health(base, raw[0])) / float(base)
+	var result := PackedFloat64Array([hp, combat_log(raw[1]), combat_log(raw[2]), combat_log(raw[3]), combat_log(raw[4]), raw[5], raw[6]])
 	if opponent:
 		var assist := combat_assist() * (0.5 if boss else 1.0)
 		result[1] -= assist
@@ -499,10 +502,11 @@ func reset_combat_totals(f: FightState) -> void:
 func apply_profile(f: FightState) -> void:
 	if f.fighters.size() < 2:
 		return
-	var a := effective_profile()
-	var b := effective_profile(true)
 	if f.loot_base_health.size() != 2:
 		f.loot_base_health = PackedInt64Array([f.fighters[0].health_max, f.fighters[1].health_max])
+	combat_base_health = f.loot_base_health.duplicate()
+	var a := effective_profile()
+	var b := effective_profile(true)
 	for i in 2:
 		var fighter := f.fighters[i]
 		var base := f.loot_base_health[i]
@@ -535,7 +539,10 @@ func regenerate(f: FightState) -> void:
 static func regen_fraction(relative: float) -> float:
 	if is_nan(relative) or relative <= 0.0:
 		return 0.0
-	return minf(REGEN_PER_FRAME, (pow(10.0, minf(relative, 2.0)) - 1.0) / 10000.0)
+	# Smoothly approach the anti-stalemate rate, not an abrupt stat plateau.
+	# Evaluate in reciprocal form so very large logs never overflow.
+	var inverse := pow(10.0, -relative)
+	return REGEN_PER_FRAME * (1.0 - inverse) / (1.0 + 4.0 * inverse)
 
 ## Always keep exactly one best item per slot. Inferior rolls never accumulate.
 func score(power: float, affinity: int) -> float:
