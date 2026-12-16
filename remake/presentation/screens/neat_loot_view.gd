@@ -275,7 +275,7 @@ func _draw_equipment() -> void:
 		if absf(difference) < 0.30:
 			comparison = "%+.1f%% VS" % ((pow(10.0, difference) - 1.0) * 100.0)
 		else:
-			comparison = ("+" if difference > 0.0 else "-") + Loot.format_power(absf(difference)) + "X VS"
+			comparison = Loot.power_change_text(other[selected_slot], items[selected_slot]) + " VS"
 	_bevel(24, 262, 320, 42, ROW)
 	_label(detail, 31, 264, 172, 16, 12, RARITY_COLORS[tiers[selected_slot]])
 	_label(comparison, 209, 264, 127, 16, 11, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
@@ -311,7 +311,14 @@ func _draw_equipment() -> void:
 		fill(119, 384, 225 * progress, 3, GOLD if loot.pity_due() else ACCENT)
 		_label("MATS " + str(loot.materials), 24, 392, 150, 13, 10)
 		var reserve := loot.fusion_reserve()
-		var budget := "FUSION READY" if reserve < Loot.MATERIAL_LIMIT and loot.materials >= reserve else ("SAVE " + str(maxi(0, reserve - loot.materials)) if reserve < Loot.MATERIAL_LIMIT and not loot.budget_allows(1, reserve) else "RESERVE %d%%" % roundi(loot.reserve_fraction() * 100.0))
+		var budget := "NO FUSION AVAILABLE"
+		if reserve < Loot.MATERIAL_LIMIT:
+			if loot.materials >= reserve:
+				budget = "FUSION READY"
+			elif not loot.budget_allows(1, reserve):
+				budget = "SAVE " + str(maxi(0, reserve - loot.materials))
+			else:
+				budget = "RESERVE %d%%" % roundi(loot.reserve_fraction() * 100.0)
 		_label(budget, 182, 392, 162, 13, 10, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	else:
 		_label("Temporary gear for the current opponent", 24, 379, 320, 23, 11, MUTED, HORIZONTAL_ALIGNMENT_CENTER)

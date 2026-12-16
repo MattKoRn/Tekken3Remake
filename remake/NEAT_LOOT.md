@@ -104,7 +104,8 @@ while preserving the original random power calculation and minimum gain.
 At extreme floating-point magnitudes it uses a representable increment; if no
 finite increment is possible the pity remains due. Bosses are enhanced existing opponents.
 
-Salvage yields 1 + rarity index materials. Auto-crafting spends 12 + 6 per
+Salvage yields 1 + rarity index materials. Bare starter slots grant no salvage;
+a displaced set piece still grants salvage even at zero stored log-power. Auto-crafting spends 12 + 6 per
 rarity index for +15% power (+25% at Divine), choosing marginal whole-build gain
 per material with up to 100% preference for lagging slots. Divine crafts add one
 missing affix until all eleven are unlocked, retaining existing affixes and sets.
@@ -119,8 +120,10 @@ and reserves once the bank reaches 65–85% of the cheapest representable fusion
 (75% before 20 live samples). Scarce income starts saving earlier; healthy income
 allows more flexible spending, with the same two-spend limit. After 20 spending
 observations, sustained live spending above income can move the reserve threshold
-up to five percentage points earlier, within existing 65–85% limits. Offline
-claims never train these income/spending statistics.
+up to five percentage points earlier, within existing 65–85% limits. Successful
+manual crafting and reforging also contribute one spending observation per
+purchase; automatic spending is counted once per live match. Offline claims
+never train these income/spending statistics.
 The new quota resets on fusion instead of relying on lifetime totals. If no
 fusion can be represented, ordinary upgrades are not blocked. After 20 actual matches,
 a bounded material-income EMA can discount craft/fusion costs by up to 25%
@@ -206,7 +209,9 @@ equipped) is selected by raw power, then rarity on a tie; the graphical report s
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 Craft buttons show the remaining material shortfall or the floating-point power
-limit, and failed saves disable crafting and priority changes. Match reward
+limit, and failed saves disable crafting and priority changes. Equipment
+comparisons use reciprocal multipliers for large disadvantages; the reserve
+label explicitly identifies when no fusion is available. Match reward
 summaries always identify the outcome and include RPG progression on victories.
 The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
 pity progress (both win and match droughts, with READY on the next eligible victory), item levels, affix count, colour-coded affix segments and fusion budget status; history includes reforge,

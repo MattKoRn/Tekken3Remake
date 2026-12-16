@@ -775,7 +775,9 @@ func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int
 		rarity_drops[tier] = count_add(rarity_drops[tier], 1)
 	var pity_upgrade := source == "PITY" and power > gear[slot] and kind == gear_affix[slot] and tier >= gear_rarity[slot] and (mask & gear_bonus[slot]) == gear_bonus[slot] and (gear_set[slot] < 0 or set_id == gear_set[slot])
 	if pity_upgrade or item_score(slot, power, kind, tier, mask, set_id) > EQUIP_MARGIN:
-		if gear[slot] > 0.0 or gear_bonus[slot] != 0 or gear_rarity[slot] > 0:
+		# A zero-power set piece is still real equipment, unlike a bare
+		# starter slot. Credit its salvage rather than silently losing it.
+		if gear[slot] > 0.0 or gear_bonus[slot] != 0 or gear_rarity[slot] > 0 or gear_set[slot] >= 0:
 			add_materials(1 + gear_rarity[slot])
 		gear[slot] = power
 		gear_affix[slot] = kind
@@ -852,6 +854,9 @@ func craft(slot: int, persist: bool = true) -> bool:
 	if gear_bonus[slot] != previous_mask:
 		notify("DIVINE AFFIX " + SLOTS[slot], 6)
 	if persist:
+		# Manual spending is a real economy observation. Automation uses
+		# persist=false and records its aggregate once after the live match.
+		observe_spending(cost)
 		check_milestone()
 		heartbeat(true)
 	return true
@@ -940,7 +945,7 @@ func best_fusion_slot() -> int:
 			continue
 		var value := item_score(slot, power, gear_affix[slot], tier,
 			gear_bonus[slot], gear_set[slot], baseline) * slot_weight(slot, average) / float(fusion_cost(slot))
-		if best < 0 or value > best_value:
+		if best < 0 or value > best_value + 0.00000001 or (absf(value - best_value) <= 0.00000001 and slot_is_weaker(slot, best)):
 			best = slot
 			best_value = value
 	return best
@@ -991,6 +996,7 @@ func reforge(slot: int, bit: int, persist: bool = true) -> bool:
 	remember("REFORGE " + SLOTS[slot] + " " + BONUS_NAMES[bit])
 	notify(history[0], gear_rarity[slot])
 	if persist:
+		observe_spending(cost)
 		heartbeat(true)
 	return true
 

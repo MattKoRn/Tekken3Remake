@@ -150,6 +150,12 @@ func _run() -> void:
 	var cost := rpg.craft_cost(0)
 	var old_power := rpg.gear[0]
 	check(rpg.craft(0) and rpg.gear[0] > old_power and rpg.materials == 102 - cost, "craft preserves gear and charges materials")
+	check(rpg.spending_samples == 1 and rpg.spend_ema > 0.0, "manual craft records real spending")
+	var starter_salvage := Loot.new(9500)
+	starter_salvage.quiet = true
+	check(starter_salvage.offer(0, 1.0) and starter_salvage.materials == 0, "bare starter slot grants no phantom salvage")
+	starter_salvage.gear_set[1] = 0
+	check(starter_salvage.offer(1, 1.0) and starter_salvage.materials == 1, "displaced zero-power set item credits salvage")
 	check(rpg.offer(1, 1.0, 2, 2, 64, 0), "second set item")
 	var bonus := Loot.profile(rpg.gear, rpg.gear_affix, rpg.gear_bonus, rpg.gear_set)
 	check(bonus[0] > Loot.stats(rpg.gear, rpg.gear_affix)[0] and bonus[5] > 0 and bonus[6] > 0, "set and combat affixes")
@@ -207,6 +213,12 @@ func _run() -> void:
 	craft_only.add_materials(12)
 	craft_only.automate()
 	check(craft_only.auto_crafted == 1 and craft_only.materials == 0, "automatic crafting spends exactly once")
+	check(craft_only.spending_samples == 0, "automation alone does not double-count spending")
+	var live_spend := Loot.new(9501)
+	live_spend.quiet = true
+	live_spend.add_materials(12)
+	live_spend.record_result(false, 60.0)
+	check(live_spend.auto_crafted == 1 and live_spend.spending_samples == 1 and live_spend.spend_ema > 0.0, "live automation records aggregate spending once")
 	var build := Loot.new(31)
 	check(build.offer(0, 1.0, 0, 3, 1, 0), "first set piece")
 	check(build.offer(1, 1.0, 2, 3, 4, 0), "second set piece")
@@ -504,6 +516,7 @@ func _run() -> void:
 	check(reforge_test.gear[0] == 2.0 and reforge_test.gear_affix[0] == 0 and reforge_test.gear_rarity[0] == 2 and reforge_test.gear_set[0] == 0 and (reforge_test.gear_bonus[0] & 1) == 1, "reforge retains all original gear metadata")
 	check(reforge_test.materials == before_reforge - reforge_price and reforge_test.reforged == 1, "reforge exact cost and count")
 	check(not reforge_test.reforge(0, bit), "duplicate affix cannot charge materials")
+	check(reforge_test.spending_samples == 1 and reforge_test.spend_ema > 0.0, "only successful manual reforge records spending")
 	# Natural Rare–Mythic drops each have room for one useful reforge.
 	for tier in range(2, 6):
 		var natural := Loot.new(9100 + tier)
