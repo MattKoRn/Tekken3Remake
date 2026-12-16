@@ -14,6 +14,11 @@ const OFFLINE_DROP_CHANCE := 0.03
 const OFFLINE_DROP_DROUGHT := 20
 const OFFLINE_LOSS_PENALTY := 300
 const OFFLINE_MIN_FIGHT_SECONDS := 480
+const RPG_XP_BASE_LOG := 3.0 # 1000 * (1.1^level_steps - 1) cumulative XP.
+const RPG_LEVEL_STEP := 0.04139268515822507 # log10(1.1)
+const RPG_POWER_PER_LEVEL := 0.025
+const RPG_LIVE_XP_LOG := 1.3979400086720377 # 25 base XP.
+const RPG_OFFLINE_XP_LOG := 0.9030899869919435 # 8 base XP.
 const RARITIES: Array[String] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "DIVINE"]
 const RARITY_WEIGHTS: Array[float] = [0.52, 0.29, 0.13, 0.045, 0.013, 0.0018, 0.0002]
 const RARITY_FACTORS: Array[float] = [1.0, 1.12, 1.30, 1.60, 2.15, 3.0, 4.8]
@@ -1031,7 +1036,12 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false, 
 		# Harder encounters get an extra chance at Legendary or better.
 		if rng.randf() < (reward_factor - 1.0) * 0.5:
 			tier = maxi(tier, 4)
-	var power := maxf(0.0, drop_base(slot, average, live) + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
+	var anchor := drop_base(slot, average, live)
+	# Live drops retain catch-up and pity; the level/stage floor rewards progression.
+	if live:
+		anchor = maxf(anchor, offline_reward_base(encounter_stage, rpg_level_power(experience)))
+		anchor += 0.01 * float(encounter_stage)
+	var power := maxf(0.0, anchor + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
 	var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
 	var mask := roll_player_bonus(tier)
 	var set_id := roll_player_set(slot, tier)
@@ -1048,8 +1058,45 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false, 
 			set_id = gear_set[slot]
 	return offer(slot, power, affinity, tier, mask, set_id, "PITY" if guaranteed else ("BOSS" if boss else "DROP"))
 
+## XP is lifetime log10 XP, with -1 meaning zero. Levels are derived, so
+## existing saves need no migration and cannot lose already earned experience.
+static func rpg_rank(xp: float) -> float:
+	return 0.0 if xp < 0.0 else maxf(0.0, log_add(xp, RPG_XP_BASE_LOG) - RPG_XP_BASE_LOG)
+
+static func rpg_level(xp: float) -> float:
+	return 1.0 + floorf(rpg_rank(xp) / RPG_LEVEL_STEP + 1.0e-9)
+
+static func rpg_level_text(xp: float) -> String:
+	var rank := rpg_rank(xp)
+	if rank >= 1.0e14:
+		return format_power(log10(rank) - log10(RPG_LEVEL_STEP))
+	return str(int(rpg_level(xp)))
+
+static func rpg_progress_text(xp: float) -> String:
+	var rank := rpg_rank(xp)
+	if rank >= 1.0e12:
+		return "--"
+	var steps := rank / RPG_LEVEL_STEP
+	return "%d%%" % clampi(floori((steps - floorf(steps + 1.0e-9)) * 100.0), 0, 99)
+
+static func rpg_level_power(xp: float) -> float:
+	var rank := rpg_rank(xp)
+	if rank >= 1.0e14:
+		return rank * (RPG_POWER_PER_LEVEL / RPG_LEVEL_STEP)
+	return (rpg_level(xp) - 1.0) * RPG_POWER_PER_LEVEL
+
+static func rpg_difficulty_xp(stage: int) -> float:
+	return 1.0 + 0.05 * float(clampi(stage, 0, 9))
+
 func add_experience(log_amount: float) -> void:
+	if not is_finite(log_amount) or log_amount < 0.0:
+		return
+	var before := rpg_level_text(experience)
 	experience = log_amount if experience < 0.0 else log_add(experience, log_amount)
+	var after := rpg_level_text(experience)
+	if after != before:
+		remember("RPG LEVEL " + after)
+		announce("NEAT RPG level " + after)
 
 func record_result(won: bool, active_seconds: float = -1.0) -> void:
 	if save_error:
@@ -1073,7 +1120,7 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 		live_wins = count_add(live_wins, 1)
 		dry_wins = count_add(dry_wins, 1)
 		var average := mean_power(gear)
-		add_experience(average + 2.0)
+		add_experience(RPG_LIVE_XP_LOG + rpg_rank(experience) + log10(rpg_difficulty_xp(encounter_stage) * (1.25 if boss else 1.0)))
 		var improved := false
 		if boss:
 			boss_wins = count_add(boss_wins, 1)
@@ -1156,16 +1203,50 @@ func binomial(n: int, p: float) -> int:
 static func offline_strength(raw: PackedFloat64Array) -> float:
 	return combat_log(raw[0]) * 0.23 + combat_log(raw[1]) * 0.30 + combat_log(raw[2]) * 0.22 + combat_log(raw[3]) * 0.12 + combat_log(raw[4]) * 0.13 + raw[5] * 0.30 + raw[6] * 0.30
 
-func offline_win_probability() -> float:
+## Ten equally likely difficulty bands per offline fight; each includes the
+## starting RPG level, independent of the player's equipped power.
+func offline_enemy_power(stage: int, level_power: float) -> float:
+	return level_power + stage_power(stage, live_wins) + (0.12 if stage >= 8 else 0.0)
+
+func offline_reward_base(stage: int, level_power: float) -> float:
+	# A harder defeated opponent has a better drop-power distribution.
+	# No equipped-item anchor for ordinary offline drops.
+	return level_power + 0.75 * stage_power(stage, live_wins) + (0.12 if stage >= 8 else 0.0)
+
+func offline_win_weights(level_power: float) -> PackedFloat64Array:
 	var power := offline_strength(profile(gear, gear_affix, gear_bonus, gear_set))
 	var skill := (recent_win_rate - 0.5) * 0.35
-	var probability := 0.0
+	var weights := PackedFloat64Array()
 	for stage in 10:
-		var enemy_power := stage_power(stage, live_wins) + (0.12 if stage >= 8 else 0.0)
-		# Small allowance for typical opponent affixes; no scaling to player equipment.
-		var opponent := combat_log(enemy_power + 0.04)
-		probability += 0.5 + 0.35 * tanh((power - opponent) * 2.0 + skill)
-	return clampf(probability / 10.0, 0.15, 0.85)
+		var opponent := combat_log(offline_enemy_power(stage, level_power) + 0.04)
+		weights.append(clampf(0.5 + 0.35 * tanh((power - opponent) * 2.0 + skill), 0.15, 0.85))
+	return weights
+
+static func offline_weight_sum(weights: PackedFloat64Array) -> float:
+	var total := 0.0
+	for weight in weights:
+		total += weight
+	return total
+
+func offline_win_probability() -> float:
+	return clampf(offline_weight_sum(offline_win_weights(rpg_level_power(experience))) / 10.0, 0.15, 0.85)
+
+## Conditional on winning: harder bands are less frequent among victories.
+## Marginalizing the independent difficulty roll makes batched win counts
+## equivalent to independently rolling a band and then its win probability.
+func offline_reward_stage(weights: PackedFloat64Array) -> int:
+	var draw := rng.randf() * offline_weight_sum(weights)
+	for stage in weights.size():
+		draw -= weights[stage]
+		if draw <= 0.0:
+			return stage
+	return weights.size() - 1
+
+static func offline_xp_factor(weights: PackedFloat64Array) -> float:
+	var total := 0.0
+	for stage in weights.size():
+		total += weights[stage] * rpg_difficulty_xp(stage)
+	return total / maxf(0.001, offline_weight_sum(weights))
 
 ## Spend real elapsed seconds on fights and exactly 300 seconds on each loss.
 ## Large absences use batches small enough to fit even if every fight loses.
@@ -1205,15 +1286,18 @@ func offline_schedule(seconds: int, probability: float, fight_seconds: int) -> D
 
 func offline(seconds: int) -> Dictionary:
 	var average := mean_power(gear)
+	var xp_before := experience
+	var level_power := rpg_level_power(xp_before)
 	seconds = maxi(0, seconds)
 	if save_error or seconds == 0:
 		return {"seconds": seconds, "wins": 0, "losses": 0, "penalty_seconds": 0, "penalty_paid": 0, "penalty_remaining": offline_penalty_remaining, "drops": 0, "upgrades": 0, "discarded": 0,
 			"boss_drops": 0, "pity_rewards": 0, "crafts": 0, "fusions": 0, "reforges": 0,
-			"xp": -1.0, "best": -1.0, "slot": -1, "best_tier": 0, "rare_drops": 0,
+			"xp": -1.0, "xp_before": xp_before, "xp_after": xp_before, "best": -1.0, "slot": -1, "best_tier": 0, "rare_drops": 0,
 			"before": average, "after": average, "materials": 0, "materials_earned": 0,
 			"materials_spent": 0, "win_carry": offline_win_carry}
 	var fight_seconds := maxi(OFFLINE_MIN_FIGHT_SECONDS, roundi(match_seconds / OFFLINE_EFFICIENCY))
-	var schedule := offline_schedule(seconds, offline_win_probability(), fight_seconds)
+	var weights := offline_win_weights(level_power)
+	var schedule := offline_schedule(seconds, clampf(offline_weight_sum(weights) / 10.0, 0.15, 0.85), fight_seconds)
 	var wins := Value.integer(schedule["wins"], 0)
 	var losses := Value.integer(schedule["losses"], 0)
 	var previous_offline_dry := offline_dry_wins
@@ -1232,7 +1316,7 @@ func offline(seconds: int) -> Dictionary:
 	var reforged_before := reforged
 	var xp := -1.0
 	if wins > 0:
-		xp = average + 2.0 + log10(float(wins))
+		xp = RPG_OFFLINE_XP_LOG + rpg_rank(xp_before) + log10(float(wins) * offline_xp_factor(weights))
 		add_experience(xp)
 	var materials_before := materials
 	var remaining := normal_drops
@@ -1269,7 +1353,7 @@ func offline(seconds: int) -> Dictionary:
 		var chosen: Dictionary = {}
 		var chosen_score := -INF
 		var baseline := profile(gear, gear_affix, gear_bonus, gear_set)
-		var anchor := drop_base(slot, average)
+		var anchor := offline_reward_base(9, level_power) # Upper bound for skipping extra candidate work.
 		for tier in RARITIES.size():
 			if left == 0 and boss_left == 0:
 				break
@@ -1296,7 +1380,8 @@ func offline(seconds: int) -> Dictionary:
 			for group in groups:
 				var group_size := number / groups + (1 if group < number % groups else 0)
 				var factor := (0.7 + 0.7 * pow(rng.randf(), 1.0 / float(group_size))) * RARITY_FACTORS[tier]
-				var power := maxf(0.0, anchor + log10(factor))
+				var difficulty := offline_reward_stage(weights)
+				var power := maxf(0.0, offline_reward_base(difficulty, level_power) + log10(factor))
 				var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
 				var mask := roll_player_bonus(tier)
 				var set_id := roll_player_set(slot, tier)
@@ -1339,7 +1424,7 @@ func offline(seconds: int) -> Dictionary:
 		"penalty_seconds": Value.integer(schedule["penalty_seconds"], 0), "penalty_paid": Value.integer(schedule["penalty_paid"], 0),
 		"penalty_remaining": offline_penalty_remaining, "drops": drops, "upgrades": upgrades,
 		"boss_drops": boss_drops, "pity_rewards": pity, "crafts": crafted - crafted_before, "fusions": fused - fused_before, "reforges": reforged - reforged_before,
-		"discarded": drops - upgrades, "xp": xp, "best": best, "slot": best_slot,
+		"discarded": drops - upgrades, "xp": xp, "xp_before": xp_before, "xp_after": experience, "best": best, "slot": best_slot,
 		"before": average, "after": mean_power(gear), "materials": materials - materials_before,
 		"rare_drops": rare_drops, "best_tier": best_tier, "materials_earned": materials_earned,
 		"materials_spent": bank_before_auto - materials, "win_carry": offline_win_carry}
@@ -1368,6 +1453,9 @@ func merge_report(report: Dictionary) -> void:
 		pending["slot"] = report["slot"]
 		pending["best_tier"] = report.get("best_tier", 0)
 	pending["after"] = report.get("after", pending.get("after", 0.0))
+	# Old unacknowledged reports do not have an authentic starting XP value.
+	if pending.has("xp_before") and report.has("xp_after"):
+		pending["xp_after"] = report["xp_after"]
 	pending["win_carry"] = report.get("win_carry", offline_win_carry)
 	pending["penalty_remaining"] = report.get("penalty_remaining", offline_penalty_remaining)
 
@@ -1440,7 +1528,7 @@ func _restore(data: Dictionary) -> bool:
 	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		if restored_report.has(key) and _exact_integer(restored_report[key], -1) < 0:
 			return false
-	for key: String in ["xp", "best", "before", "after"]:
+	for key: String in ["xp", "xp_before", "xp_after", "best", "before", "after"]:
 		if restored_report.has(key) and not is_finite(Value.number(restored_report[key], NAN)):
 			return false
 	if restored_report.has("win_carry"):
