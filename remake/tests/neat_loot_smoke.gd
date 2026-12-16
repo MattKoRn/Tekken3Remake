@@ -17,6 +17,42 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 func _run() -> void:
+	# Lifetime XP derives levels without a save migration or brain access.
+	check(Loot.rpg_level(-1.0) == 1.0, "new RPG begins at level one")
+	check(Loot.rpg_level(Loot.log10(99.0)) == 1.0 and Loot.rpg_level(2.0) == 2.0, "level two at 100 XP")
+	check(Loot.rpg_level(Loot.log10(210.0)) == 3.0, "level three at 210 XP")
+	check(Loot.rpg_level(1000.0) > 10000.0 and is_finite(Loot.rpg_level_power(1.0e300)), "RPG level and enemy power have no gameplay cap")
+	check(Loot.rpg_level_text(1.0e300).length() > 0, "extreme level display is safe")
+	var level_low := Loot.new(9201)
+	var level_high := Loot.new(9201)
+	level_low.quiet = true
+	level_high.quiet = true
+	level_high.experience = 5.0
+	var low_scale := Loot.rpg_level_power(level_low.experience)
+	var high_scale := Loot.rpg_level_power(level_high.experience)
+	check(high_scale > low_scale and level_high.offline_enemy_power(0, high_scale) > level_low.offline_enemy_power(0, low_scale), "offline enemies scale by RPG level")
+	check(level_high.offline_win_probability() < level_low.offline_win_probability(), "same gear faces tougher enemies at higher levels")
+	check(level_high.offline_enemy_power(9, high_scale) > level_high.offline_enemy_power(0, high_scale), "random difficulty bands increase enemy power")
+	check(level_high.offline_reward_base(9, high_scale) > level_high.offline_reward_base(0, high_scale) and level_high.offline_reward_base(0, high_scale) > level_low.offline_reward_base(0, low_scale), "loot power increases with level and difficulty")
+	var stage_weights := level_low.offline_win_weights(low_scale)
+	var stage_counts := PackedInt32Array()
+	stage_counts.resize(10)
+	for draw in 1000:
+		stage_counts[level_low.offline_reward_stage(stage_weights)] += 1
+	check(stage_counts[0] > stage_counts[9] and stage_counts[9] > 0, "reward difficulty RNG favors more frequently defeated enemies")
+	var level_copy := Loot.new(9202)
+	check(level_copy._restore(level_high._snapshot()) and level_copy.experience == level_high.experience and Loot.rpg_level(level_copy.experience) == Loot.rpg_level(level_high.experience), "existing XP and derived level survive restore")
+	var no_win_xp := Loot.new(9203)
+	no_win_xp.quiet = true
+	no_win_xp.offline_penalty_remaining = 300
+	var no_win_report := no_win_xp.offline(299)
+	check(no_win_xp.experience == -1.0 and Value.number(no_win_report["xp"], 0.0) == -1.0, "loss cooldown cannot grant XP")
+	var level_report := level_low.offline(86400 * 30)
+	check(Value.number(level_report["xp_before"], NAN) == -1.0 and Value.number(level_report["xp_after"], NAN) == level_low.experience and level_low.experience > 0.0, "offline report records XP and level progression")
+	level_low.merge_report(level_report)
+	var next_level_report := level_low.offline(86400 * 30)
+	level_low.merge_report(next_level_report)
+	check(Value.number(level_low.pending["xp_before"], NAN) == -1.0 and Value.number(level_low.pending["xp_after"], NAN) == level_low.experience, "merged report retains first and last XP")
 	var loot := Loot.new(42)
 	check(loot.gear.size() == 8 and loot.enemy.size() == 8, "eight global slots")
 	check(is_zero_approx(Loot.mean_power(loot.gear)), "neutral starter")
