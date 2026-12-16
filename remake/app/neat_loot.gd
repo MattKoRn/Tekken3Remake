@@ -845,6 +845,10 @@ func craft_power(slot: int) -> float:
 func craft_mask(slot: int) -> int:
 	var mask := gear_bonus[slot]
 	if gear_rarity[slot] == RARITIES.size() - 1:
+		# Fully unlocked gear has nothing to preview. Avoid repeated profile
+		# construction during automation on mature Divine builds.
+		if mask == (1 << BONUS_NAMES.size()) - 1:
+			return mask
 		var preferred := preferred_affix(mask) if priority >= 0 or combat_samples >= SPECIALIZE_SAMPLES else -1
 		if craft_power(slot) == gear[slot]:
 			# At the precision limit, only buy a bit that actually improves
@@ -869,15 +873,18 @@ func craft_mask(slot: int) -> int:
 				return mask | (1 << bit)
 	return mask
 
-## The Divine craft preview is deterministic and never spends or rolls RNG.
-func craft_affix_preview(slot: int) -> String:
-	if slot < 0 or slot >= SLOTS.size():
-		return ""
-	var added := craft_mask(slot) & ~gear_bonus[slot]
+static func added_affix_name(previous: int, next_mask: int) -> String:
+	var added := next_mask & ~previous
 	for bit in BONUS_NAMES.size():
 		if added & (1 << bit):
 			return BONUS_NAMES[bit]
 	return ""
+
+## The Divine craft preview is deterministic and never spends or rolls RNG.
+func craft_affix_preview(slot: int) -> String:
+	if slot < 0 or slot >= SLOTS.size():
+		return ""
+	return added_affix_name(gear_bonus[slot], craft_mask(slot))
 
 ## Shared eligibility for manual input, the equipment screen and automation.
 func craft_can_improve(slot: int) -> bool:
@@ -892,6 +899,7 @@ func craft(slot: int, persist: bool = true) -> bool:
 	if not can_craft(slot):
 		return false
 	var cost := craft_cost(slot)
+	var previous_power := gear[slot]
 	var improved := craft_power(slot)
 	# Compute the same preview used by eligibility and automation before
 	# mutating the slot, so manual crafting cannot change its advertised bit.
@@ -901,9 +909,14 @@ func craft(slot: int, persist: bool = true) -> bool:
 	var previous_mask := gear_bonus[slot]
 	gear_bonus[slot] = next_mask
 	crafted = count_add(crafted, 1)
-	remember(("DIVINE CRAFT " if gear_rarity[slot] == 6 else "CRAFT ") + SLOTS[slot])
-	if gear_bonus[slot] != previous_mask:
-		notify("DIVINE AFFIX " + SLOTS[slot], 6)
+	var added := added_affix_name(previous_mask, next_mask)
+	var action := "DIVINE CRAFT " if gear_rarity[slot] == 6 else "CRAFT "
+	if improved == previous_power:
+		action = "DIVINE AFFIX "
+	var detail := SLOTS[slot] + (" +" + added if not added.is_empty() else "")
+	remember(action + detail)
+	if not added.is_empty():
+		notify("DIVINE AFFIX " + detail, 6)
 	if persist:
 		# Manual spending is a real economy observation. Automation uses
 		# persist=false and records its aggregate once after the live match.

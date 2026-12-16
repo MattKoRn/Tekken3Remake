@@ -307,7 +307,10 @@ func _run() -> void:
 	var capped_cost := capped_divine.craft_cost(0)
 	check(capped_divine.craft_power(0) == capped_before and capped_divine.craft_affix_preview(0) == "CHANCE", "Divine affix-only preview at precision limit")
 	check(capped_divine.best_craft_slot() == 0 and capped_divine.craft_efficiency(0) > 0.0, "automation can choose useful affix-only craft")
+	# Seed the milestone to isolate the craft history from a milestone notice.
+	capped_divine.power_milestone = floorf(Loot.mean_power(capped_divine.gear))
 	check(capped_divine.craft(0) and capped_divine.gear[0] == capped_before and capped_divine.gear_bonus[0] == 2047 and capped_divine.materials == 100 - capped_cost, "affix-only craft adds advertised bit and charges once")
+	check(capped_divine.history[0] == "DIVINE AFFIX HEAD +CHANCE", "affix-only history identifies the actual awarded stat")
 	check(not capped_divine.can_craft(0) and not capped_divine.craft(0) and capped_divine.materials == 100 - capped_cost, "fully unlocked precision-limited item cannot charge again")
 	var prior_rate := auto.recent_win_rate
 	auto.record_result(false)
@@ -352,7 +355,7 @@ func _run() -> void:
 		check(retained_pity.roll_drop(1.0, 2, true, false), "high-tier pity equips")
 		check(retained_pity.gear_rarity[0] >= 5 and (retained_pity.gear_bonus[0] & 1) != 0 and Loot._bit_count(retained_pity.gear_bonus[0] & ~127) == 2, "retained Mythic pity rolls two signature affixes")
 	var before_pity := pity.gear[0]
-	check(pity.roll_drop(0.0, 2, true) and pity.gear[0] > before_pity and pity.gear_bonus[0] == 127 and pity.gear_set[0] == 0, "pity is representable and preserves max-tier metadata")
+	check(pity.roll_drop(0.0, 2, true) and pity.gear[0] > before_pity and (pity.gear_bonus[0] & 127) == 127 and Loot._bit_count(pity.gear_bonus[0] & ~127) == 2 and pity.gear_rarity[0] == 6 and pity.gear_set[0] == 0, "pity preserves max-tier metadata and adds natural signatures")
 	var small := Loot.new(45)
 	check(not small.offer(0, 0.00001, 0, 1), "ignore negligible rarity-only swaps")
 	check(Loot.count_add(Loot.COUNTER_LIMIT - 1, 100) == Loot.COUNTER_LIMIT, "bounded counter arithmetic")
@@ -449,6 +452,7 @@ func _run() -> void:
 	divine.gear_bonus[0] = 32
 	divine.add_materials(divine.craft_cost(0))
 	check(divine.craft(0) and is_equal_approx(divine.gear[0], Loot.log10(1.25)) and divine.gear_set[0] == 0 and divine.gear_bonus[0] == 33, "divine craft preserves and extends affixes")
+	check(divine.history[0] == "DIVINE CRAFT HEAD +HP", "normal Divine craft history names the added affix")
 	divine.gear[1] = 10.0
 	check(divine.slot_weight(0, Loot.mean_power(divine.gear)) > divine.slot_weight(1, Loot.mean_power(divine.gear)), "lagging slot preference")
 	var carry := Loot.new(52)

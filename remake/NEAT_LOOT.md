@@ -115,6 +115,9 @@ missing affix until all eleven are unlocked, retaining existing affixes and sets
 At the floating-point power limit, Divine crafting remains available only when
 a missing affix provides a real build-score gain; these affix-only purchases
 use the ordinary material cost and the button does not claim a power increase.
+Divine craft history and live affix notices identify the actual added affix;
+affix-only crafts are distinguished from power-increasing crafts. Fully unlocked
+Divine gear skips unnecessary affix preview scoring.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
 If the roll adds no new affix, fusion picks one missing eligible affix at random
