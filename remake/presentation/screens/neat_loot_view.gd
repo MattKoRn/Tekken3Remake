@@ -410,7 +410,7 @@ func _draw_report() -> void:
 	_pair("BOSS / PITY", _report_count(d, "boss_drops") + " / " + _report_count(d, "pity_rewards"), 297, 188, 156)
 	_pair("NET MATERIALS", _report_count(d, "materials"), 315, 24, 156)
 	if d.has("penalty_seconds"):
-		_pair("LOSS PENALTY", Loot.elapsed_text(Value.integer(d["penalty_seconds"], 0)), 315, 188, 156)
+		_pair("KNOWN PENALTY" if Value.flag(d.get("penalty_partial", false)) else "LOSS PENALTY", Loot.elapsed_text(Value.integer(d["penalty_seconds"], 0)), 315, 188, 156)
 	if d.has("materials_earned") and d.has("materials_spent") and not Value.flag(d.get("materials_partial", false)):
 		_pair("EARNED", _report_count(d, "materials_earned"), 333, 24, 156)
 		_pair("SPENT", _report_count(d, "materials_spent"), 333, 188, 156)

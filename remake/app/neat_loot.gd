@@ -1493,12 +1493,21 @@ func offline_class_counts(count: int, rates: PackedFloat64Array) -> PackedInt64A
 ## Marginalizing the independent difficulty roll makes batched win counts
 ## equivalent to independently rolling a band and then its win probability.
 func offline_reward_stage(weights: PackedFloat64Array) -> int:
-	var draw := rng.randf() * offline_weight_sum(weights)
+	return offline_stage_for_draw(weights, rng.randf() * offline_weight_sum(weights))
+
+## Use half-open weighted intervals. At either RNG endpoint a band with
+## zero probability must never be selected, including a trailing zero.
+static func offline_stage_for_draw(weights: PackedFloat64Array, draw: float) -> int:
+	var last_positive := 0
 	for stage in weights.size():
-		draw -= weights[stage]
-		if draw <= 0.0:
+		var weight := weights[stage]
+		if weight <= 0.0:
+			continue
+		last_positive = stage
+		if draw < weight:
 			return stage
-	return weights.size() - 1
+		draw -= weight
+	return last_positive
 
 ## Maximum of a group of independent (difficulty, uniform power factor)
 ## rolls. Invert the one-drop mixture CDF at U^(1/n), rather than pairing a
@@ -1780,6 +1789,8 @@ func merge_report(report: Dictionary) -> void:
 		pending["offline_sim_partial"] = true
 	if not has_boss_breakdown(pending) or not has_boss_breakdown(report) or Value.flag(report.get("boss_breakdown_partial", false)):
 		pending["boss_breakdown_partial"] = true
+	if not pending.has("penalty_seconds") or not report.has("penalty_seconds") or Value.flag(report.get("penalty_partial", false)):
+		pending["penalty_partial"] = true
 	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "elite_wins", "elite_losses", "world_wins", "world_losses", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		var old_value := Value.integer(pending.get(key, 0), 0)
 		var new_value := Value.integer(report.get(key, 0), 0)

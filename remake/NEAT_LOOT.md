@@ -206,6 +206,9 @@ Crossing a twenty-win upgrade-drought boundary without drops guarantees one
 ordinary drop. Zero wins give no new item or automated spending. The offline
 pity drought carries across claims. Reports include simulated losses, total
 penalty charged, time paid and any remaining cooldown; old reports do not invent losses.
+Merged reports with missing historical penalty totals label the accumulated
+amount as known penalty rather than a complete total. Weighted difficulty rolls
+exclude zero-weight bands even at random-number interval boundaries.
 Rarity counts/salvage are aggregated by slot and rarity; up to three representative
 maxima per group improve affix/set selection while bounding work independently of
 duration. Each multi-item maximum samples the joint distribution of victorious
