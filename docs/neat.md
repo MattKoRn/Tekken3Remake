@@ -447,3 +447,37 @@ ROM data and brain files are not removed.
 
 Native smoke verification remains blocked if CI logs are unavailable. The added regression
 cases must be run in Godot; run `Setup.bat -NoLaunch` locally before starting training.
+
+
+### Revision 11 maintenance: recovery, causal observations and diagnostics
+
+No checkpoint format change is required. Existing v11 active checkpoints remain in place
+and every normal save archives and SHA-256 verifies the previous active contents before
+replacement. If both active and pending files decode, a pending checkpoint is selected
+read-only when its generation, genome cursor, pending trial count and Arcade match count
+are at least as advanced (in that priority order). Both files remain untouched. Older or
+invalid pending data does not supersede valid active progress. Invalid scalar metadata
+is rejected before restoring the engine. Competitive training stops on unsafe persistence
+at startup or after a report, rather than continuing unsaved. No automatic promotion,
+reset or backup pruning occurs.
+
+Training shaping removes survival bonuses for zero-damage matches and caps penalties
+for retreat while free to act and not leading. A new move-frame cycle identifies same-slot
+attack restarts. Recovered opponents and simultaneous damage terminate combo chains;
+match completion is deduplicated. Predictor onset estimates are shrunk for sparse
+observations without changing input channel count. Difficulty uses a five-percentage-point
+deadband and smaller bounded steps. Global champions receive an exact, independent elite
+copy when their inherited policy differs from the generation elite, rather than relying
+on an approximate genetic-distance threshold. Existing scores remain unchanged.
+
+Competitive headless training accepts `--neat-profile` after the Godot `--` separator.
+It reports measured neural inference milliseconds per decision and checkpoint milliseconds
+per completed report; profiling uses one worker for attribution. Peer and worker
+initialization skips unused random population seeding. This instrumentation is opt-in,
+not a measured performance improvement. Launcher parse errors stop automatic restart,
+and setup verifies saved shortcut targets and arguments before launch.
+
+Regression fixtures use isolated synthetic data, never the user's brain files.
+Native Godot compilation and Windows installer execution still require actual runtime
+validation. Run `Setup.bat -NoLaunch` and inspect the original Godot diagnostic log
+if it fails.

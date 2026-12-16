@@ -726,16 +726,16 @@ func match_report(f: FightState) -> Dictionary:
 		"objectives": objectives, "combos": _trial_combos.duplicate(true),
 		"outcome": 1.0 if f.match_result == side + 1 else (0.5 if f.match_result == 3 else 0.0)}
 
-func finish(f: FightState) -> void:
+func finish(f: FightState) -> bool:
 	if _finished_match or frames == 0 or f.match_result == 0:
-		return
+		return false
 	_finished_match = true
 	var result := f.match_result
 	var fitness := match_fitness(f)
 	if training:
 		if not engine.record_trial(match_report(f)):
 			Log.warning("NEAT: invalid match report; evaluation not advanced")
-			return
+			return false
 		if arcade_training:
 			var won := 1.0 if result == side + 1 else (0.5 if result == 3 else 0.0)
 			# Ogre's transformation is one match, attributed to its initial VS opponent.
@@ -751,6 +751,7 @@ func finish(f: FightState) -> void:
 		_save()
 	Log.info("NEAT: fitness %.2f, generation %d, next genome %d/%d, difficulty %.2f" %
 		[fitness, engine.generation, engine.cursor + 1, engine.population.size(), difficulty])
+	return true
 
 ## Select at the real VS boundary, after the ladder reveals the opponent.
 func choose_arcade_fighter(candidates: PackedInt32Array, enemy: int, difficulty_value: float) -> int:

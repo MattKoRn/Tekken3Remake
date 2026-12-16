@@ -619,6 +619,10 @@ try {
         $shortcut.WorkingDirectory = $project
         $shortcut.IconLocation = $godot + ',0'
         $shortcut.Save()
+        $verified = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
+        if ($verified.TargetPath -ine $scriptHost -or $verified.Arguments -ne ($launchArguments + $link.Mode)) {
+            throw "Shortcut verification failed: $($link.Name). Setup can be safely retried."
+        }
     }
     # Remove only old shortcuts created for this installation, not links belonging
     # to another copy of the project or unrelated desktop items.

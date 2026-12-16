@@ -34,6 +34,7 @@ func _initialize() -> void:
 	_check_controller()
 	_check_balance_events()
 	_check_corrupt_checkpoints()
+	_check_pending_recovery()
 	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
@@ -151,6 +152,9 @@ func _check_arcade_curriculum() -> void:
 	agent.arcade_matches = 1
 	agent.arcade_difficulty = 0.6
 	check(is_equal_approx(agent.initial_arcade_difficulty(), 0.6), "existing Arcade curriculum retained")
+	check(is_equal_approx(Population.smooth_difficulty(0.6, 0.53, 0.5, 0.1, 0.03), 0.6), "difficulty deadband prevents jitter")
+	check(is_equal_approx(Population.smooth_difficulty(0.6, 1.0, 0.5, 0.1, 0.03), 0.63), "difficulty increase is bounded")
+	check(is_equal_approx(Population.smooth_difficulty(0.6, 0.0, 0.5, 0.1, 0.03), 0.57), "difficulty decrease is bounded")
 
 func _check_controller() -> void:
 	var agent := Opponent.new(true, 42, false)
@@ -523,6 +527,9 @@ func _check_revision_seven() -> void:
 	var prediction := model.features()
 	check(prediction[0] > 0.5 and prediction[5] > 0.8 and prediction[3] > 0.0, "predictor learns attack onset, motion and follow-up buckets")
 	check(untouched.features()[0] == 0.0, "opponent model is controller local")
+	untouched.observe(true, false, false, 1, 0.2, 0.0, 0)
+	untouched.observe(true, false, false, 1, 0.2, 0.0, 0, true)
+	check(untouched.transitions[9] > 0.0, "same-slot restart produces a transition")
 	model.break_sequence()
 	model.observe(false, false, false, 0, 0.2, 0.3, 30)
 	check(model.features()[0] > 0.5, "learned tendencies survive round boundaries")
@@ -829,6 +836,11 @@ func _check_balance_events() -> void:
 	check(objectives[1] <= 0.350001 and objectives[2] <= 0.350001, "passive objectives bounded without damage")
 	passive._late_passive_frames = 10000
 	check(is_equal_approx(passive.match_fitness(fight), -8.0), "late trailing inactivity penalty is bounded")
+	passive._survival_credit = 3.0
+	passive.score += 3.0
+	check(is_equal_approx(passive.match_fitness(fight), -8.0), "zero damage survival farming removed")
+	passive._retreat_credit_frames = 10000
+	check(is_equal_approx(passive.match_fitness(fight), -13.0), "retreat shaping is bounded")
 	var ranges: Dictionary = {}
 	var key := Vector2i(3, 20)
 	Opponent.remember_reach(ranges, key, 1200)
@@ -888,6 +900,40 @@ func _check_corrupt_checkpoints() -> void:
 		check(FileAccess.get_file_as_bytes(agent.save_path) == damaged and FileAccess.get_file_as_bytes(backup) == original, "recovery preserves corrupt and valid bytes")
 	else:
 		check(false, "corrupt active fixture opened")
+	for name in DirAccess.get_files_at(directory):
+		DirAccess.remove_absolute(directory.path_join(name))
+	DirAccess.remove_absolute(directory)
+
+
+func _check_pending_recovery() -> void:
+	var directory := OS.get_user_data_dir().path_join("neat_pending_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	if DirAccess.make_dir_recursive_absolute(directory) != OK:
+		check(false, "pending fixture directory")
+		return
+	var agent := Opponent.new(true, 277, false)
+	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
+	agent.persistent = true
+	agent.engine.generation = 5
+	agent._save()
+	var active_path := agent.save_path
+	var active_bytes := FileAccess.get_file_as_bytes(active_path)
+	var staging_path := directory.path_join("staging.dat")
+	agent.save_path = staging_path
+	agent.engine.generation = 6
+	agent._save()
+	var pending_path := active_path + ".tmp"
+	check(DirAccess.rename_absolute(staging_path, pending_path) == OK, "valid newer pending fixture")
+	var pending_bytes := FileAccess.get_file_as_bytes(pending_path)
+	var recovered := Opponent.new(true, 278, false)
+	recovered.save_path = active_path
+	recovered.persistent = true
+	recovered._load()
+	check(not recovered.persistent and recovered.engine.generation == 6, "newer valid pending progress selected read-only")
+	check(FileAccess.get_file_as_bytes(active_path) == active_bytes and FileAccess.get_file_as_bytes(pending_path) == pending_bytes, "pending recovery preserves both checkpoint files")
+	check(not Opponent.progress_at_least(Vector4i(5, 3, 2, 99), Vector4i(6, 0, 0, 0)), "older generation cannot supersede newer one")
+	check(Opponent.progress_at_least(Vector4i(6, 1, 0, 0), Vector4i(6, 0, 2, 99)), "cursor takes precedence over pending trial count")
+	check(not Opponent._metadata_valid({"skill": NAN}), "nonfinite checkpoint metadata rejected")
+	check(Opponent._metadata_valid({}), "legacy optional metadata remains compatible")
 	for name in DirAccess.get_files_at(directory):
 		DirAccess.remove_absolute(directory.path_join(name))
 	DirAccess.remove_absolute(directory)

@@ -200,10 +200,10 @@ func peer_for(trial_index: int) -> Dictionary:
 	return population[anchor].duplicate(true)
 
 ## Deadband prevents tiny fluctuations around the target from changing difficulty.
-static func smooth_difficulty(current: float, observed: float, target: float, gain: float, limit: float) -> float:
+static func smooth_difficulty(current_value: float, observed: float, target: float, gain: float, limit: float) -> float:
 	var error := clampf(observed, 0.0, 1.0) - target
 	var excess := maxf(0.0, absf(error) - 0.05)
-	return clampf(current + clampf(signf(error) * excess * gain, -limit, limit), 0.0, 1.0)
+	return clampf(current_value + clampf(signf(error) * excess * gain, -limit, limit), 0.0, 1.0)
 
 func curriculum_parameters(trial_index: int) -> Vector2i:
 	var d := clampf(curriculum + float(trial_index) * 0.08, 0.0, 1.0)
