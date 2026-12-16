@@ -53,6 +53,7 @@ var offline_carry_duration := 0 # Duration locked when that fight started.
 var offline_penalty_remaining := 0
 var offline_dry_wins := 0
 var notification_serial := 0
+var suppress_live_notice := false # Offline rewards have their own report.
 var notification_text := ""
 var notification_tier := 0
 var notification_tick := -10000
@@ -756,7 +757,7 @@ func announce(message: String) -> void:
 
 ## Single bounded notice; a rarer event survives a burst of lower rarity events.
 func notify(message: String, tier: int, ordinary_drop: bool = false) -> void:
-	if (tier < 4 and not ordinary_drop) or quiet:
+	if suppress_live_notice or (tier < 4 and not ordinary_drop) or quiet:
 		return
 	var now := Time.get_ticks_msec()
 	if now - notification_tick < 1800 and tier < notification_tier:
@@ -1049,7 +1050,7 @@ func reforge(slot: int, bit: int, persist: bool = true) -> bool:
 func best_reforge() -> Vector2i:
 	var result := Vector2i(-1, -1)
 	var best := 0.0
-	if materials < ceili(24.0 * economy_factor()):
+	if save_error or materials < ceili(24.0 * economy_factor()):
 		return result
 	var baseline := profile(gear, gear_affix, gear_bonus, gear_set)
 	var average := mean_power(gear)
@@ -1062,7 +1063,7 @@ func best_reforge() -> Vector2i:
 			continue
 		var gain := item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot],
 			gear_bonus[slot] | (1 << bit), gear_set[slot], baseline) * slot_weight(slot, average) / float(cost)
-		if gain > best:
+		if gain > best + 0.00000001 or (gain > 0.0 and absf(gain - best) <= 0.00000001 and (result.x < 0 or slot_is_weaker(slot, result.x))):
 			best = gain
 			result = Vector2i(slot, bit)
 	return result
@@ -1525,6 +1526,10 @@ func offline(seconds: int) -> Dictionary:
 			"xp": -1.0, "xp_before": xp_before, "xp_after": xp_before, "best": -1.0, "slot": -1, "best_tier": 0, "rare_drops": 0,
 			"before": average, "after": average, "materials": 0, "materials_earned": 0,
 			"materials_spent": 0, "win_carry": offline_win_carry}
+	# Preserve any existing live notice, but don't enqueue offline drops,
+	# promotions or milestones into the live overlay.
+	var previous_notice_state := suppress_live_notice
+	suppress_live_notice = true
 	var fight_seconds := offline_fight_duration(match_seconds)
 	var weights := offline_win_weights(level_power)
 	var elite_weights := offline_win_weights(level_power, OFFLINE_ELITE_POWER)
@@ -1666,6 +1671,7 @@ func offline(seconds: int) -> Dictionary:
 	if wins > 0:
 		automate()
 		check_milestone()
+	suppress_live_notice = previous_notice_state
 	return {"seconds": seconds, "wins": wins, "losses": losses,
 		"penalty_seconds": Value.integer(schedule["penalty_seconds"], 0), "penalty_paid": Value.integer(schedule["penalty_paid"], 0),
 		"penalty_remaining": offline_penalty_remaining, "drops": drops, "upgrades": upgrades,

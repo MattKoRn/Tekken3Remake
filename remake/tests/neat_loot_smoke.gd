@@ -211,6 +211,16 @@ func _run() -> void:
 	# Force the independent next notice outside the priority window.
 	visible_drop.notification_tick = -10000
 	check(not visible_drop.offer(0, 0.0) and visible_drop.notification_serial == 2 and visible_drop.history[0].begins_with("SALVAGED"), "common salvage has a notice and history")
+	var offline_notice := Loot.new(9910)
+	offline_notice.notify("LIVE TEST", 6)
+	var prior_notice_serial := offline_notice.notification_serial
+	offline_notice.add_materials(600)
+	var offline_notice_report := offline_notice.offline(86400 * 30)
+	check(Value.integer(offline_notice_report.get("wins", 0), 0) > 0 and Value.integer(offline_notice_report.get("drops", 0), 0) > 0, "offline notice fixture earns rewards")
+	check(offline_notice.notification_serial == prior_notice_serial and offline_notice.notification_text == "LIVE TEST", "offline rewards preserve existing live notice")
+	check(not offline_notice.suppress_live_notice and not offline_notice.history.is_empty(), "offline notice suppression restores state and retains history")
+	offline_notice.notify("NEW LIVE TEST", 6)
+	check(offline_notice.notification_serial == prior_notice_serial + 1, "live notices resume after offline processing")
 	rpg.boss = false
 	check(rpg.roll_drop(0.0, 2, true), "pity upgrades weakest slot")
 	var saved := rpg._snapshot()
@@ -833,6 +843,10 @@ func _check_popup() -> void:
 	# The fixture is memory-only: no HUD assets, saves or neural agents.
 	popup_view.call("setup", null, null, popup_fixture)
 	check(popup_view.visible and not popup_fixture.pending.is_empty(), "offline popup starts open")
+	popup_fixture.notify("OLD NOTICE", 6)
+	popup_fixture.notification_tick = Time.get_ticks_msec() - 5000
+	popup_view.call("_process", 0.0)
+	check(Value.number(popup_view.get("notice_alpha"), -1.0) == 0.0, "expired notice is not restarted by late rendering")
 	var layout_result: Variant = popup_view.call("native_layout_ok")
 	check(Value.flag(layout_result), "native glyph fit includes full final glyph and stays inside cell")
 	popup_view.call("_process", 120.0)

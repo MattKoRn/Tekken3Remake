@@ -57,7 +57,9 @@ func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
 	if notice_serial != loot.notification_serial:
 		notice_serial = loot.notification_serial
-		notice_start = now
+		# Age notices from the actual event rather than from the first
+		# rendered frame, which can be delayed by menus or a stalled frame.
+		notice_start = loot.notification_tick
 		notice_text = loot.notification_text
 		notice_tier = clampi(loot.notification_tier, 0, RARITY_COLORS.size() - 1)
 	var elapsed := now - notice_start

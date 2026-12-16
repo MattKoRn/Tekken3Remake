@@ -235,6 +235,8 @@ eligible victory. The offline summary, equipment and history use separate fixed 
 menus still pause gameplay. All live drops (including salvage) and Legendary, Mythic and Divine promotions
 display a short fading/sliding notification that never pauses play.
 Only one notice is retained, preferring higher rarity during a short burst.
+Offline rewards retain their history and summary but never enqueue live notices.
+Notice lifetimes use the event timestamp, not the next rendered frame.
 Whole-log average power milestones celebrate newly crossed powers of ten once;
 existing saves start at their current milestone without replaying old rewards.
 
