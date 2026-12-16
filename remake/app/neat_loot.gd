@@ -217,10 +217,10 @@ func _init(seed_value: int, directory: String = "") -> void:
 				return
 	var now := int(Time.get_unix_time_from_system())
 	var before := _snapshot()
+	# Loading is not a completed fight. A same-second restart or a clock
+	# rollback must not spend banked materials or modify unclaimed rewards.
 	if last_seen > 0 and now > last_seen:
 		merge_report(offline(now - last_seen))
-	else:
-		automate()
 	last_seen = maxi(now, last_seen)
 	if not save():
 		_restore(before)
@@ -721,6 +721,12 @@ func pity_progress() -> float:
 func offline_pity_target() -> int:
 	return OFFLINE_PITY_WINS - roundi(clampf(0.5 - recent_win_rate, 0.0, 0.5) * 100.0)
 
+func offline_pity_due() -> bool:
+	return offline_dry_wins >= offline_pity_target()
+
+func offline_pity_text() -> String:
+	return "%d/%d%s" % [mini(offline_dry_wins, offline_pity_target()), offline_pity_target(), " READY" if offline_pity_due() else ""]
+
 func live_drop_chance() -> float:
 	# Bounded assistance for losing runs and prolonged upgrade droughts.
 	return clampf(LIVE_DROP_CHANCE + (0.5 - recent_win_rate) * 0.10 + float(dry_wins) * 0.003 + float(mini(dry_matches, PITY_MATCH_LIMIT)) * 0.0005, 0.15, 0.40)
@@ -924,7 +930,12 @@ func best_craft_slot() -> int:
 		var value := item_score(slot, power, gear_affix[slot], gear_rarity[slot],
 			craft_mask(slot), gear_set[slot], baseline) * slot_weight(slot, average) / float(craft_cost(slot))
 		# Prefer lagging slots when marginal gains are nearly identical.
-		if value > best_value + 0.00000001 or (best >= 0 and absf(value - best_value) <= 0.00000001 and gear[slot] < gear[best]):
+		# A fixed epsilon must not suppress the first real, positive gain
+		# in an advanced build or replace it with a non-improving candidate.
+		if value <= 0.0 or not is_finite(value):
+			continue
+		var tolerance := minf(0.00000001, best_value * 0.01)
+		if best < 0 or value > best_value + tolerance or (absf(value - best_value) <= tolerance and slot_is_weaker(slot, best)):
 			best = slot
 			best_value = value
 	return best
@@ -1556,7 +1567,7 @@ func offline(seconds: int) -> Dictionary:
 			discarded = count_add(discarded, count - 1)
 			add_materials(salvage - (1 + tier))
 	var pity := 0
-	if wins > 0 and offline_dry_wins >= offline_pity_target() and upgrades == 0:
+	if wins > 0 and offline_pity_due() and upgrades == 0:
 		var slot := weakest_slot()
 		if roll_drop(average, 2, true, false):
 			pity = 1

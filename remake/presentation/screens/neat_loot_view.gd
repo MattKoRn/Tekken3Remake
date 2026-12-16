@@ -358,7 +358,8 @@ func _draw_history() -> void:
 		_label(Loot.RARITIES[i], 32, y, 148, 15, 11, RARITY_COLORS[i])
 		_label(str(loot.rarity_drops[i]), 188, y, 148, 15, 11, INK, HORIZONTAL_ALIGNMENT_RIGHT)
 	_label("PITY %d / LOSS %d / RELIEF %d" % [loot.live_pity_rewards, loot.loss_streak, loot.drought_materials], 24, 296, 320, 15, 10, MUTED)
-	_label("OFFLINE ELITE %d / WORLD %d" % [loot.offline_elite_wins, loot.offline_world_wins], 24, 314, 320, 15, 10, GOLD)
+	_pair("OFFLINE PITY", loot.offline_pity_text(), 314, 24, 156)
+	_pair("ELITE / WORLD", "%d / %d" % [loot.offline_elite_wins, loot.offline_world_wins], 314, 188, 156)
 	_section("RECENT ACTIVITY", 330)
 	for i in mini(6, loot.history.size()):
 		var y := 348 + 16 * i

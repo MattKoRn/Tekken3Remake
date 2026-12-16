@@ -107,7 +107,8 @@ finite increment is possible the pity remains due. Bosses are enhanced existing 
 Salvage yields 1 + rarity index materials. Bare starter slots grant no salvage;
 a displaced set piece still grants salvage even at zero stored log-power. Auto-crafting spends 12 + 6 per
 rarity index for +15% power (+25% at Divine), choosing marginal whole-build gain
-per material with up to 100% preference for lagging slots. Divine crafts add one
+per material with up to 100% preference for lagging slots. Small positive
+craft gains remain eligible in advanced builds; near ties favor weaker slots. Divine crafts add one
 missing affix until all eleven are unlocked, retaining existing affixes and sets.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
@@ -194,7 +195,8 @@ wins with no upgrade (based on actual recent win rate), one pity reward is attem
 Offline slot assignment uses fixed start-of-claim catch-up weights. Complement
 sampling improves rare-failure accuracy for large binomial probabilities; empty
 batches and unused rarity scans are skipped. Clearly outclassed groups use one
-representative instead of three; zero-duration claims do not spend or grant anything. The lifetime salvage count
+representative instead of three; zero-duration claims do not spend or grant anything. Same-second restarts and
+clock rollbacks likewise leave banked materials and equipment unchanged. The lifetime salvage count
 includes every rejected item in each batch.
 Crafting and fusion run on the resulting materials. This is a bounded
 approximation, not a frame-by-frame replay; no offline duration cap and no
@@ -215,7 +217,8 @@ label explicitly identifies when no fusion is available. Match reward
 summaries always identify the outcome and include RPG progression on victories.
 The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
 pity progress (both win and match droughts, with READY on the next eligible victory), item levels, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
-loss streak and relief counters. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened
+loss streak and relief counters, and offline pity progress toward the next
+eligible victory. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened
 menus still pause gameplay. All live drops (including salvage) and Legendary, Mythic and Divine promotions
 display a short fading/sliding notification that never pauses play.
 Only one notice is retained, preferring higher rarity during a short burst.

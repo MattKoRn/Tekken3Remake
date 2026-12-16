@@ -315,6 +315,7 @@ func _run() -> void:
 	fixture.last_seen = int(Time.get_unix_time_from_system()) + 3600
 	check(SaveStore.write_text(test_path, JSON.stringify(fixture._snapshot(), "", true, true)), "write old synthetic save")
 	fixture.gear[0] = 2.0
+	fixture.add_materials(600)
 	fixture.pending = {"wins": 10, "drops": 1, "upgrades": 1, "discarded": 0, "after": 2.0}
 	# JSON decodes numeric fields as floats; compare the serialized representation,
 	# not the original in-memory Dictionary with integer Variants.
@@ -329,6 +330,7 @@ func _run() -> void:
 	var recovered := Loot.new(47, test_dir)
 	check(not recovered.save_error, "recover complete newer transaction without save error")
 	check(recovered.gear[0] == 2.0, "recover newer transaction equipment")
+	check(recovered.materials == 600 and recovered.crafted == 0 and recovered.fused == 0, "clock rollback load never spends banked materials")
 	if expected_pending is Dictionary:
 		var expected_report: Dictionary = expected_pending
 		check(recovered.pending == expected_report, "recover complete newer transaction report")
@@ -337,7 +339,7 @@ func _run() -> void:
 	check(Value.integer(recovered.pending.get("wins"), -1) == 10 and Value.integer(recovered.pending.get("drops"), -1) == 1 and Value.integer(recovered.pending.get("upgrades"), -1) == 1 and Value.integer(recovered.pending.get("discarded"), -1) == 0 and Value.number(recovered.pending.get("after"), NAN) == 2.0, "recovered reward values unchanged")
 	check(not FileAccess.file_exists(test_path + ".tmp"), "temporary transaction finalized")
 	var reopened := Loot.new(48, test_dir)
-	check(not reopened.save_error and reopened.pending == recovered.pending and reopened.gear == recovered.gear, "reopen does not duplicate pending rewards")
+	check(not reopened.save_error and reopened.pending == recovered.pending and reopened.gear == recovered.gear and reopened.materials == 600, "reopen does not duplicate rewards or spend materials")
 	# Remove only these explicitly named synthetic loot fixtures.
 	for extension: String in [".tmp", ".pre-rpg.bak", ".pre-auto.bak", ".pre-reforge.bak"]:
 		if FileAccess.file_exists(test_path + extension):
@@ -553,6 +555,10 @@ func _run() -> void:
 	pity_adaptive.recent_win_rate = 0.0
 	pity_adaptive.dry_matches = 40
 	check(pity_adaptive.pity_target() == Loot.MIN_PITY_WINS and pity_adaptive.offline_pity_target() == 150, "losing drought receives earlier pity")
+	pity_adaptive.offline_dry_wins = 149
+	check(not pity_adaptive.offline_pity_due() and pity_adaptive.offline_pity_text() == "149/150", "offline pity progress below threshold")
+	pity_adaptive.offline_dry_wins = 151
+	check(pity_adaptive.offline_pity_due() and pity_adaptive.offline_pity_text() == "150/150 READY", "offline pity readiness clamps display only")
 	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT / 2
 	check(is_equal_approx(pity_adaptive.pity_progress(), 0.5), "pity progress includes completed matches without wins")
 	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT
