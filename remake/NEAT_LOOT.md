@@ -110,13 +110,23 @@ match or offline claim; surplus remains saved for subsequent matches.
 
 ## Offline rewards
 
-Offline wins are estimated from previous win rate at 25% efficiency,
-using observed active fight duration rather than pauses for new completed matches; normal
-drops at 5% and Epic-or-better boss rewards at 0.15% per estimated win,
-using disjoint outcomes rather than independently duplicating a base drop. If a
-claim crosses a ten-estimated-win upgrade-drought boundary with no drops, one
-ordinary drop is awarded. Zero estimated wins still give no new item. Fractional
-estimated wins and the offline pity drought carry across claims.
+Offline fights are statistical simulations based on the equipped HP, attack,
+defence, regeneration, critical power/chance, lifesteal and set bonuses against
+independent Arcade stage difficulty, with a small actual-win-rate influence.
+Win odds are bounded at 15–85%; even very strong gear can lose. Each fight
+takes four times the observed active live fight duration, with an eight-minute
+minimum. Each loss consumes exactly five extra minutes before another offline
+fight can begin; losses give no loot or experience. An unfinished cooldown and
+fractional fight progress persist across claims. The existing fractional-win
+save key is retained as fractional fight progress; old saves default to no cooldown.
+Large absences use bounded batches whose worst-case fight and penalty times fit
+the remaining budget, then individual final fights. A claim uses its starting
+equipped profile, not continuously re-simulated equipment. Normal drops are
+3% and Epic-or-better boss rewards 0.15% per simulated win, with disjoint outcomes.
+Crossing a twenty-win upgrade-drought boundary without drops guarantees one
+ordinary drop. Zero wins give no new item or automated spending. The offline
+pity drought carries across claims. Reports include simulated losses, total
+penalty charged, time paid and any remaining cooldown; old reports do not invent losses.
 Rarity counts/salvage are aggregated by slot and rarity; up to three representative
 maxima per group improve affix/set selection while bounding work independently of
 duration. Small groups sample individual rolls. After 150–200 accumulated estimated

@@ -42,7 +42,7 @@ func _run() -> void:
 	var report_wins := Value.number(report["wins"], 0.0)
 	var report_drops := Value.number(report["drops"], -1.0)
 	var drop_frequency := report_drops / maxf(1.0, report_wins)
-	check(report_wins > 0.0 and drop_frequency > 0.03 and drop_frequency < 0.07, "offline drop frequency follows revised odds")
+	check(report_wins > 0.0 and drop_frequency > 0.02 and drop_frequency < 0.045, "offline drop frequency follows revised odds")
 	check(Value.integer(report["boss_drops"], -1) >= 0 and Value.integer(report["fusions"], -1) >= 0, "offline automation report")
 	loot.merge_report(report)
 	var snapshot := loot._snapshot()
@@ -92,8 +92,10 @@ func _run() -> void:
 	var dry_offline := Loot.new(8003)
 	dry_offline.quiet = true
 	dry_offline.offline_dry_wins = Loot.OFFLINE_DROP_DROUGHT - 1
-	var dry_claim := dry_offline.offline(960)
-	check(Value.integer(dry_claim["wins"], -1) == 1 and Value.integer(dry_claim["drops"], -1) >= 1 and Value.integer(dry_claim["drops"], -1) == Value.integer(dry_claim["upgrades"], -1) + Value.integer(dry_claim["discarded"], -1), "offline drought yields accounted loot across claims")
+	# Strong gear still loses sometimes, but this long seeded claim has ample wins.
+	dry_offline.gear.fill(5.0)
+	var dry_claim := dry_offline.offline(86400)
+	check(Value.integer(dry_claim["wins"], -1) > 0 and Value.integer(dry_claim["drops"], -1) >= 1 and Value.integer(dry_claim["drops"], -1) == Value.integer(dry_claim["upgrades"], -1) + Value.integer(dry_claim["discarded"], -1), "offline drought yields accounted loot across claims")
 	check(dry_offline.live_matches == 0 and dry_offline.live_wins == 0, "offline guarantee never records live wins")
 	var visible_drop := Loot.new(8004)
 	check(visible_drop.offer(0, 2.0) and visible_drop.notification_serial == 1, "common upgrade has a notice")
@@ -248,9 +250,35 @@ func _run() -> void:
 	var carry := Loot.new(52)
 	carry.quiet = true
 	carry.match_seconds = 120.0
-	var first := carry.offline(480)
-	var second := carry.offline(480)
-	check(Value.integer(first["wins"], -1) == 0 and Value.integer(second["wins"], -1) == 1 and is_zero_approx(carry.offline_win_carry), "fractional offline wins carry")
+	var first := carry.offline_schedule(240, 1.0, 480)
+	var second := carry.offline_schedule(240, 1.0, 480)
+	check(Value.integer(first["wins"], -1) == 0 and Value.integer(second["wins"], -1) == 1 and is_zero_approx(carry.offline_win_carry), "fractional offline fight time carries")
+	var penalty := Loot.new(8200)
+	penalty.quiet = true
+	var lost := penalty.offline_schedule(480, 0.0, 480)
+	check(Value.integer(lost["losses"], -1) == 1 and Value.integer(lost["wins"], -1) == 0 and penalty.offline_penalty_remaining == 300, "each defeat starts exactly five minutes of penalty")
+	var penalty_copy := Loot.new(8201)
+	check(penalty_copy._restore(penalty._snapshot()) and penalty_copy.offline_penalty_remaining == 300, "penalty persists across restart")
+	var penalty_only := penalty_copy.offline(299)
+	check(Value.integer(penalty_only["wins"], -1) == 0 and Value.integer(penalty_only["drops"], -1) == 0 and penalty_copy.offline_penalty_remaining == 1, "cooldown time cannot produce loot")
+	var after_penalty := penalty_copy.offline_schedule(481, 1.0, 480)
+	check(Value.integer(after_penalty["wins"], -1) == 1 and Value.integer(after_penalty["penalty_paid"], -1) == 1 and penalty_copy.offline_penalty_remaining == 0, "remaining penalty paid before next fight")
+	var bad_penalty := penalty._snapshot()
+	bad_penalty["automation"]["offline_penalty_remaining"] = 301
+	check(not penalty._restore(bad_penalty) and penalty.offline_penalty_remaining == 300, "invalid cooldown rejected transactionally")
+	var weak := Loot.new(8202)
+	var strong := Loot.new(8202)
+	strong.gear.fill(5.0)
+	strong.gear_bonus.fill(127)
+	check(strong.offline_win_probability() > weak.offline_win_probability() and strong.offline_win_probability() <= 0.85 and weak.offline_win_probability() >= 0.15, "equipped stats improve offline odds without eliminating losses")
+	var budget_test_offline := Loot.new(8203)
+	var duration := 86400 * 30
+	var simulated := budget_test_offline.offline_schedule(duration, 0.5, 480)
+	var sim_wins := Value.integer(simulated["wins"], 0)
+	var sim_losses := Value.integer(simulated["losses"], 0)
+	var sim_paid := Value.integer(simulated["penalty_paid"], 0)
+	check(sim_wins > 0 and sim_losses > 0 and sim_paid + budget_test_offline.offline_penalty_remaining == sim_losses * 300, "batched losses charge exactly five minutes each")
+	check((sim_wins + sim_losses) * 480 + sim_paid + roundi(budget_test_offline.offline_win_carry * 480.0) == duration, "batched simulation conserves elapsed time")
 	var bulk := Loot.new(53)
 	bulk.quiet = true
 	for slot in Loot.SLOTS.size():

@@ -345,7 +345,10 @@ func _report_count(d: Dictionary, key: String) -> String:
 
 func _draw_report() -> void:
 	var d := loot.pending
-	_header("NEAT / OFFLINE PROGRESS", "Welcome back", "Time away: " + Loot.elapsed_text(Value.integer(d.get("seconds", 0), 0)))
+	var subtitle := "Time away: " + Loot.elapsed_text(Value.integer(d.get("seconds", 0), 0))
+	if Value.integer(d.get("penalty_remaining", 0), 0) > 0:
+		subtitle += " | COOLDOWN: %ds" % Value.integer(d["penalty_remaining"], 0)
+	_header("NEAT / OFFLINE PROGRESS", "Welcome back", subtitle)
 	var before_power := Value.number(d.get("before", 0.0), 0.0)
 	var after_power := Value.number(d.get("after", 0.0), 0.0)
 	_metric("POWER BEFORE", Loot.format_power(before_power), 24, 90, 156)
@@ -354,7 +357,9 @@ func _draw_report() -> void:
 	_label("Power change: " + ("+" if power_gain >= 0.0 else "-") + Loot.format_power(absf(power_gain)) + "X", 24, 128, 320, 16, 12, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 	_section("EARNINGS", 146)
 	var xp := Value.number(d.get("xp", -1.0), -1.0)
-	_metric("ESTIMATED WINS", _report_count(d, "wins"), 24, 164, 156)
+	var has_losses := d.has("losses")
+	var loss_label := "WINS / NEW LOSSES" if Value.flag(d.get("offline_sim_partial", false)) else "WINS / LOSSES"
+	_metric(loss_label if has_losses else "ESTIMATED WINS", _report_count(d, "wins") + (" / " + _report_count(d, "losses") if has_losses else ""), 24, 164, 156)
 	_metric("EXPERIENCE", "0" if xp < 0.0 else Loot.format_power(xp), 188, 164, 156)
 	_metric("EQUIPMENT FOUND", _report_count(d, "drops"), 24, 204, 156)
 	_metric("AUTO EQUIPPED", _report_count(d, "upgrades"), 188, 204, 156, ACCENT)
@@ -365,7 +370,9 @@ func _draw_report() -> void:
 	_pair("FUSED", _report_count(d, "fusions"), 279, 188, 156)
 	_pair("REFORGED", _report_count(d, "reforges"), 297, 24, 156)
 	_pair("BOSS / PITY", _report_count(d, "boss_drops") + " / " + _report_count(d, "pity_rewards"), 297, 188, 156)
-	_pair("NET MATERIALS", _report_count(d, "materials"), 315)
+	_pair("NET MATERIALS", _report_count(d, "materials"), 315, 24, 156)
+	if d.has("penalty_seconds"):
+		_pair("LOSS PENALTY", Loot.elapsed_text(Value.integer(d["penalty_seconds"], 0)), 315, 188, 156)
 	if d.has("materials_earned") and d.has("materials_spent") and not Value.flag(d.get("materials_partial", false)):
 		_pair("EARNED", _report_count(d, "materials_earned"), 333, 24, 156)
 		_pair("SPENT", _report_count(d, "materials_spent"), 333, 188, 156)

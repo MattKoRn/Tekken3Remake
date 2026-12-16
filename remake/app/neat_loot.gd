@@ -10,8 +10,10 @@ const AFFINITIES: Array[String] = ["HP", "ATK", "DEF", "REGEN", "CRIT"]
 const STEAL_CHANCE := 0.02
 const LIVE_DROP_CHANCE := 0.25
 const LIVE_DROP_DROUGHT := 5
-const OFFLINE_DROP_CHANCE := 0.05
-const OFFLINE_DROP_DROUGHT := 10
+const OFFLINE_DROP_CHANCE := 0.03
+const OFFLINE_DROP_DROUGHT := 20
+const OFFLINE_LOSS_PENALTY := 300
+const OFFLINE_MIN_FIGHT_SECONDS := 480
 const RARITIES: Array[String] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "DIVINE"]
 const RARITY_WEIGHTS: Array[float] = [0.52, 0.29, 0.13, 0.045, 0.013, 0.0018, 0.0002]
 const RARITY_FACTORS: Array[float] = [1.0, 1.12, 1.30, 1.60, 2.15, 3.0, 4.8]
@@ -38,7 +40,8 @@ const DIVINE_CRAFT_FACTOR := 1.25
 const OFFLINE_CANDIDATES := 3
 var boss_matches := 0
 var boss_win_rate := 0.5
-var offline_win_carry := 0.0
+var offline_win_carry := 0.0 # Legacy key retained; now fraction of the next offline fight.
+var offline_penalty_remaining := 0
 var offline_dry_wins := 0
 var notification_serial := 0
 var notification_text := ""
@@ -1012,7 +1015,7 @@ func boss_reward_factor() -> float:
 func boss_reward_materials() -> int:
 	return 2 + roundi((boss_reward_factor() - 1.0) * 20.0)
 
-func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) -> bool:
+func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false, live: bool = true) -> bool:
 	var slot := weakest_slot() if guaranteed else rng.randi_range(0, SLOTS.size() - 1)
 	if not guaranteed and rng.randf() < catchup_chance(average):
 		var other := rng.randi_range(0, SLOTS.size() - 1)
@@ -1020,7 +1023,7 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) 
 			slot = other
 	var tier := maxi(minimum_tier, roll_rarity())
 	# Extra Rare-floor chance only during a live upgrade drought; base odds stay documented.
-	if not guaranteed and dry_wins >= 6 and rng.randf() < drought_rarity_chance():
+	if live and not guaranteed and dry_wins >= 6 and rng.randf() < drought_rarity_chance():
 		tier = maxi(tier, 2)
 	var reward_factor := 1.0
 	if minimum_tier >= 3 and not guaranteed and boss:
@@ -1028,7 +1031,7 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false) 
 		# Harder encounters get an extra chance at Legendary or better.
 		if rng.randf() < (reward_factor - 1.0) * 0.5:
 			tier = maxi(tier, 4)
-	var power := maxf(0.0, drop_base(slot, average, true) + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
+	var power := maxf(0.0, drop_base(slot, average, live) + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
 	var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
 	var mask := roll_player_bonus(tier)
 	var set_id := roll_player_set(slot, tier)
@@ -1148,25 +1151,77 @@ func binomial(n: int, p: float) -> int:
 		return clampi(count - 1, 0, n)
 	return clampi(roundi(rng.randfn(mean, sqrt(mean * (1.0 - p)))), 0, n)
 
+## All seven equipped combat stats contribute; compare against independent Arcade stages.
+## This is a statistical fight model, not a neural evaluation or replay.
+static func offline_strength(raw: PackedFloat64Array) -> float:
+	return combat_log(raw[0]) * 0.23 + combat_log(raw[1]) * 0.30 + combat_log(raw[2]) * 0.22 + combat_log(raw[3]) * 0.12 + combat_log(raw[4]) * 0.13 + raw[5] * 0.30 + raw[6] * 0.30
+
+func offline_win_probability() -> float:
+	var power := offline_strength(profile(gear, gear_affix, gear_bonus, gear_set))
+	var skill := (recent_win_rate - 0.5) * 0.35
+	var probability := 0.0
+	for stage in 10:
+		var enemy_power := stage_power(stage, live_wins) + (0.12 if stage >= 8 else 0.0)
+		# Small allowance for typical opponent affixes; no scaling to player equipment.
+		var opponent := combat_log(enemy_power + 0.04)
+		probability += 0.5 + 0.35 * tanh((power - opponent) * 2.0 + skill)
+	return clampf(probability / 10.0, 0.15, 0.85)
+
+## Spend real elapsed seconds on fights and exactly 300 seconds on each loss.
+## Large absences use batches small enough to fit even if every fight loses.
+## The final few fights are sampled individually; an unfinished penalty is saved.
+func offline_schedule(seconds: int, probability: float, fight_seconds: int) -> Dictionary:
+	fight_seconds = maxi(OFFLINE_MIN_FIGHT_SECONDS, fight_seconds)
+	var budget := maxi(0, seconds)
+	var paid := mini(budget, offline_penalty_remaining)
+	budget -= paid
+	offline_penalty_remaining -= paid
+	var wins := 0
+	var losses := 0
+	if offline_penalty_remaining == 0:
+		budget += clampi(roundi(offline_win_carry * float(fight_seconds)), 0, fight_seconds - 1)
+		while budget >= fight_seconds:
+			var batch := budget / (fight_seconds + OFFLINE_LOSS_PENALTY)
+			if batch > 1:
+				var batch_wins := binomial(batch, probability)
+				var batch_losses := batch - batch_wins
+				wins += batch_wins
+				losses += batch_losses
+				var cost := batch_losses * OFFLINE_LOSS_PENALTY
+				budget -= batch * fight_seconds + cost
+				paid += cost
+			else:
+				budget -= fight_seconds
+				if probability >= 1.0 or (probability > 0.0 and rng.randf() < probability):
+					wins += 1
+				else:
+					losses += 1
+					var cost := mini(budget, OFFLINE_LOSS_PENALTY)
+					budget -= cost
+					paid += cost
+					offline_penalty_remaining = OFFLINE_LOSS_PENALTY - cost
+		offline_win_carry = float(budget) / float(fight_seconds)
+	return {"wins": wins, "losses": losses, "penalty_seconds": losses * OFFLINE_LOSS_PENALTY, "penalty_paid": paid, "penalty_remaining": offline_penalty_remaining}
+
 func offline(seconds: int) -> Dictionary:
 	var average := mean_power(gear)
-	var win_rate := (float(live_wins) + 1.0) / (float(live_matches) + 2.0)
 	seconds = maxi(0, seconds)
 	if save_error or seconds == 0:
-		return {"seconds": seconds, "wins": 0, "drops": 0, "upgrades": 0, "discarded": 0,
+		return {"seconds": seconds, "wins": 0, "losses": 0, "penalty_seconds": 0, "penalty_paid": 0, "penalty_remaining": offline_penalty_remaining, "drops": 0, "upgrades": 0, "discarded": 0,
 			"boss_drops": 0, "pity_rewards": 0, "crafts": 0, "fusions": 0, "reforges": 0,
 			"xp": -1.0, "best": -1.0, "slot": -1, "best_tier": 0, "rare_drops": 0,
 			"before": average, "after": average, "materials": 0, "materials_earned": 0,
 			"materials_spent": 0, "win_carry": offline_win_carry}
-	var estimate := minf(float(COUNTER_LIMIT), float(seconds) / match_seconds * OFFLINE_EFFICIENCY * win_rate + offline_win_carry)
-	var wins := floori(estimate)
-	offline_win_carry = estimate - float(wins)
+	var fight_seconds := maxi(OFFLINE_MIN_FIGHT_SECONDS, roundi(match_seconds / OFFLINE_EFFICIENCY))
+	var schedule := offline_schedule(seconds, offline_win_probability(), fight_seconds)
+	var wins := Value.integer(schedule["wins"], 0)
+	var losses := Value.integer(schedule["losses"], 0)
 	var previous_offline_dry := offline_dry_wins
 	offline_dry_wins = count_add(offline_dry_wins, wins)
 	# Disjoint boss/ordinary outcomes, so one estimated win cannot yield both base drops.
 	var boss_drops := binomial(wins, OFFLINE_BOSS_RATE)
 	var normal_drops := binomial(wins - boss_drops, OFFLINE_DROP_CHANCE / (1.0 - OFFLINE_BOSS_RATE))
-	# Crossing a ten-win upgrade-drought boundary cannot produce an empty batch.
+	# Crossing a twenty-win upgrade-drought boundary cannot produce an empty batch.
 	# Use the persisted drought rather than claim length, so short claims also accumulate.
 	if wins > 0 and normal_drops == 0 and boss_drops == 0 and offline_dry_wins / OFFLINE_DROP_DROUGHT > previous_offline_dry / OFFLINE_DROP_DROUGHT:
 		normal_drops = 1
@@ -1262,7 +1317,7 @@ func offline(seconds: int) -> Dictionary:
 	var pity := 0
 	if wins > 0 and offline_dry_wins >= offline_pity_target() and upgrades == 0:
 		var slot := weakest_slot()
-		if roll_drop(average, 2, true):
+		if roll_drop(average, 2, true, false):
 			pity = 1
 			offline_pity_rewards = count_add(offline_pity_rewards, 1)
 			if best_slot < 0 or gear[slot] > best:
@@ -1277,9 +1332,12 @@ func offline(seconds: int) -> Dictionary:
 	var materials_earned := materials - materials_before
 	offline_materials_earned = count_add(offline_materials_earned, materials_earned)
 	var bank_before_auto := materials
-	automate()
-	check_milestone()
-	return {"seconds": seconds, "wins": wins, "drops": drops, "upgrades": upgrades,
+	if wins > 0:
+		automate()
+		check_milestone()
+	return {"seconds": seconds, "wins": wins, "losses": losses,
+		"penalty_seconds": Value.integer(schedule["penalty_seconds"], 0), "penalty_paid": Value.integer(schedule["penalty_paid"], 0),
+		"penalty_remaining": offline_penalty_remaining, "drops": drops, "upgrades": upgrades,
 		"boss_drops": boss_drops, "pity_rewards": pity, "crafts": crafted - crafted_before, "fusions": fused - fused_before, "reforges": reforged - reforged_before,
 		"discarded": drops - upgrades, "xp": xp, "best": best, "slot": best_slot,
 		"before": average, "after": mean_power(gear), "materials": materials - materials_before,
@@ -1292,7 +1350,9 @@ func merge_report(report: Dictionary) -> void:
 		return
 	if not pending.has("materials_earned") or not pending.has("materials_spent"):
 		pending["materials_partial"] = true
-	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
+	if not pending.has("losses") or not report.has("losses"):
+		pending["offline_sim_partial"] = true
+	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		var old_value := Value.integer(pending.get(key, 0), 0)
 		var new_value := Value.integer(report.get(key, 0), 0)
 		if key == "materials":
@@ -1309,6 +1369,7 @@ func merge_report(report: Dictionary) -> void:
 		pending["best_tier"] = report.get("best_tier", 0)
 	pending["after"] = report.get("after", pending.get("after", 0.0))
 	pending["win_carry"] = report.get("win_carry", offline_win_carry)
+	pending["penalty_remaining"] = report.get("penalty_remaining", offline_penalty_remaining)
 
 func acknowledge() -> void:
 	if save_error:
@@ -1333,7 +1394,7 @@ func heartbeat(force: bool = false) -> void:
 func _snapshot() -> Dictionary:
 	return {"version": 2, "automation": {"fused": fused, "auto_crafted": auto_crafted,
 		"recent_win_rate": recent_win_rate, "offline_boss_wins": offline_boss_wins, "offline_pity_rewards": offline_pity_rewards,
-		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_dry_wins": offline_dry_wins,
+		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_penalty_remaining": offline_penalty_remaining, "offline_dry_wins": offline_dry_wins,
 		"income_ema": income_ema, "economy_samples": economy_samples, "power_milestone": power_milestone, "offline_materials_earned": offline_materials_earned,
 		"dry_matches": dry_matches, "live_pity_rewards": live_pity_rewards, "reforged": reforged,
 		"budget_spends": budget_spends, "loss_streak": loss_streak, "drought_materials": drought_materials,
@@ -1376,7 +1437,7 @@ func _restore(data: Dictionary) -> bool:
 		return false
 	# Reject corrupt report fields before mutating any restored state.
 	var restored_report := report as Dictionary
-	for key: String in ["seconds", "wins", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
+	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		if restored_report.has(key) and _exact_integer(restored_report[key], -1) < 0:
 			return false
 	for key: String in ["xp", "best", "before", "after"]:
@@ -1386,6 +1447,9 @@ func _restore(data: Dictionary) -> bool:
 		var report_carry := Value.number(restored_report["win_carry"], NAN)
 		if not is_finite(report_carry) or report_carry < 0.0 or report_carry >= 1.0:
 			return false
+	var report_penalty := _exact_integer(restored_report.get("penalty_remaining", 0), -1)
+	if report_penalty < 0 or report_penalty > OFFLINE_LOSS_PENALTY:
+		return false
 	var report_slot := _exact_integer(restored_report.get("slot", -1), -2)
 	var report_tier := _exact_integer(restored_report.get("best_tier", 0), -1)
 	if report_slot < -1 or report_slot >= SLOTS.size() or report_tier < 0 or report_tier >= RARITIES.size():
@@ -1478,6 +1542,9 @@ func _restore(data: Dictionary) -> bool:
 	var restored_boss_matches := _exact_integer(auto.get("boss_matches", 0), -1)
 	var restored_boss_rate := Value.number(auto.get("boss_win_rate", 0.5), NAN)
 	var restored_carry := Value.number(auto.get("offline_win_carry", 0.0), NAN)
+	var restored_penalty := _exact_integer(auto.get("offline_penalty_remaining", 0), -1)
+	if restored_penalty < 0 or restored_penalty > OFFLINE_LOSS_PENALTY:
+		return false
 	var restored_offline_dry := _exact_integer(auto.get("offline_dry_wins", 0), -1)
 	if restored_boss_matches < 0 or restored_offline_dry < 0 or not is_finite(restored_boss_rate) or restored_boss_rate < 0.0 or restored_boss_rate > 1.0 or not is_finite(restored_carry) or restored_carry < 0.0 or restored_carry >= 1.0:
 		return false
@@ -1524,6 +1591,7 @@ func _restore(data: Dictionary) -> bool:
 	boss_matches = restored_boss_matches
 	boss_win_rate = restored_boss_rate
 	offline_win_carry = restored_carry
+	offline_penalty_remaining = restored_penalty
 	offline_dry_wins = restored_offline_dry
 	fused = restored_fused
 	auto_crafted = restored_auto_crafts
