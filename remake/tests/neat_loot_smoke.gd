@@ -53,6 +53,47 @@ func _run() -> void:
 	var next_level_report := level_low.offline(86400 * 30)
 	level_low.merge_report(next_level_report)
 	check(Value.number(level_low.pending["xp_before"], NAN) == -1.0 and Value.number(level_low.pending["xp_after"], NAN) == level_low.experience, "merged report retains first and last XP")
+	# Equipment levels are derived from power; no item migration or ceiling.
+	check(Loot.item_level_text(0.0) == "1" and Loot.item_level_text(0.25) == "11", "item level tracks log power")
+	check(Loot.item_level_text(1000.0) == "40001" and Loot.item_level_text(1.0e300).length() > 0, "uncapped item levels format safely")
+	var signature := Loot.new(9301)
+	signature.quiet = true
+	var basic_mask := (1 << Loot.BASE_AFFIX_COUNT) - 1
+	for tier in Loot.RARITIES.size():
+		for draw in 40:
+			var mask := signature.roll_player_bonus(tier)
+			var expected := 0 if tier < 4 else (1 if tier == 4 else 2)
+			check(Loot._bit_count(mask & ~basic_mask) == expected, "signature affixes only roll on Legendary+")
+	var plain := Loot.profile(signature.gear, signature.gear_affix, signature.gear_bonus, signature.gear_set)
+	check(not signature.offer(0, 1.0, 0, 3, 1 << 7), "Epic cannot equip a signature affix")
+	signature.gear_bonus[0] = (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10)
+	signature.gear_rarity[0] = 6
+	var enhanced := Loot.profile(signature.gear, signature.gear_affix, signature.gear_bonus, signature.gear_set)
+	for stat in enhanced.size():
+		check(enhanced[stat] > plain[stat], "signature affixes improve existing combat stats")
+	var sig_restore := Loot.new(9302)
+	check(sig_restore._restore(signature._snapshot()) and sig_restore.gear_bonus == signature.gear_bonus, "signature masks persist")
+	var bad_sig := signature._snapshot()
+	bad_sig["rarities"][0] = 3
+	check(not sig_restore._restore(bad_sig) and sig_restore.gear_bonus == signature.gear_bonus, "invalid low-tier signature rejected")
+	var boss_model := Loot.new(9303)
+	boss_model.quiet = true
+	var normal_weights := boss_model.offline_win_weights(0.0)
+	var elite_weights := boss_model.offline_win_weights(0.0, Loot.OFFLINE_ELITE_POWER)
+	var world_weights := boss_model.offline_win_weights(0.0, Loot.OFFLINE_WORLD_POWER)
+	check(Loot.offline_weight_sum(normal_weights) > Loot.offline_weight_sum(elite_weights) and Loot.offline_weight_sum(elite_weights) > Loot.offline_weight_sum(world_weights), "boss classes face tougher odds")
+	var boss_claim := boss_model.offline(86400 * 365 * 100)
+	var elite_wins := Value.integer(boss_claim["elite_wins"], -1)
+	var world_wins := Value.integer(boss_claim["world_wins"], -1)
+	var elite_losses := Value.integer(boss_claim["elite_losses"], -1)
+	var world_losses := Value.integer(boss_claim["world_losses"], -1)
+	check(elite_wins > world_wins and world_wins > 0 and elite_losses > world_losses and world_losses > 0, "rare offline boss wins and losses")
+	check(elite_wins + world_wins == Value.integer(boss_claim["boss_drops"], -1) and elite_wins + world_wins <= Value.integer(boss_claim["wins"], 0), "one guaranteed boss reward per boss victory")
+	check(boss_model.rarity_drops[5] + boss_model.rarity_drops[6] >= world_wins, "world boss rarity floor")
+	check(Value.integer(boss_claim["losses"], 0) >= elite_losses + world_losses and Value.integer(boss_claim["penalty_seconds"], 0) == Value.integer(boss_claim["losses"], 0) * 300, "boss defeats share the exact cooldown")
+	boss_model.merge_report(boss_claim)
+	var boss_copy := Loot.new(9304)
+	check(boss_copy._restore(boss_model._snapshot()) and boss_copy.offline_elite_wins == elite_wins and boss_copy.offline_world_wins == world_wins and boss_copy.pending == boss_model.pending, "boss lifetime counts and report persist")
 	var loot := Loot.new(42)
 	check(loot.gear.size() == 8 and loot.enemy.size() == 8, "eight global slots")
 	check(is_zero_approx(Loot.mean_power(loot.gear)), "neutral starter")
@@ -540,7 +581,7 @@ func _run() -> void:
 	for tier in Loot.RARITIES.size():
 		for i in 100:
 			var rolled_mask := tuning.roll_bonus(tier)
-			check(Loot._bit_count(rolled_mask) == (mini(4, 1 + tier / 2) if tier > 0 else 0), "bounded distinct affix sampling")
+			check(Loot._bit_count(rolled_mask) == (mini(4, 1 + tier / 2) if tier > 0 else 0) + (0 if tier < 4 else (1 if tier == 4 else 2)), "bounded distinct base and signature affix sampling")
 	# Adaptive drop/affix, spending, and strict compatibility regression.
 	var scaling_test := Loot.new(301)
 	scaling_test.quiet = true
