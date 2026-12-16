@@ -113,6 +113,13 @@ var _attack_action := -1
 var _attack_repeat := 0
 var _far_attempts := 0
 var _attack_started_far := false
+var _attack_start_distance := 0
+var _attack_key := Vector2i(-1, -1)
+var _observed_reach: Dictionary = {}
+var _old_enemy_recover_frames := 0
+var _attack_started_during_recovery := false
+var _punished_serial := -1
+var _late_passive_frames := 0
 var _enemy_attack_rate := 0.0
 var _enemy_guard_rate := 0.0
 var _enemy_attack_age := 120
@@ -212,6 +219,8 @@ func begin_match() -> void:
 	_approach_credit = 0.0
 	_passive_frames = 0
 	_far_attempts = 0
+	_late_passive_frames = 0
+	_observed_reach.clear()
 	_health_sum = 0.0
 	_defense_events = 0
 	_decisions = 0
@@ -265,6 +274,11 @@ func _reset_policy() -> void:
 	_attack_action = -1
 	_attack_repeat = 0
 	_attack_started_far = false
+	_attack_start_distance = 0
+	_attack_key = Vector2i(-1, -1)
+	_attack_started_during_recovery = false
+	_punished_serial = -1
+	_old_enemy_recover_frames = 0
 	_old_self_attack = false
 	_old_self_slot = -1
 	_old_enemy_reaction = false
@@ -342,6 +356,7 @@ func pad(f: FightState) -> int:
 	_old_clock = f.fight_clock
 	_old_enemy_attack = enemy.attack != 0 or enemy.attack_pending != 0
 	_old_enemy_recovery = enemy.recover_frames > 0
+	_old_enemy_recover_frames = enemy.recover_frames
 	_old_enemy_whiff = enemy.whiffed != 0
 	_old_enemy_air = enemy.in_air != 0
 	_old_self_whiff = self_f.whiffed != 0
@@ -485,6 +500,8 @@ func observe(f: FightState) -> void:
 	var taken := maxf(0.0, _old_health - _health(me))
 	if f.fight_clock <= _old_clock and dealt == 0.0 and taken == 0.0:
 		return
+	# Consume this pre-step snapshot exactly once, even if a caller observes twice.
+	_active = false
 	frames += 1
 	_distance_sum += clampf(float(_old_dist) / 3500.0, 0.0, 1.0)
 	if _old_dist >= 450 and _old_dist <= 1500:
@@ -501,7 +518,12 @@ func observe(f: FightState) -> void:
 		_attack_serial += 1
 		_attack_action = _action
 		_attack_repeat = _repeat
-		_attack_started_far = _old_dist > 2000
+		_attack_start_distance = _old_dist
+		_attack_key = Vector2i(me.bank_type, me.cur_slot)
+		_attack_started_far = _old_dist > reach_limit(_observed_reach, _attack_key)
+		# A punish needs an opening at startup, not merely a recovery flag
+		# caused by our hit later. Require the enemy to be out of active attack.
+		_attack_started_during_recovery = not _old_enemy_attack and not _old_enemy_reaction and not _old_enemy_air and (_old_enemy_recover_frames > 0 or _old_enemy_whiff)
 	var variety := 1.0 / (1.0 + 0.15 * float(maxi(0, _attack_repeat - 2)))
 	_last_dealt += dealt
 	_last_taken += taken
@@ -524,9 +546,12 @@ func observe(f: FightState) -> void:
 		if enemy.counter_hit != 0:
 			score += dealt * 25.0 * variety
 			_counter_events += 1
-		if enemy.guarded == 0 and (_old_enemy_recovery or _old_enemy_whiff):
+		if enemy.guarded == 0 and _attack_action >= 0 and _hit_attack_serial != _attack_serial:
+			remember_reach(_observed_reach, _attack_key, _attack_start_distance)
+		if enemy.guarded == 0 and _attack_started_during_recovery and _punished_serial != _attack_serial and not _old_enemy_attack and not _old_enemy_reaction and (_old_enemy_recover_frames > 0 or _old_enemy_whiff) and taken == 0.0:
 			score += dealt * 18.0 * variety
 			_punish_events += 1
+			_punished_serial = _attack_serial
 		# A follow-up needs a previously reacting/airborne defender, an actual
 		# new attack and a clean hit; the current hit's reaction is not proof.
 		if enemy.guarded == 0 and _attack_action >= 0:
@@ -581,10 +606,31 @@ func observe(f: FightState) -> void:
 	var free_to_act := me.in_reaction == 0 and me.recover_frames == 0 and me.attack == 0 and me.attack_pending == 0 and me.in_air == 0
 	if free_to_act and not _old_enemy_attack and dealt == 0.0 and taken == 0.0 and (_word & PadState.FACE_BUTTONS) == 0 and f.fighter_distance >= _old_dist:
 		_passive_frames += 1
+		# Extra pressure only while trailing late in a timed round. A leading
+		# fighter can still defend, and infinite-time practice is excluded.
+		if f.timer_stopped == 0 and f.timer > 0 and f.timer <= 600 and _old_health + 0.02 < _old_enemy:
+			_late_passive_frames += 1
 	# Distance penalty is assessed only after a far-started attack actually whiffs.
 	# Survival is intentionally tiny relative to damage and winning.
 	if frames <= 3600:
 		score += 0.001 * _health(me)
+
+## Per-motion-bank and move-slot observed startup range. Unknown moves retain
+## the previous conservative threshold. Two clean hits are needed before using
+## the estimate, and a generous margin avoids penalising legitimate lunges.
+static func reach_limit(samples: Dictionary, key: Vector2i) -> int:
+	var entry: Vector2i = samples.get(key, Vector2i.ZERO)
+	if entry.x < 2:
+		return 2000
+	return clampi(entry.y + 400, 900, 3500)
+
+static func remember_reach(samples: Dictionary, key: Vector2i, distance: int) -> void:
+	if key.x < 0 or key.y < 0 or distance < 0 or distance > 3500:
+		return
+	if not samples.has(key) and samples.size() >= 128:
+		return
+	var entry: Vector2i = samples.get(key, Vector2i.ZERO)
+	samples[key] = Vector2i(mini(255, entry.x + 1), maxi(entry.y, distance))
 
 func match_fitness(f: FightState) -> float:
 	var result := f.match_result
@@ -605,6 +651,7 @@ func match_fitness(f: FightState) -> float:
 	# Prefer converting attack decisions into damage rather than repeated empty inputs.
 	fitness += minf(8.0, 80.0 * _damage_dealt / float(maxi(1, _attack_decisions)))
 	fitness -= minf(12.0, 0.02 * float(maxi(0, _passive_frames - 120)))
+	fitness -= minf(8.0, 0.04 * float(maxi(0, _late_passive_frames - 60)))
 	# Excess passive reward cannot outweigh losing the damage exchange.
 	if _damage_dealt < _damage_taken:
 		fitness -= minf(6.0, float(_defense_events) * 0.08)
@@ -720,7 +767,7 @@ func _load() -> void:
 			persistent = false
 			Log.warning("NEAT: pending checkpoint retained; saving disabled until manually reviewed")
 		return
-	for suffix: String in [".bak", ".tmp"]:
+	for suffix: String in [".tmp", ".bak"]:
 		if _read(save_path + suffix):
 			persistent = false
 			Log.warning("NEAT: recovered revision-10 checkpoint read-only; saving disabled to preserve existing files")
@@ -790,12 +837,12 @@ func _save() -> void:
 		"skill": skill, "play_rng": _rng.state, "arcade_difficulty": arcade_difficulty,
 		"arcade_skill": arcade_skill, "arcade_matches": arcade_matches,
 		"fighter_selector": fighter_selector.snapshot()}
-	var raw := var_to_bytes(payload)
+	var raw: PackedByteArray = var_to_bytes(payload)
 	if raw.is_empty() or raw.size() > MAX_SAVE_BYTES:
 		persistent = false
 		Log.error("NEAT: checkpoint exceeds safe serialization size; existing files retained")
 		return
-	var compressed := raw.compress(FileAccess.COMPRESSION_ZSTD)
+	var compressed: PackedByteArray = raw.compress(FileAccess.COMPRESSION_ZSTD)
 	if compressed.is_empty() or compressed.size() > MAX_SAVE_BYTES:
 		persistent = false
 		Log.error("NEAT: checkpoint compression failed; existing files retained")
@@ -880,7 +927,7 @@ static func _decode_checkpoint(path: String) -> Variant:
 	file.close()
 	if compressed.size() != length - 8:
 		return null
-	var decoded := compressed.decompress(expected, FileAccess.COMPRESSION_ZSTD)
+	var decoded: PackedByteArray = compressed.decompress(expected, FileAccess.COMPRESSION_ZSTD)
 	if decoded.size() != expected:
 		return null
 	return bytes_to_var(decoded)
