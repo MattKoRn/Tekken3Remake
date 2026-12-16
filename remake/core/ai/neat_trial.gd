@@ -42,7 +42,13 @@ static func combo_valid(raw: Variant) -> bool:
 	var damage := Value.number(c.get("damage"), NAN)
 	if a.size() < 2 or a.size() > MAX_COMBO_LENGTH or not is_finite(damage) or damage <= 0.0 or damage > 2.0:
 		return false
-	for action in a:
+	if c.has("samples") and (not c["samples"] is int or Value.integer(c["samples"]) < 1 or Value.integer(c["samples"]) > 32):
+		return false
+	if c.has("mean_damage"):
+		var mean := Value.number(c["mean_damage"], NAN)
+		if not is_finite(mean) or mean <= 0.0 or mean > damage:
+			return false
+	for action: int in a:
 		if action < 0 or action >= ACTIONS:
 			return false
 	return true
@@ -165,18 +171,34 @@ static func novelty(descriptor: PackedFloat32Array, history: Array) -> float:
 		total += distances[i]
 	return total / float(n)
 
+## Retain the historical peak and a bounded mean of confirmed observations.
+## Counts represent observed evidence, not a measured success probability.
+static func combo_quality(combo: Dictionary) -> float:
+	var peak := Value.number(combo["damage"])
+	var mean := Value.number(combo.get("mean_damage", peak))
+	var count := Value.integer(combo.get("samples", 1))
+	return (0.35 * peak + 0.65 * mean) * lerpf(0.85, 1.0, minf(1.0, float(count) / 4.0))
+
 static func remember_combo(bank: Array, candidate: Dictionary) -> void:
 	if not combo_valid(candidate):
 		return
 	for i in bank.size():
 		var existing: Dictionary = bank[i]
 		if existing["actions"] == candidate["actions"]:
-			if Value.number(candidate["damage"]) > Value.number(existing["damage"]):
-				bank[i] = candidate.duplicate(true)
-			bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["damage"]) > Value.number(b["damage"]))
+			var merged := existing.duplicate(true)
+			var old_peak := Value.number(existing["damage"])
+			var new_peak := Value.number(candidate["damage"])
+			var old_count := Value.integer(existing.get("samples", 1))
+			var new_count := Value.integer(candidate.get("samples", 1))
+			var alpha := float(new_count) / float(old_count + new_count)
+			merged["damage"] = maxf(old_peak, new_peak)
+			merged["mean_damage"] = minf(Value.number(merged["damage"]), lerpf(Value.number(existing.get("mean_damage", old_peak)), Value.number(candidate.get("mean_damage", new_peak)), alpha))
+			merged["samples"] = mini(32, old_count + new_count)
+			bank[i] = merged
+			bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return combo_quality(a) > combo_quality(b))
 			return
 	bank.append(candidate.duplicate(true))
-	bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["damage"]) > Value.number(b["damage"]))
+	bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return combo_quality(a) > combo_quality(b))
 	if bank.size() > COMBO_LIMIT:
 		bank.pop_back()
 
