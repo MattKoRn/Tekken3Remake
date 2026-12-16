@@ -31,6 +31,7 @@ const MATERIAL_LIMIT := 9000000000000000
 const HISTORY_LIMIT := 12
 const COUNTER_LIMIT := 9000000000000000
 const EQUIP_MARGIN := 0.004
+const RARITY_DOWNGRADE_MARGIN := 0.008 # Per lost tier; large combat gains can still win.
 var reward_summary := ""
 const STRATEGIES: Array[String] = ["BALANCED", "ASSAULT", "GUARD", "SUSTAIN"]
 const STRATEGY_MATCHES := 40
@@ -411,9 +412,15 @@ func roll_player_bonus(tier: int) -> int:
 		rank -= 1
 	return mask
 
+static func base_affix_count(tier: int) -> int:
+	return mini(4, 1 + tier / 2) if tier > 0 else 0
+
+static func signature_affix_count(tier: int) -> int:
+	return 0 if tier < 4 else (1 if tier == 4 else 2)
+
 func roll_bonus(tier: int) -> int:
 	var mask := 0
-	var wanted := mini(4, 1 + tier / 2) if tier > 0 else 0
+	var wanted := base_affix_count(tier)
 	for draw in wanted:
 		var rank := rng.randi_range(0, BASE_AFFIX_COUNT - draw - 1)
 		for bit in BASE_AFFIX_COUNT:
@@ -424,7 +431,7 @@ func roll_bonus(tier: int) -> int:
 				break
 			rank -= 1
 	# Legendary+ receives a distinct signature affix, Mythic/Divine get two.
-	var signatures := 0 if tier < 4 else (1 if tier == 4 else 2)
+	var signatures := signature_affix_count(tier)
 	for draw in signatures:
 		var rank := rng.randi_range(0, BONUS_NAMES.size() - BASE_AFFIX_COUNT - draw - 1)
 		for bit in range(BASE_AFFIX_COUNT, BONUS_NAMES.size()):
@@ -656,9 +663,9 @@ func build_delta(candidate: PackedFloat64Array, baseline: PackedFloat64Array) ->
 		result += (candidate[i] - baseline[i]) * weights[i]
 	return result
 
-func item_score(slot: int, power: float, affinity: int, _tier: int, mask: int, set_id: int, baseline := PackedFloat64Array()) -> float:
+func item_score(slot: int, power: float, affinity: int, tier: int, mask: int, set_id: int, baseline := PackedFloat64Array()) -> float:
 	if power == gear[slot] and affinity == gear_affix[slot] and mask == gear_bonus[slot] and set_id == gear_set[slot]:
-		return 0.0
+		return -float(maxi(0, gear_rarity[slot] - tier)) * RARITY_DOWNGRADE_MARGIN
 	var items := gear.duplicate()
 	var affinities := gear_affix.duplicate()
 	var bonuses := gear_bonus.duplicate()
@@ -673,7 +680,9 @@ func item_score(slot: int, power: float, affinity: int, _tier: int, mask: int, s
 	# Preserve an explicit manual stat preference; neutral uses adaptive weights.
 	if priority >= 0:
 		result += log10(1.15) * (float(int(affinity == priority)) - float(int(gear_affix[slot] == priority)))
-	# No rarity-only upgrades. Prefer retaining near-threshold set pieces.
+	# Rarity alone cannot cause an upgrade, but downgrades must earn back
+	# their lost crafting/fusion value. Prefer retaining near-threshold sets.
+	result -= float(maxi(0, gear_rarity[slot] - tier)) * RARITY_DOWNGRADE_MARGIN
 	var old_set := gear_set[slot]
 	if old_set >= 0 and old_set != set_id:
 		var counts := set_counts(gear_set)
@@ -691,6 +700,10 @@ func pity_target() -> int:
 
 func pity_due() -> bool:
 	return dry_wins >= pity_target() or dry_matches >= PITY_MATCH_LIMIT
+
+## Both drought routes can make the next victory eligible for pity.
+func pity_progress() -> float:
+	return clampf(maxf(float(dry_wins) / float(pity_target()), float(dry_matches) / float(PITY_MATCH_LIMIT)), 0.0, 1.0)
 
 func offline_pity_target() -> int:
 	return OFFLINE_PITY_WINS - roundi(clampf(0.5 - recent_win_rate, 0.0, 0.5) * 100.0)
@@ -904,7 +917,10 @@ func best_fusion_slot() -> int:
 func reforge_cost(slot: int) -> int:
 	if slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] < 2 or gear_rarity[slot] >= 6:
 		return MATERIAL_LIMIT
-	if _bit_count(gear_bonus[slot]) >= 2 + gear_rarity[slot] / 2:
+	var tier := gear_rarity[slot]
+	# One extra affix beyond a naturally rolled item, including signatures.
+	# Previously Legendary/Mythic rolls were already at or above their cap.
+	if _bit_count(gear_bonus[slot]) >= base_affix_count(tier) + signature_affix_count(tier) + 1:
 		return MATERIAL_LIMIT
 	return ceili(float(18 + 3 * gear_rarity[slot]) * economy_factor())
 
@@ -1213,7 +1229,7 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 		reward_summary = "%sGEAR +%d SALVAGE %d CRAFT %d FUSE %d REFORGE %d MATS %+d" % ["BOSS WIN | " if won and boss else "", gains, rejects, crafts, promotions, reforges, materials - before_materials]
 		announce("NEAT loot: " + reward_summary + (" | " + history[0] if not history.is_empty() else ""))
 	else:
-		reward_summary = "WIN | NO DROP" if won else "LOSS | NO DROP"
+		reward_summary = ("WIN | NO DROP | LV " + rpg_level_text(experience) + " " + rpg_progress_text(experience)) if won else "LOSS | NO DROP"
 		announce("NEAT loot: " + reward_summary + " | live matches %d wins %d" % [live_matches, live_wins])
 	heartbeat(true)
 

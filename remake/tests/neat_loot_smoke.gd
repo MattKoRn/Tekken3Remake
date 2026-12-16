@@ -433,6 +433,28 @@ func _run() -> void:
 	check(reforge_test.gear[0] == 2.0 and reforge_test.gear_affix[0] == 0 and reforge_test.gear_rarity[0] == 2 and reforge_test.gear_set[0] == 0 and (reforge_test.gear_bonus[0] & 1) == 1, "reforge retains all original gear metadata")
 	check(reforge_test.materials == before_reforge - reforge_price and reforge_test.reforged == 1, "reforge exact cost and count")
 	check(not reforge_test.reforge(0, bit), "duplicate affix cannot charge materials")
+	# Natural Rare–Mythic drops each have room for one useful reforge.
+	for tier in range(2, 6):
+		var natural := Loot.new(9100 + tier)
+		natural.quiet = true
+		natural.gear_rarity[0] = tier
+		natural.gear_bonus[0] = natural.roll_bonus(tier)
+		natural.add_materials(100)
+		var original_mask := natural.gear_bonus[0]
+		var natural_cost := natural.reforge_cost(0)
+		var natural_bit := natural.reforge_bit(0)
+		check(natural_cost < Loot.MATERIAL_LIMIT and natural_bit >= 0, "naturally rolled gear can reforge")
+		check(natural.reforge(0, natural_bit) and (natural.gear_bonus[0] & original_mask) == original_mask, "reforge preserves naturally rolled affixes")
+		check(natural.reforge_cost(0) == Loot.MATERIAL_LIMIT and natural.materials == 100 - natural_cost, "reforge cap and exact cost after extra affix")
+	# A minor downgrade must not erase a valuable tier, but a substantial gain may.
+	var retention := Loot.new(9106)
+	retention.quiet = true
+	retention.gear[0] = 1.0
+	retention.gear_rarity[0] = 5
+	check(retention.item_score(0, 1.0, retention.gear_affix[0], 0, 0, -1) < 0.0, "rarity downgrade has a bounded penalty")
+	check(retention.item_score(0, 1.0, retention.gear_affix[0], 6, 0, -1) == 0.0, "rarity alone does not equip")
+	check(not retention.offer(0, 1.01, retention.gear_affix[0], 0), "minor common drop cannot erase mythic tier")
+	check(retention.offer(0, 2.0, retention.gear_affix[0], 0), "large combat improvement can still replace higher tier")
 	var reforge_auto := Loot.new(102)
 	reforge_auto.quiet = true
 	reforge_auto.gear_rarity.fill(2)
@@ -447,8 +469,10 @@ func _run() -> void:
 	pity_adaptive.recent_win_rate = 0.0
 	pity_adaptive.dry_matches = 40
 	check(pity_adaptive.pity_target() == Loot.MIN_PITY_WINS and pity_adaptive.offline_pity_target() == 150, "losing drought receives earlier pity")
+	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT / 2
+	check(is_equal_approx(pity_adaptive.pity_progress(), 0.5), "pity progress includes completed matches without wins")
 	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT
-	check(pity_adaptive.pity_due(), "match drought pity due on next victory")
+	check(pity_adaptive.pity_due() and pity_adaptive.pity_progress() == 1.0, "match drought pity due on next victory")
 	pity_adaptive.record_result(false)
 	check(pity_adaptive.live_pity_rewards == 0 and pity_adaptive.live_wins == 0, "loss does not award pity")
 	var parity := Loot.new(104)

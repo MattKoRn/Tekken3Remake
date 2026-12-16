@@ -121,9 +121,12 @@ fusion can be represented, ordinary upgrades are not blocked. After 20 actual ma
 a bounded material-income EMA can discount craft/fusion costs by up to 25%
 when earnings are low. Prices never exceed the original costs; offline claims
 do not change the economy EMA. Auto-equip requires a small
-positive whole-build improvement and protects near-complete sets. Rare through
-Mythic equipment can be automatically reforged: add one useful missing affix
-(up to 2 + rarity index / 2 affixes), never remove a stat, set or item power.
+positive whole-build improvement and protects near-complete sets. Replacing a
+higher-rarity item requires an additional 0.008 build-score gain per lost tier;
+rarity alone never causes an upgrade. Rare through Mythic equipment can be
+automatically reforged up to one affix beyond its natural roll (including
+signature affixes): caps of 3, 3, 5 and 6 respectively. Reforging never removes
+a stat, set or item power.
 Costs are 18 + 3 per rarity index before the economy discount. At most one
 reforge per automation transaction, sharing the craft quota and fusion reserve. Live drops
 favor the weaker of two randomly sampled slots with 25–60% probability, based
@@ -193,7 +196,7 @@ their net totals without inventing unavailable gross numbers; the graphical repo
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
-pity progress, item levels, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
+pity progress (both win and match droughts, with READY on the next eligible victory), item levels, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
 loss streak and relief counters. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened
 menus still pause gameplay. All live drops (including salvage) and Legendary, Mythic and Divine promotions
 display a short fading/sliding notification that never pauses play.

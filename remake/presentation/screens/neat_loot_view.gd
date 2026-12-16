@@ -304,8 +304,9 @@ func _draw_equipment() -> void:
 	var cost := loot.craft_cost(selected_slot)
 	var craft_ready := not opponent_page and loot.materials >= cost and not loot.save_error
 	if not opponent_page:
-		var progress := 1.0 if loot.pity_due() else clampf(float(loot.dry_wins) / float(loot.pity_target()), 0.0, 1.0)
-		_label("PITY %d/%d" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target()], 24, 379, 92, 12, 10, MUTED)
+		var progress := loot.pity_progress()
+		var pity_label := "PITY READY" if loot.pity_due() else ("PITY %d%%" % floori(progress * 100.0))
+		_label(pity_label, 24, 379, 92, 12, 10, GOLD if loot.pity_due() else MUTED)
 		fill(119, 384, 225, 3, ROW)
 		fill(119, 384, 225 * progress, 3, GOLD if loot.pity_due() else ACCENT)
 		_label("MATS " + str(loot.materials), 24, 392, 150, 13, 10)
@@ -328,7 +329,8 @@ func _draw_history() -> void:
 	_header("NEAT / UPGRADES", "Loot history", "Lifetime rewards and recent equipment changes")
 	_pair("EQUIPPED / SALVAGED", "%d / %d" % [loot.equipped, loot.discarded], 89)
 	_pair("CRAFT / FUSE / REFORGE", "%d / %d / %d" % [loot.crafted, loot.fused, loot.reforged], 107)
-	_pair("PITY WINS", "%d/%d%s" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target(), " DUE" if loot.pity_due() else ""], 125)
+	_pair("PITY WINS", "%d/%d" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target()], 125, 24, 156)
+	_pair("PITY MATCHES", "%d/%d%s" % [mini(loot.dry_matches, Loot.PITY_MATCH_LIMIT), Loot.PITY_MATCH_LIMIT, " DUE" if loot.pity_due() else ""], 125, 188, 156)
 	_pair("LEVEL / NEXT", Loot.rpg_level_text(loot.experience) + " / " + Loot.rpg_progress_text(loot.experience), 143, 24, 156)
 	_pair("TOTAL XP", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 143, 188, 156)
 	_section("RARITY TOTALS", 164)
