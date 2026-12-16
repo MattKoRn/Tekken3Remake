@@ -266,6 +266,17 @@ func _run() -> void:
 	check(tie_pity.roll_drop(1.0, 2, true) and tie_pity.gear[5] > 1.0 and tie_pity.gear[0] == 1.0, "pity targets the weaker tied slot")
 	tie_pity.gear[0] = 0.5
 	check(tie_pity.weakest_slot() == 0, "actual power takes priority over rarity ties")
+	# A retained Mythic tier must roll Mythic metadata, even when the
+	# random rarity is only Rare. Previously these items got no signatures.
+	for seed_index in 12:
+		var retained_pity := Loot.new(9400 + seed_index)
+		retained_pity.quiet = true
+		retained_pity.gear.fill(2.0)
+		retained_pity.gear[0] = 1.0
+		retained_pity.gear_rarity[0] = 5
+		retained_pity.gear_bonus[0] = 1
+		check(retained_pity.roll_drop(1.0, 2, true, false), "high-tier pity equips")
+		check(retained_pity.gear_rarity[0] >= 5 and (retained_pity.gear_bonus[0] & 1) != 0 and Loot._bit_count(retained_pity.gear_bonus[0] & ~127) == 2, "retained Mythic pity rolls two signature affixes")
 	var before_pity := pity.gear[0]
 	check(pity.roll_drop(0.0, 2, true) and pity.gear[0] > before_pity and pity.gear_bonus[0] == 127 and pity.gear_set[0] == 0, "pity is representable and preserves max-tier metadata")
 	var small := Loot.new(45)
@@ -377,6 +388,16 @@ func _run() -> void:
 	check(not idle_copy.pending.is_empty(), "loss-only offline results remain visible")
 	idle_copy.merge_report({"seconds": 15, "wins": 0, "losses": 0, "penalty_remaining": 285})
 	check(Value.integer(idle_copy.pending["seconds"], 0) == 495 and Value.integer(idle_copy.pending["losses"], 0) == 1 and Value.integer(idle_copy.pending["penalty_remaining"], 0) == 285, "short claim updates existing unacknowledged report")
+	var report_merge := Loot.new(9401)
+	report_merge.quiet = true
+	report_merge.merge_report({"wins": 2, "losses": 1, "materials_earned": 5, "materials_spent": 1, "slot": 0, "best": 2.0, "best_tier": 2})
+	report_merge.merge_report({"wins": 1, "losses": 0, "slot": 1, "best": 2.0, "best_tier": 4, "offline_sim_partial": true})
+	check(Value.flag(report_merge.pending.get("materials_partial", false)) and Value.flag(report_merge.pending.get("offline_sim_partial", false)), "incomplete incoming reports cannot invent full totals")
+	check(Value.integer(report_merge.pending["slot"], -1) == 1 and Value.integer(report_merge.pending["best_tier"], -1) == 4, "equal-power report prefers rarer drop")
+	report_merge.merge_report({"wins": 1, "losses": 0, "materials_earned": 1, "materials_spent": 0, "slot": 2, "best": 1.9, "best_tier": 6})
+	check(Value.integer(report_merge.pending["slot"], -1) == 1 and Value.flag(report_merge.pending.get("materials_partial", false)) and Value.flag(report_merge.pending.get("offline_sim_partial", false)), "stronger power wins and partial flags stay sticky")
+	var report_copy := Loot.new(9402)
+	check(report_copy._restore(report_merge._snapshot()) and report_copy.pending == report_merge.pending, "merged report metadata survives restore")
 	var first := carry.offline_schedule(240, 1.0, 480)
 	var second := carry.offline_schedule(240, 1.0, 480)
 	check(Value.integer(first["wins"], -1) == 0 and Value.integer(second["wins"], -1) == 1 and is_zero_approx(carry.offline_win_carry), "fractional offline fight time carries")

@@ -1146,6 +1146,10 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false, 
 		anchor += 0.01 * float(encounter_stage)
 	var power := maxf(0.0, anchor + log10(rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier] * reward_factor))
 	var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
+	# Pity retains the equipped rarity. Roll metadata at that actual tier,
+	# without inflating the original power roll or its guaranteed minimum.
+	if guaranteed:
+		tier = maxi(tier, gear_rarity[slot])
 	var mask := roll_player_bonus(tier)
 	var set_id := roll_player_set(slot, tier)
 	if guaranteed:
@@ -1155,7 +1159,6 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false, 
 			return false # Floating-point ceiling: leave pity due, do not count a phantom drop.
 		power = maxf(power, minimum)
 		affinity = gear_affix[slot]
-		tier = maxi(tier, gear_rarity[slot])
 		mask |= gear_bonus[slot]
 		if gear_set[slot] >= 0:
 			set_id = gear_set[slot]
@@ -1408,6 +1411,11 @@ func offline_schedule(seconds: int, probability: float, fight_seconds: int) -> D
 		offline_win_carry = float(budget) / float(fight_seconds)
 	return {"wins": wins, "losses": losses, "penalty_seconds": losses * OFFLINE_LOSS_PENALTY, "penalty_paid": paid, "penalty_remaining": offline_penalty_remaining}
 
+## Report the strongest raw drop, with rarity as the equal-power tiebreak.
+## This is independent of whether the item improved the whole equipped build.
+static func better_report_drop(power: float, tier: int, best: float, best_tier: int, best_slot: int) -> bool:
+	return best_slot < 0 or power > best or (power == best and tier > best_tier)
+
 func offline(seconds: int) -> Dictionary:
 	var average := mean_power(gear)
 	var xp_before := experience
@@ -1527,7 +1535,7 @@ func offline(seconds: int) -> Dictionary:
 					var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
 					var mask := roll_player_bonus(tier)
 					var set_id := roll_player_set(slot, tier)
-					if best_slot < 0 or power > best:
+					if better_report_drop(power, tier, best, best_tier, best_slot):
 						best = power
 						best_slot = slot
 						best_tier = tier
@@ -1547,7 +1555,7 @@ func offline(seconds: int) -> Dictionary:
 		if roll_drop(average, 2, true, false):
 			pity = 1
 			offline_pity_rewards = count_add(offline_pity_rewards, 1)
-			if best_slot < 0 or gear[slot] > best:
+			if better_report_drop(gear[slot], gear_rarity[slot], best, best_tier, best_slot):
 				best = gear[slot]
 				best_slot = slot
 				best_tier = gear_rarity[slot]
@@ -1581,9 +1589,11 @@ func merge_report(report: Dictionary) -> void:
 			return
 		pending = report.duplicate(true)
 		return
-	if not pending.has("materials_earned") or not pending.has("materials_spent"):
+	# Partial flags are sticky: adding newer counts cannot reconstruct
+	# missing legacy data in either of the combined reports.
+	if not pending.has("materials_earned") or not pending.has("materials_spent") or not report.has("materials_earned") or not report.has("materials_spent") or Value.flag(report.get("materials_partial", false)):
 		pending["materials_partial"] = true
-	if not pending.has("losses") or not report.has("losses"):
+	if not pending.has("losses") or not report.has("losses") or Value.flag(report.get("offline_sim_partial", false)):
 		pending["offline_sim_partial"] = true
 	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "elite_wins", "elite_losses", "world_wins", "world_losses", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		var old_value := Value.integer(pending.get(key, 0), 0)
@@ -1596,10 +1606,13 @@ func merge_report(report: Dictionary) -> void:
 	var old_xp := Value.number(pending.get("xp", -1.0), -1.0)
 	if xp >= 0.0:
 		pending["xp"] = xp if old_xp < 0.0 else log_add(old_xp, xp)
-	if Value.integer(report.get("slot", -1), -1) >= 0 and (Value.integer(pending.get("slot", -1), -1) < 0 or Value.number(report.get("best", -1.0), -1.0) > Value.number(pending.get("best", -1.0), -1.0)):
-		pending["best"] = report["best"]
-		pending["slot"] = report["slot"]
-		pending["best_tier"] = report.get("best_tier", 0)
+	var incoming_slot := Value.integer(report.get("slot", -1), -1)
+	var incoming_power := Value.number(report.get("best", -1.0), -1.0)
+	var incoming_tier := Value.integer(report.get("best_tier", 0), 0)
+	if incoming_slot >= 0 and incoming_power >= 0.0 and better_report_drop(incoming_power, incoming_tier, Value.number(pending.get("best", -1.0), -1.0), Value.integer(pending.get("best_tier", 0), 0), Value.integer(pending.get("slot", -1), -1)):
+		pending["best"] = incoming_power
+		pending["slot"] = incoming_slot
+		pending["best_tier"] = incoming_tier
 	pending["after"] = report.get("after", pending.get("after", 0.0))
 	# Old unacknowledged reports do not have an authentic starting XP value.
 	if pending.has("xp_before") and report.has("xp_after"):

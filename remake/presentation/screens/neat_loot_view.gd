@@ -399,17 +399,17 @@ func _draw_report() -> void:
 		_pair("EARNED", _report_count(d, "materials_earned"), 333, 24, 156)
 		_pair("SPENT", _report_count(d, "materials_spent"), 333, 188, 156)
 	else:
-		_label("Legacy report: gross materials unavailable", 24, 333, 320, 17, 10, MUTED)
+		_label("Gross material totals incomplete", 24, 333, 320, 17, 10, MUTED)
 	if d.has("elite_wins") and d.has("world_wins"):
 		_section("ELITE W/L " + _report_count(d, "elite_wins") + "/" + _report_count(d, "elite_losses") + " | WORLD W/L " + _report_count(d, "world_wins") + "/" + _report_count(d, "world_losses"), 354)
 	else:
-		_section("BEST EQUIPMENT", 354)
+		_section("BEST DROP FOUND", 354)
 	var slot := Value.integer(d.get("slot", -1), -1)
 	_bevel(24, 372, 320, 38, CARD)
 	if slot >= 0 and slot < Loot.SLOTS.size():
 		var tier := clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)
 		fill(24, 372, 3, 38, RARITY_COLORS[tier])
-		_label(Loot.RARITIES[tier] + " / " + Loot.SLOTS[slot] + " / ILV " + Loot.item_level_text(Value.number(d.get("best", 0.0), 0.0)), 32, 374, 304, 15, 12, RARITY_COLORS[tier])
+		_label("FOUND: " + Loot.RARITIES[tier] + " / " + Loot.SLOTS[slot] + " / ILV " + Loot.item_level_text(Value.number(d.get("best", 0.0), 0.0)), 32, 374, 304, 15, 12, RARITY_COLORS[tier])
 		_label(Loot.format_power(Value.number(d.get("best", 0.0), 0.0)), 32, 390, 304, 17, 14)
 	else:
 		_label("No equipment found", 32, 372, 304, 38, 12, MUTED, HORIZONTAL_ALIGNMENT_CENTER)

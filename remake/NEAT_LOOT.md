@@ -99,6 +99,8 @@ salvage materials on victory. Easier bosses retain the base rewards. After 12–
 and drought), or 80 active matches without an upgrade on the next victory,
 a pity roll targets the weakest slot and preserves its affixes, set and rarity.
 Equal-power catch-up and pity targets prefer lower rarity, then fewer affixes.
+Pity rolls new affixes and set eligibility at the retained or promoted rarity,
+while preserving the original random power calculation and minimum gain.
 At extreme floating-point magnitudes it uses a representable increment; if no
 finite increment is possible the pity remains due. Bosses are enhanced existing opponents.
 
@@ -197,7 +199,9 @@ offline neural matches, generations or checkpoint writes. Offline boss and pity
 counts are separate from actual live victories. Reports include craft/fusion
 counts, reforge totals, gross credited materials, spending, net material change, pity and power
 change (a true multiplier, reciprocal for losses, or UNCHANGED). Gross totals exclude materials lost to the bank cap; older reports keep
-their net totals without inventing unavailable gross numbers; the graphical report stays open until Enter, Space or the Continue button is pressed. Training pauses while it is visible; closing the game leaves the unacknowledged report intact. Headless retains the report for the next graphical launch.
+their net totals without inventing unavailable gross numbers; incomplete totals
+remain flagged when reports merge. The strongest found drop (not necessarily
+equipped) is selected by raw power, then rarity on a tie; the graphical report stays open until Enter, Space or the Continue button is pressed. Training pauses while it is visible; closing the game leaves the unacknowledged report intact. Headless retains the report for the next graphical launch.
 
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
