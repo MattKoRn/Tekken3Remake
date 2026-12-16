@@ -7,6 +7,17 @@ backoff; Competitive Training does not use the loot RPG.
 
 ## Automated loot RPG
 
+Lifetime XP now derives an uncapped RPG level directly from the existing saved
+logarithmic XP total. Level 1 starts at zero XP, level 2 at 100 XP, level 3 at
+210 XP; each subsequent level costs 10% more XP than the preceding one.
+Live victories grant 25 base XP, offline victories 8 base XP, both multiplied by
+`1 + total XP / 1000` and a stage factor of 1.00–1.45; live boss victories
+also grant 25% more XP. Losses grant no XP. This replaces gear-scaled XP income
+without changing previously earned XP. Equipment and history show level and
+progress; offline reports show levels before and after the claim. Level and XP
+use logarithmic arithmetic, with only floating-point precision limits rather
+than a gameplay level cap.
+
 Eight global slots retain one equipped item each. A candidate is evaluated
 against the full equipped stat profile, including health, attack, defence,
 regeneration, critical power, critical chance, lifesteal and active set
@@ -102,17 +113,27 @@ Costs are 18 + 3 per rarity index before the economy discount. At most one
 reforge per automation transaction, sharing the craft quota and fusion reserve. Live drops
 favor the weaker of two randomly sampled slots with 25–60% probability, based
 on the gap between mean and weakest power; both live and offline
-normal drop bases are anchored to the selected slot, with at most +0.50 log-power
-of catch-up from the build mean. Live drought adds up to +0.12 inside that same
-cap; offline rolls do not use live drought pressure. Strong slots no longer get
-anchored below their current power. Up to 64 actions run per
+live normal drop bases are anchored to the selected slot, with at most +0.50
+log-power of catch-up from the build mean, and a level/stage power floor plus a
+small stage bonus. Live drought adds up to +0.12 inside the catch-up cap.
+Ordinary offline drops instead use the defeated enemy's level and randomized
+difficulty; only offline pity retains the guaranteed gear-relative upgrade. Up to 64 actions run per
 match or offline claim; surplus remains saved for subsequent matches.
 
 ## Offline rewards
 
 Offline fights are statistical simulations based on the equipped HP, attack,
 defence, regeneration, critical power/chance, lifesteal and set bonuses against
-independent Arcade stage difficulty, with a small actual-win-rate influence.
+one of ten equally likely stage-difficulty bands, with a small actual-win-rate
+influence. Every RPG level above one adds 0.025 log-power (about 5.9% stored
+power) to offline opponents, independent of equipped gear. Stage difficulty
+adds 0–0.90 log-power plus the existing career bonus and late-stage bonus.
+Marginalized win probabilities permit efficient batched simulation; representative
+loot rolls sample the difficulty distribution conditional on victory. Ordinary
+offline loot has the same RPG level contribution, 75% of the stage/career
+contribution and the late-stage bonus, before its rarity and random power roll.
+Higher difficulties give stronger potential loot, but lower win probabilities.
+Offline XP uses the victory-weighted mean difficulty bonus.
 Win odds are bounded at 15–85%; even very strong gear can lose. Each fight
 takes four times the observed active live fight duration, with an eight-minute
 minimum. Each loss consumes exactly five extra minutes before another offline
@@ -120,7 +141,7 @@ fight can begin; losses give no loot or experience. An unfinished cooldown and
 fractional fight progress persist across claims. The existing fractional-win
 save key is retained as fractional fight progress; old saves default to no cooldown.
 Large absences use bounded batches whose worst-case fight and penalty times fit
-the remaining budget, then individual final fights. A claim uses its starting
+the remaining budget, then individual final fights. A claim uses its starting RPG level, XP multiplier and
 equipped profile, not continuously re-simulated equipment. Normal drops are
 3% and Epic-or-better boss rewards 0.15% per simulated win, with disjoint outcomes.
 Crossing a twenty-win upgrade-drought boundary without drops guarantees one
