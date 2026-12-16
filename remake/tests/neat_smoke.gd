@@ -180,6 +180,10 @@ func _check_controller() -> void:
 	fight.fight_clock += 1
 	agent.observe(fight)
 	check(agent.score > 12.0, "damage and counter-hit rewarded")
+	agent._passive_frames = 120
+	var baseline := agent.match_fitness(fight)
+	agent._passive_frames = 10000
+	check(is_equal_approx(baseline - agent.match_fitness(fight), 12.0), "passive penalty is bounded")
 
 func _check_save_migration() -> void:
 	var base := OS.get_user_data_dir().path_join("neat_migration_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
@@ -559,6 +563,13 @@ func _check_revision_seven() -> void:
 		{"selection_metrics": PackedFloat32Array([0, 1, 0, 1, 1, 1])},
 		{"selection_metrics": PackedFloat32Array([0, 0, 0, 0, 0, 0])}]
 	check(Trial.pareto_fronts(ranked) == PackedInt32Array([0, 0, 1]), "distinct nondominated specialists survive ranking")
+	check(not Trial.dominates(PackedFloat32Array([1.0]), PackedFloat32Array()), "mismatched objective vectors rejected")
+	var chain: Array[Dictionary] = [
+		{"selection_metrics": PackedFloat32Array([0, 0, 0, 0, 0, 0])},
+		{"selection_metrics": PackedFloat32Array([1, 1, 1, 1, 1, 1])},
+		{"selection_metrics": PackedFloat32Array([0.5, 0.5, 0.5, 0.5, 0.5, 0.5])},
+		{"selection_metrics": PackedFloat32Array([1, 1, 1, 1, 1, 1])}]
+	check(Trial.pareto_fronts(chain) == PackedInt32Array([2, 0, 1, 0]), "Pareto sorting handles ties and multiple fronts")
 	p.generation = 3
 	p.matchup_reference = {1: [24, 0.0], 2: [24, 0.8]}
 	check(p.scheduled_pair(0) == Vector2i(0, 1), "frozen curriculum prioritizes hard matchup")
@@ -681,6 +692,34 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 	loaded.persistent = true
 	loaded._load()
 	check(loaded.persistent and loaded.fighter_selector.snapshot() == selector.snapshot() and loaded.engine.snapshot() == old.snapshot(), "fighter selector and combat brain resume together")
+	var original_digest := FileAccess.get_sha256(agent.save_path)
+	agent._save()
+	var backups: Array[String] = []
+	for name in DirAccess.get_files_at(directory):
+		if name.begins_with(Opponent.ACTIVE_SAVE_NAME + ".backup-"):
+			backups.append(directory.path_join(name))
+	check(backups.size() == 1 and agent.persistent, "second save creates unique archival backup")
+	if backups.size() == 1:
+		check(FileAccess.get_sha256(backups[0]) == original_digest, "backup preserves previous checkpoint bytes")
+	var pending_path := agent.save_path + ".tmp"
+	var pending := FileAccess.open(pending_path, FileAccess.WRITE)
+	if pending != null:
+		pending.store_string("unreviewed fixture")
+		pending.close()
+		var current_digest := FileAccess.get_sha256(agent.save_path)
+		agent._save()
+		check(not agent.persistent and FileAccess.get_file_as_string(pending_path) == "unreviewed fixture" and FileAccess.get_sha256(agent.save_path) == current_digest, "unreviewed pending checkpoint prevents overwrite")
+		DirAccess.remove_absolute(pending_path)
+	else:
+		check(false, "pending fixture creation")
 	DirAccess.remove_absolute(agent.save_path)
+	if backups.size() == 1:
+		var recovered := Opponent.new(true, 8, false)
+		recovered.save_path = agent.save_path
+		recovered.persistent = true
+		recovered._load()
+		check(not recovered.persistent and recovered.engine.snapshot() == old.snapshot(), "missing active checkpoint recovers backup read-only")
+	for backup in backups:
+		DirAccess.remove_absolute(backup)
 	DirAccess.remove_absolute(previous_path)
 	DirAccess.remove_absolute(directory)
