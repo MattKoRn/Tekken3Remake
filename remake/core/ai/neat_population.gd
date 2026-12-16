@@ -980,6 +980,7 @@ func _evolve() -> void:
 	mutation_scale = clampf(mutation_scale + maxf(0.0, float(target_species - species_count)) * 0.07, 0.85, 2.5)
 	var worst_genome: Dictionary = population[population.size() - 1]
 	var floor_score := Value.number(worst_genome["score"])
+	var score_span := maxf(1.0, best_score - floor_score)
 	var weights := PackedFloat32Array()
 	var total := 0.0
 	for group in species:
@@ -989,8 +990,11 @@ func _evolve() -> void:
 			var rb := Value.integer(b.get("pareto_rank", 0))
 			return Value.number(a["score"]) > Value.number(b["score"]) if ra == rb else ra < rb)
 		for member: Dictionary in group:
-			weight += (Value.number(member["score"]) - floor_score + 0.01) / (1.0 + float(Value.integer(member.get("pareto_rank", 0))))
-		weight /= Value.number(group.size())
+			var quality := clampf((Value.number(member["score"]) - floor_score) / score_span, 0.0, 1.0)
+			weight += (0.10 + sqrt(quality)) / (1.0 + float(Value.integer(member.get("pareto_rank", 0))))
+		weight /= float(group.size())
+		# Small species retain a bounded chance to reproduce even at low fitness.
+		weight = maxf(0.08, weight)
 		total += weight
 		weights.append(total)
 	var next: Array[Dictionary] = []
@@ -1000,9 +1004,21 @@ func _evolve() -> void:
 	if not champion.is_empty() and _distance(champion, elite) > 0.001:
 		var preserved := _offspring_seed(champion)
 		next.append(preserved)
-	for i in range(1, mini(species.size(), maxi(2, floori(float(target_size) / 3.0)))):
-		var species_elite := _offspring_seed(species[i][0] as Dictionary)
-		next.append(species_elite)
+	var elite_limit := maxi(2, floori(float(target_size) / 3.0))
+	# Rotate through species when the budget cannot retain them all. Group zero
+	# may have a Pareto specialist different from the scalar champion.
+	for offset in species.size():
+		if next.size() >= elite_limit:
+			break
+		var index := (generation + offset) % species.size()
+		var candidate: Dictionary = species[index][0] as Dictionary
+		var distinct := true
+		for kept in next:
+			if _distance(candidate, kept) < 0.001:
+				distinct = false
+				break
+		if distinct:
+			next.append(_offspring_seed(candidate))
 	# Co-evolve specialist elites within the shared innovation registry.
 	for specialist: Dictionary in [offense, defense, survival, _style_elite(0), _style_elite(1), _style_elite(2)]:
 		if specialist.is_empty():
@@ -1012,7 +1028,7 @@ func _evolve() -> void:
 			if _distance(specialist, kept) < 0.001:
 				distinct = false
 				break
-		if distinct:
+		if distinct and next.size() < target_size - maxi(2, floori(float(target_size) / 4.0)):
 			next.append(_offspring_seed(specialist))
 	# Every fourth stagnant generation, inject fresh structures and an archive seed.
 	if (stagnation > 0 and stagnation % 4 == 0) or (stagnation >= 2 and species_count <= 2):
@@ -1020,7 +1036,16 @@ func _evolve() -> void:
 		for i in mini(maxi(2, floori(float(target_size) / 8.0)), maxi(0, target_size - next.size() - 1)):
 			next.append(_fresh_genome())
 		if not archive.is_empty() and next.size() < target_size:
-			var revived := _offspring_seed(archive[rng.randi_range(0, archive.size() - 1)])
+			# Prefer an archived policy far from the current elite; keep the
+			# archived original intact and mutate only the revived copy.
+			var donor_index := 0
+			var farthest := -1.0
+			for i in archive.size():
+				var separation := _distance(archive[i], elite)
+				if separation > farthest:
+					farthest = separation
+					donor_index = i
+			var revived := _offspring_seed(archive[donor_index])
 			_mutate(revived)
 			next.append(revived)
 	var donors := character_archive.keys()
@@ -1033,7 +1058,9 @@ func _evolve() -> void:
 		while index < weights.size() - 1 and draw > weights[index]:
 			index += 1
 		var group := species[index]
-		var pool := maxi(1, ceili(Value.number(group.size()) * 0.5))
+		var pool := maxi(1, ceili(float(group.size()) * 0.5))
+		if stagnation >= 4:
+			pool = maxi(pool, ceili(float(group.size()) * 0.75))
 		var a: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var b: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		# Rare inter-species mating explores new combinations without removing elites.
