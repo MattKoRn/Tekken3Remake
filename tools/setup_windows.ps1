@@ -355,7 +355,15 @@ function Show-NeatScriptChecks([string]$Executable, [string]$ProjectPath) {
     $failures = 0
     foreach ($script in $scripts) {
         $phase = 'check-' + [IO.Path]::GetFileNameWithoutExtension($script)
-        $check = Invoke-GodotSetup $Executable $ProjectPath $phase ('--check-only --script res://' + $script)
+        # Standalone --check-only does not register autoload identifiers.
+        # Check these scripts by loading (never instantiating) them after
+        # normal project autoload startup; keep pure scripts on --check-only.
+        if ($script -in @('presentation/screens/neat_loot_view.gd','app/game.gd','app/dev_options.gd')) {
+            $arguments = '--script res://tests/neat_script_check.gd -- res://' + $script
+        } else {
+            $arguments = '--check-only --script res://' + $script
+        }
+        $check = Invoke-GodotSetup $Executable $ProjectPath $phase $arguments
         if ($check.ExitCode -ne 0 -or $check.ScriptFailure) {
             $failures++
             Write-Warning "Failing dependency: $script. Log: $($check.Log)"
