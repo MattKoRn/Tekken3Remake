@@ -670,6 +670,21 @@ func _run() -> void:
 	var symmetric := Loot.new(105)
 	var complement := Loot.new(105)
 	check(symmetric.binomial(100000, 0.99) + complement.binomial(100000, 1.0 - 0.99) == 100000, "binomial complement for rare failures")
+	var sparse := Loot.new(9940)
+	var sparse_sum := 0.0
+	var sparse_square_sum := 0.0
+	for trial in 4000:
+		var successes := sparse.binomial(1200, 0.02)
+		check(successes >= 0 and successes <= 1200, "sparse binomial stays inside trial count")
+		sparse_sum += float(successes)
+		sparse_square_sum += float(successes * successes)
+	var sparse_mean := sparse_sum / 4000.0
+	var sparse_variance := sparse_square_sum / 4000.0 - sparse_mean * sparse_mean
+	check(absf(sparse_mean - 24.0) < 0.6 and absf(sparse_variance - 23.52) < 2.5, "sparse binomial mean and variance match configured probability")
+	var sparse_high := Loot.new(9941)
+	var sparse_low := Loot.new(9941)
+	check(sparse_high.binomial(100000, 0.9999) + sparse_low.binomial(100000, 1.0 - 0.9999) == 100000, "rare failure complement uses sparse sampler")
+	check(sparse.binomial(100000, 1.0e-20) == 0, "tiny probability avoids overflowing gap conversion")
 	check(Arcade.watchdog_dwell_next(12, false, true) == 12 and Arcade.watchdog_dwell_next(12, true, false) == 0 and Arcade.watchdog_dwell_next(12, false, false) == 13, "watchdog phase dwell tracks transitions and pause")
 	var reforge_copy := Loot.new(106)
 	check(reforge_copy._restore(reforge_test._snapshot()) and reforge_copy._snapshot() == reforge_test._snapshot(), "reforge counters and gear roundtrip")

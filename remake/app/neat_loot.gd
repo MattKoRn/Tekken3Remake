@@ -1419,13 +1419,25 @@ func binomial(n: int, p: float) -> int:
 		return count
 	var mean := float(n) * p
 	if mean < 30.0:
-		var product := 1.0
-		var count := 0
-		var threshold := exp(-mean)
-		while product > threshold:
-			product *= rng.randf()
-			count += 1
-		return clampi(count - 1, 0, n)
+		# Skip geometric gaps between successes: exact sparse binomial
+		# sampling instead of a Poisson approximation. Expected work is
+		# proportional to the small mean, not the number of encounters.
+		# The series avoids cancellation in log(1-p) for tiny probabilities.
+		var log_failure := -p * (1.0 + p * (0.5 + p / 3.0)) if p < 0.00001 else log(1.0 - p)
+		var remaining := n
+		var successes := 0
+		while remaining > 0:
+			var draw := rng.randf()
+			if draw <= 0.0:
+				break
+			var gap := floorf(log(draw) / log_failure)
+			# Compare before converting to an integer: a rare event can
+			# have a gap larger than the entire remaining claim.
+			if gap >= float(remaining):
+				break
+			remaining -= int(gap) + 1
+			successes += 1
+		return successes
 	return clampi(roundi(rng.randfn(mean, sqrt(mean * (1.0 - p)))), 0, n)
 
 ## All seven equipped combat stats contribute; compare against independent Arcade stages.

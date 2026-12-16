@@ -214,7 +214,11 @@ This avoids undervaluing harder victories in long absences without adding drops
 or exceeding their possible power. Small groups sample individual rolls. After 150–200 accumulated estimated
 wins with no upgrade (based on actual recent win rate), one pity reward is attempted.
 Offline slot assignment uses fixed start-of-claim catch-up weights. Complement
-sampling improves rare-failure accuracy for large binomial probabilities; empty
+sampling improves rare-failure accuracy for large binomial probabilities. Sparse
+large batches use geometric gaps between successes rather than a Poisson
+approximation, retaining the configured binomial distribution (subject to RNG
+precision) with expected work proportional to rare events. Dense large
+batches retain the existing normal approximation; empty
 batches and unused rarity scans are skipped. Clearly outclassed groups use one
 representative instead of three; zero-duration claims do not spend or grant anything. Same-second restarts and
 clock rollbacks likewise leave banked materials and equipment unchanged. The lifetime salvage count

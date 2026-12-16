@@ -399,7 +399,7 @@ func _draw_report() -> void:
 	var loss_label := "WINS / NEW LOSSES" if Value.flag(d.get("offline_sim_partial", false)) else "WINS / LOSSES"
 	_metric(loss_label if has_losses else "ESTIMATED WINS", _report_count(d, "wins") + (" / " + _report_count(d, "losses") if has_losses else ""), 24, 164, 156)
 	_metric("EXPERIENCE", "0" if xp < 0.0 else Loot.format_power(xp), 188, 164, 156)
-	_metric("EQUIPMENT FOUND", _report_count(d, "drops"), 24, 204, 156)
+	_metric("DROPS FOUND", _report_count(d, "drops"), 24, 204, 156)
 	_metric("AUTO EQUIPPED", _report_count(d, "upgrades"), 188, 204, 156, ACCENT)
 	_pair("SALVAGED", _report_count(d, "discarded"), 242, 24, 156)
 	_pair("RARE+ DROPS", _report_count(d, "rare_drops"), 242, 188, 156)
