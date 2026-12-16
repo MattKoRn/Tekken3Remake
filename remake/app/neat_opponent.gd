@@ -7,9 +7,11 @@ const Value = preload("res://core/ai/neat_value.gd")
 const Trial = preload("res://core/ai/neat_trial.gd")
 const FighterContext = preload("res://core/ai/neat_fighter_context.gd")
 const OpponentModel = preload("res://core/ai/neat_opponent_model.gd")
+const FighterSelector = preload("res://core/ai/neat_fighter_selector.gd")
 const SAVE_NAME := "neat_population_v2.dat"
-# Revision 7 uses its own writable checkpoint; all pre-upgrade files stay untouched.
-const ACTIVE_SAVE_NAME := "neat_population_v7.dat"
+# Keep every pre-upgrade brain file read-only; new learning uses a new active file.
+const PREVIOUS_SAVE_NAME := "neat_population_v7.dat"
+const ACTIVE_SAVE_NAME := "neat_population_v8.dat"
 const MAX_SAVE_BYTES := 64 * 1024 * 1024
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
@@ -37,6 +39,9 @@ var arcade_training := false
 var arcade_difficulty := 0.15
 var arcade_skill := 0.5
 var arcade_matches := 0
+var fighter_selector := FighterSelector.new()
+var selection_enemy := -1
+var selection_difficulty := 0.0
 var persistent := true
 var difficulty := 0.5
 var skill := 0.5
@@ -570,6 +575,10 @@ func finish(f: FightState) -> void:
 			return
 		if arcade_training:
 			var won := 1.0 if result == side + 1 else (0.5 if result == 3 else 0.0)
+			# Ogre's transformation is one match, attributed to its initial VS opponent.
+			if selection_enemy >= 0:
+				fighter_selector.observe(f.fighters[side].char_id, selection_enemy, selection_difficulty, won)
+				selection_enemy = -1
 			record_arcade_result(won)
 	else:
 		var player_result := 1.0 if result == 1 else (0.0 if result == 2 else 0.5)
@@ -580,6 +589,12 @@ func finish(f: FightState) -> void:
 	Log.info("NEAT: fitness %.2f, generation %d, next genome %d/%d, difficulty %.2f" %
 		[fitness, engine.generation, engine.cursor + 1, engine.population.size(), difficulty])
 
+## Select at the real VS boundary, after the ladder reveals the opponent.
+func choose_arcade_fighter(candidates: PackedInt32Array, enemy: int, difficulty_value: float) -> int:
+	selection_enemy = enemy
+	selection_difficulty = difficulty_value
+	return fighter_selector.choose(candidates, enemy, difficulty_value, _rng, engine.matchup_stats)
+
 func record_arcade_result(won: float) -> void:
 	arcade_skill = lerpf(arcade_skill, clampf(won, 0.0, 1.0), 0.18)
 	arcade_difficulty = clampf(arcade_difficulty + clampf((arcade_skill - 0.5) * 0.12, -0.05, 0.05), 0.0, 1.0)
@@ -587,7 +602,7 @@ func record_arcade_result(won: float) -> void:
 
 func status() -> String:
 	if arcade_training:
-		return "NEAT Arcade | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | COM %d%% | matches %d" % [engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, arcade_difficulty * 100.0, arcade_matches]
+		return "NEAT Arcade | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | COM %d%% | matches %d | fighter learning %d" % [engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, arcade_difficulty * 100.0, arcade_matches, fighter_selector.completed]
 	return "NEAT %s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx | Elo %.0f | niches %d | edge budget %d" % [
 		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale, Population.rating(engine.current()), engine.style_map.size(), engine.edge_budget]
 
@@ -611,8 +626,12 @@ func _read(path: String) -> bool:
 	var data: Dictionary = raw as Dictionary
 	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary:
 		return false
+	var selector := FighterSelector.new()
+	if data.has("fighter_selector") and not selector.restore(data["fighter_selector"]):
+		return false
 	if not engine.restore(data["engine"] as Dictionary):
 		return false
+	fighter_selector = selector
 	difficulty = clampf(Value.number(data.get("difficulty", 0.5)), 0.0, 1.0)
 	skill = clampf(Value.number(data.get("skill", 0.5)), 0.0, 1.0)
 	arcade_difficulty = clampf(Value.number(data.get("arcade_difficulty", 0.15)), 0.0, 1.0)
@@ -629,11 +648,26 @@ func _load() -> void:
 	for suffix: String in [".bak", ".tmp"]:
 		if _read(save_path + suffix):
 			persistent = false
-			Log.warning("NEAT: recovered revision-7 checkpoint read-only; saving disabled to preserve existing files")
+			Log.warning("NEAT: recovered revision-8 checkpoint read-only; saving disabled to preserve existing files")
 			return
 	if FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak") or FileAccess.file_exists(save_path + ".tmp"):
 		persistent = false
-		Log.error("NEAT: existing revision-7 checkpoint unreadable; saving disabled")
+		Log.error("NEAT: existing revision-8 checkpoint unreadable; saving disabled")
+		return
+	# Prefer the latest prior brain; never silently fall back to an older
+	# generation if a newer version exists but cannot be decoded.
+	var previous := save_path.get_base_dir().path_join(PREVIOUS_SAVE_NAME)
+	var previous_found := false
+	for suffix: String in ["", ".bak", ".tmp"]:
+		var source := previous + suffix
+		if FileAccess.file_exists(source):
+			previous_found = true
+			if _read(source):
+				Log.info("NEAT: revision-7 brain imported read-only from " + source)
+				return
+	if previous_found:
+		persistent = false
+		Log.error("NEAT: revision-7 checkpoint unreadable; saving disabled")
 		return
 	var legacy := save_path.get_base_dir().path_join(SAVE_NAME)
 	var found := false
@@ -657,7 +691,8 @@ func _save() -> void:
 		return
 	file.store_var({"version": VERSION, "engine": engine.snapshot(), "difficulty": difficulty,
 		"skill": skill, "play_rng": _rng.state, "arcade_difficulty": arcade_difficulty,
-		"arcade_skill": arcade_skill, "arcade_matches": arcade_matches}, false)
+		"arcade_skill": arcade_skill, "arcade_matches": arcade_matches,
+		"fighter_selector": fighter_selector.snapshot()}, false)
 	file.flush()
 	var err := file.get_error()
 	file.close()
@@ -679,7 +714,8 @@ func _save() -> void:
 			var previous: Dictionary = prior as Dictionary
 			if Value.integer(previous.get("version", -1), -1) == VERSION and previous.get("engine") is Dictionary:
 				var probe := Population.new(1)
-				valid = probe.restore(previous["engine"] as Dictionary)
+				var selector_probe := FighterSelector.new()
+				valid = probe.restore(previous["engine"] as Dictionary) and (not previous.has("fighter_selector") or selector_probe.restore(previous["fighter_selector"]))
 		if valid:
 			if DirAccess.rename_absolute(path, backup) != OK:
 				Log.warning("NEAT: backup rotation failed; keeping primary")

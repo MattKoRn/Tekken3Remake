@@ -5,6 +5,7 @@ const Value = preload("res://core/ai/neat_value.gd")
 const Trial = preload("res://core/ai/neat_trial.gd")
 const FighterContext = preload("res://core/ai/neat_fighter_context.gd")
 const OpponentModel = preload("res://core/ai/neat_opponent_model.gd")
+const FighterSelector = preload("res://core/ai/neat_fighter_selector.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
 const Opponent = preload("res://app/neat_opponent.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
@@ -38,6 +39,7 @@ func _initialize() -> void:
 	_check_revision_five()
 	_check_revision_six()
 	_check_revision_seven()
+	_check_fighter_selection_learning()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -614,4 +616,71 @@ func _check_revision_seven_file(legacy: Dictionary) -> void:
 	check(FileAccess.file_exists(agent.save_path) and FileAccess.get_file_as_bytes(old_path) == before, "new checkpoint saves without changing original bytes")
 	DirAccess.remove_absolute(agent.save_path)
 	DirAccess.remove_absolute(old_path)
+	DirAccess.remove_absolute(directory)
+
+func _check_fighter_selection_learning() -> void:
+	var selector := FighterSelector.new()
+	for i in 100:
+		selector.observe(1, 4, 0.5, 1.0)
+		selector.observe(2, 4, 0.5, 0.0)
+	check(selector.predict(1, 4, 0.5) > selector.predict(2, 4, 0.5), "selection head learns a winning counter")
+	for i in 100:
+		selector.observe(1, 5, 0.5, 0.0)
+		selector.observe(2, 5, 0.5, 1.0)
+	check(selector.predict(1, 4, 0.5) > selector.predict(2, 4, 0.5) and selector.predict(2, 5, 0.5) > selector.predict(1, 5, 0.5), "different enemies have different counters")
+	var random := RandomNumberGenerator.new()
+	random.seed = 522
+	var first := 0
+	var second := 0
+	for i in 500:
+		var choice := selector.choose(PackedInt32Array([1, 2, 2, -1]), 4, 0.5, random)
+		if choice == 1:
+			first += 1
+		elif choice == 2:
+			second += 1
+	check(first > 350 and second > 5 and first + second == 500, "best fighter favored but exploration continues")
+	check(selector.choose(PackedInt32Array([2]), 4, 0.5, random) == 2, "only available fighter is always selected")
+	check(selector.choose(PackedInt32Array(), 4, 0.5, random) == -1, "empty roster cannot select")
+	for i in 400:
+		selector.observe(1, 4, 0.5, 0.0)
+		selector.observe(2, 4, 0.5, 1.0)
+	check(selector.predict(2, 4, 0.5) > selector.predict(1, 4, 0.5), "old preference can reverse after effective sample count saturates")
+	var restored := FighterSelector.new()
+	check(restored.restore(selector.snapshot()) and restored.snapshot() == selector.snapshot(), "fighter selection weights and counts persist")
+	var invalid := selector.snapshot()
+	var bad_weights: PackedFloat32Array = invalid["weights"]
+	bad_weights[0] = INF
+	invalid["weights"] = bad_weights
+	check(not restored.restore(invalid), "invalid neural weights rejected")
+	_check_fighter_selection_checkpoint(selector)
+
+func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
+	var directory := OS.get_user_data_dir().path_join("neat_selector_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	check(DirAccess.make_dir_recursive_absolute(directory) == OK, "fighter selector fixture directory")
+	var previous_path := directory.path_join(Opponent.PREVIOUS_SAVE_NAME)
+	var old := Population.new(47)
+	old.generation = 10
+	old.cursor = 3
+	var file := FileAccess.open(previous_path, FileAccess.WRITE)
+	if file == null:
+		check(false, "previous brain fixture")
+		return
+	file.store_var({"version": 2, "engine": old.snapshot()}, false)
+	file.close()
+	var bytes := FileAccess.get_file_as_bytes(previous_path)
+	var agent := Opponent.new(true, 5, false)
+	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
+	agent.persistent = true
+	agent._load()
+	check(agent.persistent and agent.engine.snapshot() == old.snapshot(), "revision seven combat brain loaded intact")
+	agent.fighter_selector = selector
+	agent._save()
+	check(FileAccess.get_file_as_bytes(previous_path) == bytes, "revision seven brain bytes unchanged")
+	var loaded := Opponent.new(true, 8, false)
+	loaded.save_path = agent.save_path
+	loaded.persistent = true
+	loaded._load()
+	check(loaded.persistent and loaded.fighter_selector.snapshot() == selector.snapshot() and loaded.engine.snapshot() == old.snapshot(), "fighter selector and combat brain resume together")
+	DirAccess.remove_absolute(agent.save_path)
+	DirAccess.remove_absolute(previous_path)
 	DirAccess.remove_absolute(directory)

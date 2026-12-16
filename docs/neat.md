@@ -43,7 +43,7 @@ godot --path remake -- --neat-arcade
 
 ### Autonomous Arcade
 
-The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run spends five seconds moving the highlight between random unlocked fighters (all available in this isolated training session). A final uniform draw across distinct fighters avoids the last confirmed fighter when possible. A win keeps the same fighter for the next stage; every loss automatically continues into a fresh five-second character roulette and retries the current ladder stage. There is no automatic retry limit. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently. Visible autoplay keeps simulating when its window loses focus, mutes the entire game mix until focus returns, and hides the statistics overlay by default (F3 or --stats can show it). Ordinary non-NEAT gameplay retains its existing focus behaviour.
+The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run spends five seconds moving the highlight between random unlocked fighters (all available in this isolated training session). A final uniform draw across distinct fighters avoids the last confirmed fighter when possible. Revision 8 treats the roulette fighter as provisional: once the CPU opponent is known at the VS screen, the learned fighter-selection head chooses the fighter for that match, including after wins and losses. Every loss still automatically continues into character select and retries the current ladder stage. There is no automatic retry limit. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently. Visible autoplay keeps simulating when its window loses focus, mutes the entire game mix until focus returns, and hides the statistics overlay by default (F3 or --stats can show it). Ordinary non-NEAT gameplay retains its existing focus behaviour.
 
 The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the version-2 population container, now with revision-3 evolution. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. The upgrade retains legacy node IDs, weights, historical markings and RNG; old fitness scores are invalidated once and the old champion is placed first for reevaluation. The generation counter and curriculum are retained. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
 
@@ -212,7 +212,7 @@ Connections may carry individual signed learning rates (±0.08); four-field lega
 
 The persistent 4×4×4 MAP-Elites archive retains the best observed fitness in aggression/defense/range cells and contributes additional breeding donors. Fitness across Arcade and VS is not strictly comparable. Peer reports carry frozen opponent ratings; the evaluated genome receives a one-sided Elo update (K=24, initial 1000), committed at generation end. Offspring ratings regress toward 1000. This is an approximate indicator rather than reciprocal tournament Elo. CPU matches do not update ratings.
 
-Headless VS schedules 21 VS character IDs (0–20; excludes Tekken Force-only enemies), rotates controlled sides and enables Mokujin's available style pool. Every genome receives the same three ordered character pairs per generation. All 420 ordered non-mirror pairs appear in 140 generations, with the checkpoint seed determining the starting offset; the next cycle reverses sides. This is population-wide coverage, not 420 matches per individual. Arcade roulette is unchanged. Revision 5 saves retain the frozen champion and inherited weights; training genomes are reevaluated with the new reward trait. The 240-input/31-output ABI and setup shortcuts remain unchanged.
+Headless VS schedules 21 VS character IDs (0–20; excludes Tekken Force-only enemies), rotates controlled sides and enables Mokujin's available style pool. Every genome receives the same three ordered character pairs per generation. All 420 ordered non-mirror pairs appear in 140 generations, with the checkpoint seed determining the starting offset; the next cycle reverses sides. This is population-wide coverage, not 420 matches per individual. The initial Arcade roulette is provisional under Revision 8; see the fighter-selection section below. Revision 5 saves retain the frozen champion and inherited weights; training genomes are reevaluated with the new reward trait. The 240-input/31-output ABI and setup shortcuts remain unchanged.
 
 Added smoke checks cover signed reward plasticity, isolation, modulation, tempo, Elo, MAP checkpoint persistence, schedule coverage and invalid learning rates. Actual match simulation and learning effectiveness require Godot and converted assets.
 
@@ -285,3 +285,44 @@ mutation inheritance, Pareto fronts, frozen curriculum, budget validation, revis
 resume and byte-for-byte legacy checkpoint preservation using isolated fixtures.
 Real match simulations and learning-strength benchmarks are still required to
 establish performance improvements.
+
+## Revision 8: lifelong opponent-aware fighter selection
+
+Visible and headless offline Arcade now use the same learned fighter-selection
+head. The initial five-second character roulette is only provisional because the
+original game creates the opponent ladder after character select. The trainer
+chooses the actual fighter once the opponent is known, before the VS portraits
+and fighters load. This applies to every stage and every retry. The original
+ladder order, CPU character, boss transformation and match progression remain
+intact. A mirror match changes only the learner's costume if necessary. The
+available candidates come from the real unlocked character-select grid.
+
+The selection head is a sparse online logistic neural unit with learned global,
+fighter, fighter/opponent pair, difficulty and fighter/difficulty weights. It is
+separate from, and shares persistence with, the existing evolving combat policy.
+The decision favors the highest predicted match outcome 80% of the time; 12%
+uniform exploration and 8% uncertainty-directed exploration remain active for
+the lifetime of training. Old Revision 7 matchup outcomes supply a weak prior,
+with decreasing influence as the new head gathers its own experience. Wins,
+draws and losses update the head after completed Arcade matches only; abandoned
+matches do not count. Ogre's two forms in one match are attributed to the
+opponent shown at the start of that match.
+
+The learning rate does not decay to zero and selection has no generation or
+match-count stopping condition. The bounded effective counts and weights
+permit adaptation when the shared combat brain changes. Predictions are
+estimates of observed outcomes rather than guarantees, and changing loot,
+difficulty and combat genomes can confound them. The competitive VS benchmark
+schedule remains unchanged.
+
+The new writable checkpoint is **neat_population_v8.dat** in the existing save
+directory. It stores the complete combat brain, selection weights, effective
+counts and the existing RNG state. First launch imports a valid v7 checkpoint
+read-only, falling back to v2 only if no v7 checkpoint files exist. Unreadable
+newer files stop persistent training rather than silently restarting from an
+older generation. All pre-upgrade checkpoint files, including backups, remain
+untouched. The existing Setup.bat and shortcuts work without a new installer.
+
+Smoke tests cover distinct enemy counters, continuous exploration, learning
+reversal after sample-count saturation, invalid weight rejection, persistence,
+and byte-for-byte preservation of the previous checkpoint.

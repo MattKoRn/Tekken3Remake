@@ -16,6 +16,8 @@ var _live := false
 var _was_fight := false
 var _last_load := -1
 var _last_pick := -1
+var _roster := PackedInt32Array()
+var _vs_pick_done := false
 var _level := 0
 var _group := 0
 const WATCHDOG_WARN_STEPS := 18000
@@ -122,6 +124,39 @@ func _choose_cell(g: GameFlow, excluded_key: int) -> int:
 		keys.append(g.select.cell_key(i))
 	return pick_cell(keys, excluded_key, rng)
 
+## Capture the real selectable roster, including unlocks and excluding empty cells.
+func _remember_roster(g: GameFlow) -> void:
+	_roster.clear()
+	for i in CharacterSelect.CELL_COUNT:
+		var key := g.select.cell_key(i)
+		if key >= 0 and key < CharacterSelect.NO_CELL and not _roster.has(key):
+			_roster.append(key)
+
+## VS substate zero precedes portrait setup and fighter loading. The original
+## ladder has now revealed the real CPU; its characters/order are not regenerated.
+func _pick_for_enemy(g: GameFlow) -> void:
+	if _vs_pick_done or g.region.human_count != 1 or g.region.human_index != agent.side or _roster.is_empty():
+		return
+	_vs_pick_done = true
+	var own := agent.side
+	var enemy := g.globals.player_char[1 - own]
+	var params := com_parameters(agent.arcade_difficulty, g.region.fight_index)
+	var d := float(params.x * 10 + params.y) / 29.0
+	var chosen := agent.choose_arcade_fighter(_roster, enemy, d)
+	if chosen < 0:
+		return
+	var old := g.globals.player_char[own]
+	if old != chosen:
+		g.globals.player_char[own] = chosen
+		g.globals.player_costume[own] = 0
+	# Preserve the CPU's assigned character and costume; change only ours in a mirror.
+	if chosen == enemy and g.globals.player_costume[own] == g.globals.player_costume[1 - own]:
+		g.globals.player_costume[own] = Opponents.costume_after_clash(g.globals.player_costume[own])
+	g.globals.player_keep[own] = 1
+	_last_pick = chosen
+	var estimate := agent.fighter_selector.predict(chosen, enemy, d, agent.engine.matchup_stats)
+	Log.info("NEAT Arcade: matchup pick %d vs %d | predicted outcome %.1f%% | observations %d" % [chosen, enemy, estimate * 100.0, agent.fighter_selector.experience(chosen, enemy, d)])
+
 func _highlight(g: GameFlow, cell: int) -> void:
 	if cell < 0:
 		return
@@ -153,6 +188,8 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 	loot.heartbeat()
 	_pulse_frame += 1
 	_was_fight = false
+	if g.state != GameFlow.State.VS:
+		_vs_pick_done = false
 	# Human intervention can pause/resume an active match; never let player 2 join.
 	if g.state == GameFlow.State.FIGHT and g.sub == MatchFlow.Sub.FIGHT and (g.pause_menu_open() or g.fight.paused_player != 0):
 		return PackedInt32Array([physical[0], 0])
@@ -185,16 +222,20 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 							_highlight(g, _selection)
 						_selection_frames += 1
 					else:
-						_selection = _choose_cell(g, _last_pick)
+						_remember_roster(g)
+						_selection = _choose_cell(g, -1)
 						if _selection >= 0:
 							_highlight(g, _selection)
 							_last_pick = g.select.cell_key(_selection)
-							Log.info("NEAT Arcade: selected fighter id %d after five-second roulette" % _last_pick)
+							Log.info("NEAT Arcade: provisional menu fighter %d; final pick follows once opponent is known" % _last_pick)
 							word = PadState.SQUARE
 				else:
 					word = _pulse(PadState.START)
 			elif g.sub == 0:
 				_reset_selection()
+		GameFlow.State.VS:
+			if g.region.mode == GameMode.ARCADE and g.sub == 0:
+				_pick_for_enemy(g)
 		GameFlow.State.FIGHT:
 			if g.region.mode != GameMode.ARCADE:
 				word = _pulse(PadState.START)
