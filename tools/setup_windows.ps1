@@ -329,7 +329,7 @@ function Write-SetupKey([string]$Path, [string]$Key) {
     try {
         [IO.File]::WriteAllText($tempKey, $Key, [Text.Encoding]::ASCII)
         if ([IO.File]::Exists($Path)) {
-            [IO.File]::Replace($tempKey, $Path, $null)
+            [IO.File]::Replace($tempKey, $Path, [NullString]::Value)
         } else {
             [IO.File]::Move($tempKey, $Path)
         }
@@ -371,6 +371,46 @@ function Show-NeatScriptChecks([string]$Executable, [string]$ProjectPath) {
         }
     }
     if ($failures -eq 0) { Write-Host 'Individual parser checks passed; review the original failing runtime log.' }
+}
+
+function Remove-OldSetupLogs([string]$Directory, [string]$Phase = '', [int]$Keep = 2, [string]$PreserveRun = '', [switch]$CollapseChecks) {
+    if ($Keep -lt 0 -or -not (Test-Path -LiteralPath $Directory -PathType Container)) { return }
+    $buckets = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $Directory -File -ErrorAction SilentlyContinue)) {
+        if (-not ($file.Name -match '^(?<phase>.+)-(?<id>[0-9a-f]{32})\.(?:godot|stdout|stderr)\.log$')) { continue }
+        $filePhase = $Matches['phase']
+        $runKey = $filePhase + '-' + $Matches['id']
+        if ($Phase -and $filePhase -ne $Phase) { continue }
+        $bucketKey = if ($CollapseChecks -and $filePhase.StartsWith('check-')) { 'check' } else { $filePhase }
+        if (-not $buckets.ContainsKey($bucketKey)) { $buckets[$bucketKey] = @{} }
+        $runs = $buckets[$bucketKey]
+        if (-not $runs.ContainsKey($runKey)) {
+            $runs[$runKey] = @{ Key = $runKey; Files = New-Object 'System.Collections.Generic.List[IO.FileInfo]'; Latest = [datetime]::MinValue }
+        }
+        $runs[$runKey].Files.Add($file)
+        if ($file.LastWriteTimeUtc -gt $runs[$runKey].Latest) { $runs[$runKey].Latest = $file.LastWriteTimeUtc }
+    }
+    foreach ($bucketKey in $buckets.Keys) {
+        $runs = $buckets[$bucketKey]
+        $ordered = @($runs.Values | Sort-Object @{ Expression = { $_.Latest }; Descending = $true }, @{ Expression = { $_.Key }; Descending = $true })
+        $kept = 0
+        $retained = @{}
+        if ($PreserveRun -and $runs.ContainsKey($PreserveRun) -and $kept -lt $Keep) {
+            $retained[$PreserveRun] = $true
+            $kept++
+        }
+        foreach ($entry in $ordered) {
+            if ($retained.ContainsKey($entry.Key)) { continue }
+            if ($kept -lt $Keep) {
+                $retained[$entry.Key] = $true
+                $kept++
+                continue
+            }
+            foreach ($item in $entry.Files) {
+                try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch {}
+            }
+        }
+    }
 }
 
 function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$Phase, [string]$Arguments) {
@@ -417,6 +457,7 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
         if ($process) { $process.Dispose() }
         Set-Content -LiteralPath $stdoutLog -Value $output -Encoding UTF8
         Set-Content -LiteralPath $stderrLog -Value $errors -Encoding UTF8
+        Remove-OldSetupLogs $logDir $Phase 2 ([IO.Path]::GetFileName($prefix))
     }
     $engineText = ''
     if (Test-Path -LiteralPath $engineLog -PathType Leaf) {
@@ -501,6 +542,39 @@ if ($SelfTest) {
         Remove-Item -LiteralPath (Join-Path $fakeCache 'global_script_class_cache.cfg')
         if (Test-ImportCurrent $fakeProject $inputs) { throw 'Missing cache accepted' }
         if (Test-ConvertedAssets (Join-Path $fakeProject 'imported') 4) { throw 'Missing conversion accepted' }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+    }
+    # Log retention regression fixture: keep latest + 1 backup per phase.
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('tekken-log-test-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $temp -Force | Out-Null
+        $baseTime = (Get-Date).AddMinutes(-10)
+        $specs = @(
+            @{ Run = 'smoke-00000000000000000000000000000001'; Offset = 1 },
+            @{ Run = 'smoke-00000000000000000000000000000002'; Offset = 2 },
+            @{ Run = 'smoke-00000000000000000000000000000003'; Offset = 3 },
+            @{ Run = 'check-a-00000000000000000000000000000001'; Offset = 4 },
+            @{ Run = 'check-b-00000000000000000000000000000002'; Offset = 5 },
+            @{ Run = 'check-c-00000000000000000000000000000003'; Offset = 6 }
+        )
+        foreach ($spec in $specs) {
+            foreach ($stream in @('godot','stdout','stderr')) {
+                $p = Join-Path $temp ($spec.Run + '.' + $stream + '.log')
+                Set-Content -LiteralPath $p -Value 'fixture'
+                (Get-Item -LiteralPath $p).LastWriteTimeUtc = $baseTime.AddSeconds($spec.Offset)
+            }
+        }
+        Remove-OldSetupLogs $temp 'smoke' 2 'smoke-00000000000000000000000000000003'
+        $smokeLeft = @(Get-ChildItem -LiteralPath $temp -File -Filter 'smoke-*.log')
+        if ($smokeLeft.Count -ne 6 -or (Test-Path -LiteralPath (Join-Path $temp 'smoke-00000000000000000000000000000001.godot.log'))) {
+            throw 'Per-phase setup log retention regression'
+        }
+        Remove-OldSetupLogs $temp '' 2 '' -CollapseChecks
+        $checkLeft = @(Get-ChildItem -LiteralPath $temp -File -Filter 'check-*.log')
+        if ($checkLeft.Count -ne 6 -or (Test-Path -LiteralPath (Join-Path $temp 'check-a-00000000000000000000000000000001.godot.log'))) {
+            throw 'Collapsed check setup log retention regression'
+        }
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
     }
@@ -644,6 +718,7 @@ try {
             }
         }
     }
+    Remove-OldSetupLogs (Join-Path $root '.tools\setup-logs') '' 2 '' -CollapseChecks
     Write-Host 'Setup complete. Arcade, Headless, Competitive, Stop Training and Checkpoint Recovery shortcuts refreshed (no runtime terminal).'
     if (-not $NoLaunch) {
         Write-Host 'Starting autonomous NEAT Arcade with hidden supervisor...'

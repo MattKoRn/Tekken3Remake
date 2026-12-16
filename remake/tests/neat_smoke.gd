@@ -729,14 +729,21 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 	loaded._load()
 	check(loaded.persistent and loaded.fighter_selector.snapshot() == selector.snapshot() and loaded.engine.snapshot() == old.snapshot(), "fighter selector and combat brain resume together")
 	var original_digest := FileAccess.get_sha256(agent.save_path)
+	agent.engine.generation = 11
 	agent._save()
-	var backups: Array[String] = []
-	for name in DirAccess.get_files_at(directory):
-		if name.begins_with(Opponent.ACTIVE_SAVE_NAME + ".backup-"):
-			backups.append(directory.path_join(name))
-	check(backups.size() == 1 and agent.persistent, "second save creates unique archival backup")
+	var backups := Opponent._archive_paths(agent.save_path)
+	check(backups.size() == 1 and agent.persistent, "second save creates archival backup")
 	if backups.size() == 1:
 		check(FileAccess.get_sha256(backups[0]) == original_digest, "backup preserves previous checkpoint bytes")
+	var second_digest := FileAccess.get_sha256(agent.save_path)
+	var second_snapshot := agent.engine.snapshot()
+	agent.engine.generation = 12
+	agent._save()
+	backups = Opponent._archive_paths(agent.save_path)
+	check(backups.size() == 1 and agent.persistent, "third save retains only one latest backup")
+	if backups.size() == 1:
+		check(FileAccess.get_sha256(backups[0]) == second_digest, "retained backup matches immediately preceding checkpoint")
+	check(FileAccess.get_file_as_bytes(previous_path) == bytes, "backup pruning leaves prior revision brain untouched")
 	var pending_path := agent.save_path + ".tmp"
 	var pending := FileAccess.open(pending_path, FileAccess.WRITE)
 	if pending != null:
@@ -744,7 +751,7 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 		pending.close()
 		var current_digest := FileAccess.get_sha256(agent.save_path)
 		agent._save()
-		check(not agent.persistent and FileAccess.get_file_as_string(pending_path) == "unreviewed fixture" and FileAccess.get_sha256(agent.save_path) == current_digest, "unreviewed pending checkpoint prevents overwrite")
+		check(not agent.persistent and FileAccess.get_file_as_string(pending_path) == "unreviewed fixture" and FileAccess.get_sha256(agent.save_path) == current_digest and Opponent._archive_paths(agent.save_path).size() == 1, "unreviewed pending checkpoint prevents overwrite and preserves backup")
 		DirAccess.remove_absolute(pending_path)
 	else:
 		check(false, "pending fixture creation")
@@ -754,7 +761,7 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 		recovered.save_path = agent.save_path
 		recovered.persistent = true
 		recovered._load()
-		check(not recovered.persistent and recovered.engine.snapshot() == old.snapshot(), "missing active checkpoint recovers backup read-only")
+		check(not recovered.persistent and recovered.engine.snapshot() == second_snapshot, "missing active checkpoint recovers latest backup read-only")
 	for backup in backups:
 		DirAccess.remove_absolute(backup)
 	DirAccess.remove_absolute(previous_path)

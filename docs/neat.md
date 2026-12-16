@@ -31,7 +31,7 @@ they share the same active checkpoint. Running Setup.bat again refreshes shortcu
 
 ## Setup troubleshooting
 
-Setup launches the actual Godot executable directly for imports and smoke tests, using a compatibility renderer and the project working directory. Version detection, imports and headless launching use the real engine, bypassing broken Windows console wrappers (including CreateProcess error 193). The shortcuts use Windows Script Host to start a hidden PowerShell supervisor. Engine logs and launcher transcripts are retained in Documents/Tekken3/neat_logs. Complete engine, stdout and stderr logs are retained in `.tools/setup-logs/`; the installer prints their paths. It does not mark a failed import or smoke test as successful. Existing converted game data is retained when import fails.
+Setup launches the actual Godot executable directly for imports and smoke tests, using a compatibility renderer and the project working directory. Version detection, imports and headless launching use the real engine, bypassing broken Windows console wrappers (including CreateProcess error 193). The shortcuts use Windows Script Host to start a hidden PowerShell supervisor. Engine logs and launcher transcripts are retained in Documents/Tekken3/neat_logs (keeping the latest log and one backup per stream). Engine, stdout and stderr setup logs are retained in `.tools/setup-logs/` (keeping the latest run and one backup per phase); the installer prints their paths. It does not mark a failed import or smoke test as successful. Existing converted game data is retained when import fails.
 
 ## Manual launch
 
@@ -453,13 +453,15 @@ cases must be run in Godot; run `Setup.bat -NoLaunch` locally before starting tr
 
 No checkpoint format change is required. Existing v11 active checkpoints remain in place
 and every normal save archives and SHA-256 verifies the previous active contents before
-replacement. If both active and pending files decode, a pending checkpoint is selected
+replacement. After the new active checkpoint is renamed into place, older v11 backups
+beyond the single most recent backup are pruned (pre-upgrade legacy brain revisions remain
+untouched). If both active and pending files decode, a pending checkpoint is selected
 read-only when its generation, genome cursor, pending trial count and Arcade match count
 are at least as advanced (in that priority order). Both files remain untouched. Older or
 invalid pending data does not supersede valid active progress. Invalid scalar metadata
 is rejected before restoring the engine. Competitive training stops on unsafe persistence
-at startup or after a report, rather than continuing unsaved. No automatic promotion,
-reset or backup pruning occurs.
+at startup or after a report, rather than continuing unsaved. No automatic promotion or
+reset occurs, and backups are never pruned when a save fails.
 
 Training shaping removes survival bonuses for zero-damage matches and caps penalties
 for retreat while free to act and not leading. A new move-frame cycle identifies same-slot

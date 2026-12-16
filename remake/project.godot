@@ -26,6 +26,7 @@ Net="*res://platform/net/net_play.gd"
 
 [debug]
 
+file_logging/max_log_files=2
 gdscript/warnings/untyped_declaration=2
 gdscript/warnings/unsafe_property_access=2
 gdscript/warnings/unsafe_method_access=2

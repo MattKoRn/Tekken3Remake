@@ -15,6 +15,7 @@ const V8_SAVE_NAME := "neat_population_v8.dat"
 const V9_SAVE_NAME := "neat_population_v9.dat"
 const PREVIOUS_SAVE_NAME := "neat_population_v10.dat"
 const ACTIVE_SAVE_NAME := "neat_population_v11.dat"
+const MAX_BACKUPS := 1
 # Distinct from a legacy store_var length (bounded below 64 MiB).
 const CHECKPOINT_MAGIC_V10 := 0x5441454E
 const CHECKPOINT_MAGIC := 0x3141454E
@@ -1001,8 +1002,10 @@ func _save() -> void:
 		Log.error("NEAT: checkpoint write failed; pending and existing files retained")
 		return
 	var path := ProjectSettings.globalize_path(save_path)
-	var backup := ProjectSettings.globalize_path(save_path + ".backup-%d-%d-%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id(), Time.get_ticks_usec()])
+	var backup_path := save_path + ".backup-%d-%d-%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id(), Time.get_ticks_usec()]
+	var backup := ProjectSettings.globalize_path(backup_path)
 	var pending := ProjectSettings.globalize_path(temp)
+	var created_backup := ""
 	if not _checkpoint_valid(temp):
 		persistent = false
 		Log.error("NEAT: pending checkpoint failed validation; all files retained")
@@ -1015,6 +1018,7 @@ func _save() -> void:
 				persistent = false
 				Log.warning("NEAT: checkpoint backup failed; keeping primary and pending files")
 				return
+			created_backup = backup_path.get_file()
 		else:
 			persistent = false
 			Log.error("NEAT: invalid active checkpoint retained; saving disabled")
@@ -1024,6 +1028,7 @@ func _save() -> void:
 		Log.warning("NEAT: checkpoint rename failed; backup and pending files retained")
 	else:
 		loaded_checkpoint_path = save_path
+		_prune_backups(save_path, created_backup, MAX_BACKUPS)
 
 
 ## Validate a serialized checkpoint without mutating the live engine or selector.
@@ -1085,13 +1090,58 @@ static func _decode_checkpoint(path: String) -> Variant:
 		return null
 	return bytes_to_var(decoded)
 
+static func _backup_timestamp(path: String, prefix: String) -> PackedInt64Array:
+	var name := path.get_file()
+	if name.begins_with(prefix):
+		var parts := name.trim_prefix(prefix).split("-")
+		if parts.size() == 3 and parts[0].is_valid_int() and parts[1].is_valid_int() and parts[2].is_valid_int():
+			return PackedInt64Array([parts[0].to_int(), parts[2].to_int(), parts[1].to_int()])
+	return PackedInt64Array()
+
 static func _archive_paths(path: String) -> Array[String]:
 	var backups: Array[String] = []
-	for name in DirAccess.get_files_at(path.get_base_dir()):
-		if name.begins_with(path.get_file() + ".backup-"):
-			backups.append(path.get_base_dir().path_join(name))
+	var directory := path.get_base_dir()
+	if not DirAccess.dir_exists_absolute(directory):
+		return backups
+	var prefix := path.get_file() + ".backup-"
+	for name: String in DirAccess.get_files_at(directory):
+		if name.begins_with(prefix):
+			backups.append(directory.path_join(name))
 	backups.sort_custom(func(a: String, b: String) -> bool:
 		var left := FileAccess.get_modified_time(a)
 		var right := FileAccess.get_modified_time(b)
-		return a > b if left == right else left > right)
+		if left != right:
+			return left > right
+		var left_key := _backup_timestamp(a, prefix)
+		var right_key := _backup_timestamp(b, prefix)
+		if left_key.size() == 3 and right_key.size() == 3:
+			for i in 3:
+				if left_key[i] != right_key[i]:
+					return left_key[i] > right_key[i]
+		return a > b)
 	return backups
+
+static func _prune_backups(path: String, keep_name: String = "", limit: int = MAX_BACKUPS) -> void:
+	if limit < 0 or not FileAccess.file_exists(path):
+		return
+	var backups := _archive_paths(path)
+	if backups.size() <= limit:
+		return
+	var kept := 0
+	var retained: Dictionary = {}
+	if not keep_name.is_empty() and limit > 0:
+		for backup: String in backups:
+			if backup.get_file() == keep_name:
+				retained[backup] = true
+				kept += 1
+				break
+	for backup: String in backups:
+		if retained.has(backup):
+			continue
+		if kept < limit:
+			retained[backup] = true
+			kept += 1
+			continue
+		var target := ProjectSettings.globalize_path(backup)
+		if DirAccess.remove_absolute(target) != OK:
+			Log.warning("NEAT: could not remove old checkpoint backup: " + backup)

@@ -296,7 +296,7 @@ or phase progress resets dwell, while ordinary combat retains the 20-minute
 watchdog. Only bounded diagnostic state is kept. Both Arcade modes restart after abnormal runtime exits, with backoff and a stop
 after five consecutive short failures or eleven automatic restarts per launcher
 session. Graphical watchdog shutdown uses a nonzero exit code; unsafe persistence
-uses exit 2 in both modes, stopping immediately. Normal exits stop. All refreshed runtime shortcuts hide the supervisor terminal; use the Stop Training shortcut for a graceful stop. Logs and launcher transcripts are under neat_logs. The launcher does not delete, restore or rewrite brain files.
+uses exit 2 in both modes, stopping immediately. Normal exits stop. All refreshed runtime shortcuts hide the supervisor terminal; use the Stop Training shortcut for a graceful stop. Logs and launcher transcripts are under neat_logs (keeping only the latest log and one backup per stream). The launcher does not delete, restore or rewrite brain files.
 
 ## Smoke test
 

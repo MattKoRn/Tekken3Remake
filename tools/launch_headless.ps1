@@ -17,11 +17,46 @@ $sessionLock = $null
 $stopFile = $null
 $ownsControl = $false
 $transcribing = $false
+$token = $null
 function Show-Notice([string]$Message, [int]$Icon = 64) {
     try {
         $shell = New-Object -ComObject WScript.Shell
         [void]$shell.Popup($Message, 0, 'Tekken 3 NEAT', $Icon)
     } catch { Write-Warning $Message }
+}
+# Retain only the latest log and one backup per log stream.
+function Remove-OldLogs([string]$Directory, [string]$Pattern, [int]$Keep = 2, [string[]]$Preserve = @()) {
+    if ($Keep -lt 0 -or -not (Test-Path -LiteralPath $Directory -PathType Container)) { return }
+    $groups = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $Directory -File -ErrorAction SilentlyContinue)) {
+        if (-not ($file.Name -match $Pattern)) { continue }
+        $key = if ($Matches.ContainsKey('group') -and $Matches['group']) { $Matches['group'] } else { $file.Name }
+        if (-not $groups.ContainsKey($key)) {
+            $groups[$key] = @{ Key = $key; Files = New-Object 'System.Collections.Generic.List[IO.FileInfo]'; Latest = [datetime]::MinValue }
+        }
+        $groups[$key].Files.Add($file)
+        if ($file.LastWriteTimeUtc -gt $groups[$key].Latest) { $groups[$key].Latest = $file.LastWriteTimeUtc }
+    }
+    $ordered = @($groups.Values | Sort-Object @{ Expression = { $_.Latest }; Descending = $true }, @{ Expression = { $_.Key }; Descending = $true })
+    $kept = 0
+    $retained = @{}
+    foreach ($pin in $Preserve) {
+        if ($pin -and $groups.ContainsKey($pin) -and -not $retained.ContainsKey($pin) -and $kept -lt $Keep) {
+            $retained[$pin] = $true
+            $kept++
+        }
+    }
+    foreach ($entry in $ordered) {
+        if ($retained.ContainsKey($entry.Key)) { continue }
+        if ($kept -lt $Keep) {
+            $retained[$entry.Key] = $true
+            $kept++
+            continue
+        }
+        foreach ($item in $entry.Files) {
+            try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch {}
+        }
+    }
 }
 try {
     Set-Location -LiteralPath $Project
@@ -95,6 +130,7 @@ try {
     $healthText = $healthOutput -join [Environment]::NewLine
     $outputLog = $healthLog + '.output.log'
     [IO.File]::WriteAllText($outputLog, $healthText)
+    Remove-OldLogs $logFolder '^(?<group>checkpoint-health-[0-9a-f]{32})\.log(?:\.output\.log)?$' 2 @([IO.Path]::GetFileNameWithoutExtension($healthLog))
     $healthOK = ($healthCode -eq 0 -and $healthText -match 'NEAT_HEALTH_OK:' -and $healthText -notmatch 'SCRIPT ERROR:|Parse Error:|Compile Error:')
     if ($Recovery -or -not $healthOK) {
         $report = if (Test-Path -LiteralPath $healthLog -PathType Leaf) { $healthLog } else { $outputLog }
@@ -107,6 +143,7 @@ try {
     $stopFile = Join-Path $logFolder ('stop-' + $token + '.request')
     [IO.File]::WriteAllText($controlPath, $token)
     $ownsControl = $true
+    Remove-OldLogs $logFolder '^launcher-[0-9a-f]{32}\.log$' 1
     try {
         Start-Transcript -LiteralPath (Join-Path $logFolder ('launcher-' + $token + '.log')) -Force | Out-Null
         $transcribing = $true
@@ -121,6 +158,7 @@ try {
     Write-Host 'One session per save folder. Close the game or use Stop Training; completed matches are saved normally.'
     do {
         if (Test-Path -LiteralPath $stopFile -PathType Leaf) { $code = 0; break }
+        Remove-OldLogs $logFolder '^neat-\d{8}-\d{6}-\d{3}\.log$' 1
         $log = Join-Path $logFolder ('neat-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.log')
         $arguments = if ($Graphical) {
             @('--path', '.', '--log-file', $log, '--', '--neat-arcade', "--neat-save-dir=$SaveFolder", "--neat-stop-file=$stopFile")
@@ -135,6 +173,7 @@ try {
         & $Godot @arguments 2>&1 | ForEach-Object { Write-Host $_ }
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
+        Remove-OldLogs $logFolder '^neat-\d{8}-\d{6}-\d{3}\.log$' 2 @([IO.Path]::GetFileName($log))
         # Godot may return zero despite fatal GDScript load errors.
         if (Test-Path -LiteralPath $log -PathType Leaf) {
             $fatal = Select-String -LiteralPath $log -Pattern 'SCRIPT ERROR:.*Parse Error|Parse Error:|Compile Error:|Failed to load script|Failed to compile' -Quiet
@@ -174,6 +213,9 @@ try {
     exit 1
 } finally {
     if ($transcribing) { try { Stop-Transcript | Out-Null } catch {} }
+    if ($null -ne $token) {
+        Remove-OldLogs $logFolder '^launcher-[0-9a-f]{32}\.log$' 2 @('launcher-' + $token + '.log')
+    }
     if ($ownsControl) {
         Remove-Item -LiteralPath $controlPath -Force -ErrorAction SilentlyContinue
         if ($null -ne $stopFile) { Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue }
