@@ -841,6 +841,9 @@ func _check_balance_events() -> void:
 	check(is_equal_approx(passive.match_fitness(fight), -8.0), "zero damage survival farming removed")
 	passive._retreat_credit_frames = 10000
 	check(is_equal_approx(passive.match_fitness(fight), -13.0), "retreat shaping is bounded")
+	check(Opponent.moving_away(Vector2i.ZERO, Vector2i(-20, 0), Vector2i(100, 0)), "actual retreat detected")
+	check(not Opponent.moving_away(Vector2i.ZERO, Vector2i(20, 0), Vector2i(100, 0)), "approach not labelled retreat")
+	check(not Opponent.moving_away(Vector2i.ZERO, Vector2i(0, 20), Vector2i(100, 0)), "perpendicular movement not labelled retreat")
 	var ranges: Dictionary = {}
 	var key := Vector2i(3, 20)
 	Opponent.remember_reach(ranges, key, 1200)

@@ -127,6 +127,7 @@ var _finished_match := false
 var _old_self_frame := 0
 var _old_enemy_frame := 0
 var _old_self_position := Vector2i.ZERO
+var _old_enemy_position := Vector2i.ZERO
 var _retreat_credit_frames := 0
 var _survival_credit := 0.0
 var profile_enabled := false
@@ -303,6 +304,7 @@ func _reset_policy() -> void:
 	_old_self_frame = 0
 	_old_enemy_frame = 0
 	_old_self_position = Vector2i.ZERO
+	_old_enemy_position = Vector2i.ZERO
 	_old_enemy_reaction = false
 	_last_frame_distance = -1
 	_frame_delta = 0.0
@@ -386,6 +388,7 @@ func pad(f: FightState) -> int:
 	_old_self_slot = self_f.cur_slot
 	_old_self_frame = self_f.move_frame
 	_old_self_position = Vector2i(self_f.pos_x, self_f.pos_z)
+	_old_enemy_position = Vector2i(enemy.pos_x, enemy.pos_z)
 	_old_enemy_reaction = enemy.in_reaction != 0
 	# Causal rolling observations update every active frame, including during macros.
 	_enemy_attack_rate = lerpf(_enemy_attack_rate, 1.0 if _old_enemy_attack else 0.0, 0.06)
@@ -651,12 +654,17 @@ func observe(f: FightState) -> void:
 		_survival_credit += credit
 		score += credit
 	# Only actual retreat while free to act and not facing an attack counts.
-	if free_to_act and not _old_enemy_attack and dealt == 0.0 and taken == 0.0 and _old_health <= _old_enemy and f.fighter_distance > _old_dist + 8 and Vector2i(me.pos_x, me.pos_z) != _old_self_position:
+	if free_to_act and not _old_enemy_attack and dealt == 0.0 and taken == 0.0 and _old_health <= _old_enemy and f.fighter_distance > _old_dist + 8 and moving_away(_old_self_position, Vector2i(me.pos_x, me.pos_z), _old_enemy_position):
 		_retreat_credit_frames += 1
 
 ## Per-motion-bank and move-slot observed startup range. Unknown moves retain
 ## the previous conservative threshold. Two clean hits are needed before using
 ## the estimate, and a generous margin avoids penalising legitimate lunges.
+static func moving_away(before: Vector2i, after: Vector2i, opponent_position: Vector2i) -> bool:
+	var direction := Vector2(before) - Vector2(opponent_position)
+	var displacement := Vector2(after) - Vector2(before)
+	return direction.dot(displacement) > 0.0
+
 static func reach_limit(samples: Dictionary, key: Vector2i) -> int:
 	var entry: Vector2i = samples.get(key, Vector2i.ZERO)
 	if entry.x < 2:
@@ -812,9 +820,7 @@ func _load() -> void:
 			persistent = false
 			# Prefer a valid pending checkpoint only if it is not behind the
 			# active population. Both originals remain untouched.
-			var active_progress := _progress_key()
-			if _read(save_path + ".tmp") and not progress_at_least(_progress_key(), active_progress):
-				_read(save_path)
+			_consider_pending(save_path)
 			Log.warning("NEAT: pending checkpoint retained; saving disabled until manually reviewed")
 		return
 	for suffix: String in [".tmp", ".bak"]:
@@ -845,6 +851,8 @@ func _load() -> void:
 				if _read(source):
 					if suffix != "" or FileAccess.file_exists(previous + ".tmp"):
 						persistent = false
+						if suffix == "":
+							_consider_pending(previous)
 						Log.warning("NEAT: prior checkpoint recovery requires review; saving disabled")
 					Log.info("NEAT: prior brain imported read-only from " + source)
 					return
@@ -867,6 +875,8 @@ func _load() -> void:
 			if _read(source):
 				if suffix != "" or FileAccess.file_exists(legacy + ".tmp"):
 					persistent = false
+					if suffix == "":
+						_consider_pending(legacy)
 					Log.warning("NEAT: legacy recovery requires review; saving disabled")
 				Log.info("NEAT: legacy brain imported read-only from " + source)
 				return
@@ -874,6 +884,13 @@ func _load() -> void:
 	if found or FileAccess.file_exists(v1) or FileAccess.file_exists(v1 + ".bak") or FileAccess.file_exists(v1 + ".tmp"):
 		persistent = false
 		Log.error("NEAT: no compatible legacy checkpoint; saving disabled rather than replacing learned progress")
+
+## Caller has already loaded a valid primary and disabled persistence.
+func _consider_pending(primary: String) -> void:
+	var active_progress := _progress_key()
+	if _read(primary + ".tmp") and not progress_at_least(_progress_key(), active_progress):
+		if not _read(primary):
+			Log.error("NEAT: primary became unavailable during pending review; saving remains disabled")
 
 func _progress_key() -> Vector4i:
 	return Vector4i(engine.generation, engine.cursor, engine.pending_trials.size(), mini(arcade_matches, 2147483647))
