@@ -98,6 +98,7 @@ power up to +18%, gives up to 9% extra Legendary-floor chance, and grants 2–6
 salvage materials on victory. Easier bosses retain the base rewards. After 12–20 live wins without a drop improvement (depending on recent win rate
 and drought), or 80 active matches without an upgrade on the next victory,
 a pity roll targets the weakest slot and preserves its affixes, set and rarity.
+Equal-power catch-up and pity targets prefer lower rarity, then fewer affixes.
 At extreme floating-point magnitudes it uses a representable increment; if no
 finite increment is possible the pity remains due. Bosses are enhanced existing opponents.
 
@@ -158,7 +159,10 @@ Win odds are bounded at 15–85%; even very strong gear can lose. Each fight
 takes four times the observed active live fight duration, with an eight-minute
 minimum. Each loss consumes exactly five extra minutes before another offline
 fight can begin; losses give no loot or experience. An unfinished cooldown and
-fractional fight progress persist across claims. The existing fractional-win
+fractional fight progress persist across claims. Short absences with no completed
+fight or reward persist this progress without opening an empty report; existing
+unacknowledged reports are still updated, and loss-only claims remain visible.
+The existing fractional-win
 save key is retained as fractional fight progress; old saves default to no cooldown.
 Large absences use bounded batches whose worst-case fight and penalty times fit
 the remaining budget, then individual final fights. A claim uses its starting RPG level, XP multiplier and
@@ -192,7 +196,7 @@ approximation, not a frame-by-frame replay; no offline duration cap and no
 offline neural matches, generations or checkpoint writes. Offline boss and pity
 counts are separate from actual live victories. Reports include craft/fusion
 counts, reforge totals, gross credited materials, spending, net material change, pity and power
-change. Gross totals exclude materials lost to the bank cap; older reports keep
+change (a true multiplier, reciprocal for losses, or UNCHANGED). Gross totals exclude materials lost to the bank cap; older reports keep
 their net totals without inventing unavailable gross numbers; the graphical report stays open until Enter, Space or the Continue button is pressed. Training pauses while it is visible; closing the game leaves the unacknowledged report intact. Headless retains the report for the next graphical launch.
 
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects

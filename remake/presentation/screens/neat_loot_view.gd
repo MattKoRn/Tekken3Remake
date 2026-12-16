@@ -373,7 +373,7 @@ func _draw_report() -> void:
 	_metric("POWER BEFORE", Loot.format_power(before_power), 24, 90, 156)
 	_metric("POWER AFTER", Loot.format_power(after_power), 188, 90, 156, GOLD)
 	var power_gain := after_power - before_power
-	_label("Power change: " + ("+" if power_gain >= 0.0 else "-") + Loot.format_power(absf(power_gain)) + "X", 24, 128, 320, 16, 12, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label("Power change: " + Loot.power_change_text(before_power, after_power), 24, 128, 320, 16, 12, GOLD if power_gain > 0.0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	var earnings_heading := "EARNINGS"
 	if d.has("xp_before") and d.has("xp_after"):
 		earnings_heading += " / LV " + Loot.rpg_level_text(Value.number(d["xp_before"], -1.0)) + " TO " + Loot.rpg_level_text(Value.number(d["xp_after"], -1.0))

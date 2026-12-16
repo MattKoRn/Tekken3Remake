@@ -56,6 +56,8 @@ func _run() -> void:
 	# Equipment levels are derived from power; no item migration or ceiling.
 	check(Loot.item_level_text(0.0) == "1" and Loot.item_level_text(0.25) == "11", "item level tracks log power")
 	check(Loot.item_level_text(1000.0) == "40001" and Loot.item_level_text(1.0e300).length() > 0, "uncapped item levels format safely")
+	check(Loot.power_change_text(1.0, 1.0) == "UNCHANGED", "neutral offline power is not displayed as a gain")
+	check(Loot.power_change_text(0.0, Loot.log10(2.0)) == "2.00X" and Loot.power_change_text(Loot.log10(2.0), 0.0) == "1/2.00X", "offline power changes use true multiplicative ratios")
 	var signature := Loot.new(9301)
 	signature.quiet = true
 	var basic_mask := (1 << Loot.BASE_AFFIX_COUNT) - 1
@@ -253,6 +255,17 @@ func _run() -> void:
 		pity.gear_rarity[slot] = 6
 		pity.gear_bonus[slot] = 127
 		pity.gear_set[slot] = 0
+	var tie_pity := Loot.new(9043)
+	tie_pity.quiet = true
+	tie_pity.gear.fill(1.0)
+	tie_pity.gear_rarity.fill(3)
+	tie_pity.gear_rarity[4] = 2
+	tie_pity.gear_rarity[5] = 2
+	tie_pity.gear_bonus[4] = 1
+	check(tie_pity.weakest_slot() == 5 and tie_pity.slot_is_weaker(5, 4), "equal-power catchup favors lower tier and fewer affixes")
+	check(tie_pity.roll_drop(1.0, 2, true) and tie_pity.gear[5] > 1.0 and tie_pity.gear[0] == 1.0, "pity targets the weaker tied slot")
+	tie_pity.gear[0] = 0.5
+	check(tie_pity.weakest_slot() == 0, "actual power takes priority over rarity ties")
 	var before_pity := pity.gear[0]
 	check(pity.roll_drop(0.0, 2, true) and pity.gear[0] > before_pity and pity.gear_bonus[0] == 127 and pity.gear_set[0] == 0, "pity is representable and preserves max-tier metadata")
 	var small := Loot.new(45)
@@ -354,6 +367,16 @@ func _run() -> void:
 	var carry := Loot.new(52)
 	carry.quiet = true
 	carry.match_seconds = 120.0
+	var idle_report := Loot.new(9041)
+	idle_report.quiet = true
+	idle_report.merge_report(idle_report.offline(240))
+	check(idle_report.pending.is_empty() and is_equal_approx(idle_report.offline_win_carry, 0.5), "short restart saves partial progress without empty popup")
+	var idle_copy := Loot.new(9042)
+	check(idle_copy._restore(idle_report._snapshot()) and is_equal_approx(idle_copy.offline_win_carry, 0.5), "silent offline progress survives save roundtrip")
+	idle_copy.merge_report({"seconds": 480, "wins": 0, "losses": 1})
+	check(not idle_copy.pending.is_empty(), "loss-only offline results remain visible")
+	idle_copy.merge_report({"seconds": 15, "wins": 0, "losses": 0, "penalty_remaining": 285})
+	check(Value.integer(idle_copy.pending["seconds"], 0) == 495 and Value.integer(idle_copy.pending["losses"], 0) == 1 and Value.integer(idle_copy.pending["penalty_remaining"], 0) == 285, "short claim updates existing unacknowledged report")
 	var first := carry.offline_schedule(240, 1.0, 480)
 	var second := carry.offline_schedule(240, 1.0, 480)
 	check(Value.integer(first["wins"], -1) == 0 and Value.integer(second["wins"], -1) == 1 and is_zero_approx(carry.offline_win_carry), "fractional offline fight time carries")

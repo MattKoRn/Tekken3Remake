@@ -273,6 +273,17 @@ static func format_power(value: float) -> String:
 		mantissa /= 1000.0
 	return "%.2f%s" % [mantissa, suffix(group)]
 
+## A log-power difference is a ratio, not an additive signed multiplier.
+static func power_change_text(before: float, after: float) -> String:
+	var delta := after - before
+	if not is_finite(delta):
+		return "?"
+	if is_zero_approx(delta):
+		return "UNCHANGED"
+	if delta < 0.0:
+		return "1/" + format_power(-delta) + "X"
+	return format_power(delta) + "X"
+
 ## Derived from existing log-power; no new persisted item fields.
 static func item_level_text(power: float) -> String:
 	if not is_finite(power) or power < 0.0:
@@ -1077,10 +1088,19 @@ func automate() -> void:
 		auto_crafted = count_add(auto_crafted, 1)
 		budget_spends = mini(2, budget_spends + 1)
 
+## Raw power remains the main catch-up criterion. On an exact tie, help
+## the lower-rarity or less developed item rather than favoring slot order.
+func slot_is_weaker(candidate: int, current: int) -> bool:
+	if gear[candidate] != gear[current]:
+		return gear[candidate] < gear[current]
+	if gear_rarity[candidate] != gear_rarity[current]:
+		return gear_rarity[candidate] < gear_rarity[current]
+	return _bit_count(gear_bonus[candidate]) < _bit_count(gear_bonus[current])
+
 func weakest_slot() -> int:
 	var slot := 0
 	for i in range(1, SLOTS.size()):
-		if gear[i] < gear[slot]:
+		if slot_is_weaker(i, slot):
 			slot = i
 	return slot
 
@@ -1107,7 +1127,7 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false, 
 	var slot := weakest_slot() if guaranteed else rng.randi_range(0, SLOTS.size() - 1)
 	if not guaranteed and rng.randf() < catchup_chance(average):
 		var other := rng.randi_range(0, SLOTS.size() - 1)
-		if gear[other] < gear[slot]:
+		if slot_is_weaker(other, slot):
 			slot = other
 	var tier := maxi(minimum_tier, roll_rarity())
 	# Extra Rare-floor chance only during a live upgrade drought; base odds stay documented.
@@ -1553,6 +1573,12 @@ func offline(seconds: int) -> Dictionary:
 
 func merge_report(report: Dictionary) -> void:
 	if pending.is_empty():
+		# A short restart may advance fractional fight time or pay cooldown
+		# without completing an encounter. Persist that state, but do not
+		# interrupt training with an empty modal. Never discard an existing
+		# unacknowledged report, including reports with zero victories.
+		if Value.integer(report.get("wins", 0), 0) == 0 and Value.integer(report.get("losses", 0), 0) == 0 and Value.integer(report.get("drops", 0), 0) == 0 and Value.integer(report.get("crafts", 0), 0) == 0 and Value.integer(report.get("fusions", 0), 0) == 0 and Value.integer(report.get("reforges", 0), 0) == 0:
+			return
 		pending = report.duplicate(true)
 		return
 	if not pending.has("materials_earned") or not pending.has("materials_spent"):
