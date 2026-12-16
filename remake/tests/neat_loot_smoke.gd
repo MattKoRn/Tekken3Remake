@@ -655,6 +655,12 @@ func _run() -> void:
 	check(is_equal_approx(pity_adaptive.pity_progress(), 0.5), "pity progress includes completed matches without wins")
 	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT
 	check(pity_adaptive.pity_due() and pity_adaptive.pity_progress() == 1.0, "match drought pity due on next victory")
+	var pity_routes := Loot.new(9931)
+	pity_routes.dry_wins = pity_routes.pity_target()
+	check(pity_routes.pity_wins_due() and not pity_routes.pity_matches_due() and pity_routes.pity_due(), "win-only pity route independently ready")
+	pity_routes.dry_wins = 0
+	pity_routes.dry_matches = Loot.PITY_MATCH_LIMIT
+	check(not pity_routes.pity_wins_due() and pity_routes.pity_matches_due() and pity_routes.pity_due(), "match-only pity route independently ready")
 	pity_adaptive.record_result(false)
 	check(pity_adaptive.live_pity_rewards == 0 and pity_adaptive.live_wins == 0, "loss does not award pity")
 	var parity := Loot.new(104)
@@ -696,6 +702,12 @@ func _run() -> void:
 	set_test.quiet = true
 	set_test.gear_set[0] = 1
 	check(set_test.preferred_set(1) == 1 and set_test.preferred_set(0) == -1, "set goal excludes replaced piece")
+	var set_threshold := Loot.new(9930)
+	set_threshold.gear_set = PackedInt32Array([0, 0, 0, 0, 0, 0, 1, -1])
+	check(set_threshold.preferred_set(7) == 1, "one-piece threshold beats a larger set two pieces away")
+	set_threshold.gear_set = PackedInt32Array([0, 0, 0, 1, -1, -1, -1, -1])
+	check(set_threshold.preferred_set(7) == 0, "equally close thresholds favor the larger set")
+	check(set_threshold.preferred_set(0) == 1, "replacing a piece accounts for its removal before targeting")
 	var set_rolls := 0
 	var matching := 0
 	for i in 1000:

@@ -488,15 +488,19 @@ func preferred_set(slot: int) -> int:
 	if gear_set[slot] >= 0:
 		counts[gear_set[slot]] -= 1
 	var best := -1
-	var best_value := 0
+	var best_gap := SLOTS.size() + 1
+	var best_count := 0
 	for kind in counts.size():
 		var count := counts[kind]
 		if count == 0:
 			continue
 		var target := 2 if count < 2 else (4 if count < 4 else 8)
-		var value := 10 - (target - count) * 2 + count
-		if value > best_value:
-			best_value = value
+		var gap := target - count
+		# Complete a nearby threshold first; only favor the larger
+		# existing set when the distance to the next bonus is equal.
+		if gap < best_gap or (gap == best_gap and count > best_count):
+			best_gap = gap
+			best_count = count
 			best = kind
 	return best
 
@@ -729,8 +733,14 @@ func pity_target() -> int:
 	var pressure := roundi(clampf(0.5 - recent_win_rate, 0.0, 0.5) * 12.0)
 	return clampi(PITY_WINS - pressure - (2 if dry_matches >= 40 else 0), MIN_PITY_WINS, PITY_WINS)
 
+func pity_wins_due() -> bool:
+	return dry_wins >= pity_target()
+
+func pity_matches_due() -> bool:
+	return dry_matches >= PITY_MATCH_LIMIT
+
 func pity_due() -> bool:
-	return dry_wins >= pity_target() or dry_matches >= PITY_MATCH_LIMIT
+	return pity_wins_due() or pity_matches_due()
 
 ## Both drought routes can make the next victory eligible for pity.
 func pity_progress() -> float:
