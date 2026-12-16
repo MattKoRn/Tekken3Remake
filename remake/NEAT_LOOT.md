@@ -112,6 +112,9 @@ rarity index for +15% power (+25% at Divine), choosing marginal whole-build gain
 per material with up to 100% preference for lagging slots. Small positive
 craft gains remain eligible in advanced builds; near ties favor weaker slots. Divine crafts add one
 missing affix until all eleven are unlocked, retaining existing affixes and sets.
+At the floating-point power limit, Divine crafting remains available only when
+a missing affix provides a real build-score gain; these affix-only purchases
+use the ordinary material cost and the button does not claim a power increase.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
 If the roll adds no new affix, fusion picks one missing eligible affix at random

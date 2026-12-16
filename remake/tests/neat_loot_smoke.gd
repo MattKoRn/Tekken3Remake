@@ -294,6 +294,21 @@ func _run() -> void:
 	var saved_priority := craft_guard.priority
 	craft_guard.cycle_priority()
 	check(craft_guard.priority == saved_priority and not craft_guard.can_craft(1), "save errors block priority changes and manual crafting")
+	var capped_divine := Loot.new(9920)
+	capped_divine.quiet = true
+	capped_divine.gear.fill(1.0e20)
+	capped_divine.gear_rarity.fill(6)
+	capped_divine.gear_bonus.fill(2047)
+	# Leave only a useful chance affix missing; the power increment is
+	# too small to represent, but chance is still an independent stat.
+	capped_divine.gear_bonus[0] = 2047 & ~(1 << 5)
+	capped_divine.add_materials(100)
+	var capped_before := capped_divine.gear[0]
+	var capped_cost := capped_divine.craft_cost(0)
+	check(capped_divine.craft_power(0) == capped_before and capped_divine.craft_affix_preview(0) == "CHANCE", "Divine affix-only preview at precision limit")
+	check(capped_divine.best_craft_slot() == 0 and capped_divine.craft_efficiency(0) > 0.0, "automation can choose useful affix-only craft")
+	check(capped_divine.craft(0) and capped_divine.gear[0] == capped_before and capped_divine.gear_bonus[0] == 2047 and capped_divine.materials == 100 - capped_cost, "affix-only craft adds advertised bit and charges once")
+	check(not capped_divine.can_craft(0) and not capped_divine.craft(0) and capped_divine.materials == 100 - capped_cost, "fully unlocked precision-limited item cannot charge again")
 	var prior_rate := auto.recent_win_rate
 	auto.record_result(false)
 	check(auto.recent_win_rate < prior_rate and auto.live_drop_chance() >= Loot.LIVE_DROP_CHANCE, "adaptive reward and performance")

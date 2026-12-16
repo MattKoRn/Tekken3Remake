@@ -836,10 +836,32 @@ func craft_cost(slot: int) -> int:
 func craft_factor(slot: int) -> float:
 	return DIVINE_CRAFT_FACTOR if gear_rarity[slot] == RARITIES.size() - 1 else 1.15
 
+## The next stored power is unchanged when the normal increment cannot
+## be represented. A Divine item can still earn a useful missing affix.
+func craft_power(slot: int) -> float:
+	var power := gear[slot] + log10(craft_factor(slot))
+	return power if is_finite(power) and power > gear[slot] else gear[slot]
+
 func craft_mask(slot: int) -> int:
 	var mask := gear_bonus[slot]
 	if gear_rarity[slot] == RARITIES.size() - 1:
 		var preferred := preferred_affix(mask) if priority >= 0 or combat_samples >= SPECIALIZE_SAMPLES else -1
+		if craft_power(slot) == gear[slot]:
+			# At the precision limit, only buy a bit that actually improves
+			# the current build. Skip numerically invisible stat bonuses.
+			var baseline := profile(gear, gear_affix, gear_bonus, gear_set)
+			if preferred >= 0 and item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot], mask | (1 << preferred), gear_set[slot], baseline) > EQUIP_MARGIN:
+				return mask | (1 << preferred)
+			var best := -1
+			var best_gain := EQUIP_MARGIN
+			for bit in BONUS_NAMES.size():
+				if (mask & (1 << bit)) != 0:
+					continue
+				var gain := item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot], mask | (1 << bit), gear_set[slot], baseline)
+				if gain > best_gain:
+					best = bit
+					best_gain = gain
+			return mask | (1 << best) if best >= 0 else mask
 		if preferred >= 0:
 			return mask | (1 << preferred)
 		for bit in BONUS_NAMES.size():
@@ -861,8 +883,7 @@ func craft_affix_preview(slot: int) -> String:
 func craft_can_improve(slot: int) -> bool:
 	if slot < 0 or slot >= SLOTS.size():
 		return false
-	var improved := gear[slot] + log10(craft_factor(slot))
-	return is_finite(improved) and improved > gear[slot]
+	return craft_power(slot) > gear[slot] or craft_mask(slot) != gear_bonus[slot]
 
 func can_craft(slot: int) -> bool:
 	return not save_error and craft_can_improve(slot) and materials >= craft_cost(slot)
@@ -871,11 +892,14 @@ func craft(slot: int, persist: bool = true) -> bool:
 	if not can_craft(slot):
 		return false
 	var cost := craft_cost(slot)
-	var improved := gear[slot] + log10(craft_factor(slot))
+	var improved := craft_power(slot)
+	# Compute the same preview used by eligibility and automation before
+	# mutating the slot, so manual crafting cannot change its advertised bit.
+	var next_mask := craft_mask(slot)
 	materials -= cost
 	gear[slot] = improved
 	var previous_mask := gear_bonus[slot]
-	gear_bonus[slot] = craft_mask(slot)
+	gear_bonus[slot] = next_mask
 	crafted = count_add(crafted, 1)
 	remember(("DIVINE CRAFT " if gear_rarity[slot] == 6 else "CRAFT ") + SLOTS[slot])
 	if gear_bonus[slot] != previous_mask:
@@ -947,7 +971,7 @@ func best_craft_slot() -> int:
 	for slot in SLOTS.size():
 		if not can_craft(slot):
 			continue
-		var power := gear[slot] + log10(craft_factor(slot))
+		var power := craft_power(slot)
 		var value := item_score(slot, power, gear_affix[slot], gear_rarity[slot],
 			craft_mask(slot), gear_set[slot], baseline) * slot_weight(slot, average) / float(craft_cost(slot))
 		# Prefer lagging slots when marginal gains are nearly identical.
@@ -1106,9 +1130,9 @@ func budget_allows(cost: int, reserve: int) -> bool:
 	return true
 
 func craft_efficiency(slot: int) -> float:
-	if slot < 0:
+	if slot < 0 or slot >= SLOTS.size():
 		return 0.0
-	var power := gear[slot] + log10(craft_factor(slot))
+	var power := craft_power(slot)
 	return item_score(slot, power, gear_affix[slot], gear_rarity[slot], craft_mask(slot), gear_set[slot]) * slot_weight(slot, mean_power(gear)) / float(craft_cost(slot))
 
 func reforge_efficiency(candidate: Vector2i) -> float:
