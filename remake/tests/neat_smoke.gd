@@ -32,6 +32,7 @@ func _initialize() -> void:
 	check(Value.flag(true) and not Value.flag("true"), "strict boolean conversion")
 	_check_save_migration()
 	_check_controller()
+	_check_balance_events()
 	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
@@ -683,10 +684,16 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
 	agent.persistent = true
 	agent._load()
-	check(agent.persistent and agent.engine.snapshot() == old.snapshot(), "revision seven combat brain loaded intact")
+	check(agent.persistent and agent.engine.snapshot() == old.snapshot(), "prior combat brain loaded intact")
 	agent.fighter_selector = selector
 	agent._save()
-	check(FileAccess.get_file_as_bytes(previous_path) == bytes, "revision seven brain bytes unchanged")
+	check(FileAccess.get_file_as_bytes(previous_path) == bytes, "prior brain bytes unchanged")
+	var compressed_file := FileAccess.open(agent.save_path, FileAccess.READ)
+	if compressed_file == null:
+		check(false, "compressed checkpoint exists")
+	else:
+		check(compressed_file.get_32() == Opponent.CHECKPOINT_MAGIC, "new checkpoint uses bounded compressed format")
+		compressed_file.close()
 	var loaded := Opponent.new(true, 8, false)
 	loaded.save_path = agent.save_path
 	loaded.persistent = true
@@ -723,3 +730,75 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 		DirAccess.remove_absolute(backup)
 	DirAccess.remove_absolute(previous_path)
 	DirAccess.remove_absolute(directory)
+
+
+## Synthetic observations exercise causality without converted fight data.
+func _check_balance_events() -> void:
+	var agent := Opponent.new(true, 93, false)
+	var fight := FightState.new(FightTables.new(), RuleSet.original())
+	fight.round_state = RoundState.FIGHT
+	fight.fighter_distance = 1000
+	var me: FighterState = fight.fighters[agent.side]
+	var enemy: FighterState = fight.fighters[1 - agent.side]
+	for fighter in fight.fighters:
+		fighter.health_max = 1000
+		fighter.health = 1000
+	agent.begin_match()
+	agent.pad(fight)
+	me.attack = 1
+	me.cur_slot = 20
+	enemy.health = 900
+	enemy.in_reaction = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 0, "first hit cannot be a follow-up")
+	enemy.in_reaction = 0
+	agent.pad(fight)
+	me.cur_slot = 21
+	enemy.health = 800
+	enemy.in_reaction = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 0, "reaction caused by current hit is not a combo")
+	agent.pad(fight)
+	me.cur_slot = 22
+	enemy.health = 700
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 1, "new attack hits a previously reacting defender")
+	agent.pad(fight)
+	enemy.health = 650
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 1, "multiple hits from same attack do not farm combo bonuses")
+	fight.fighter_distance = 2300
+	agent.pad(fight)
+	me.cur_slot = 23
+	enemy.health = 600
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._far_attempts == 0, "successful long-range attack is not a whiff")
+	agent.pad(fight)
+	me.cur_slot = 24
+	me.whiffed = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._far_attempts == 1, "far-started whiff counted once")
+	agent.pad(fight)
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._far_attempts == 1, "held whiff flag is not counted repeatedly")
+	check(Opponent.release_held_buttons(PadState.SQUARE | PadState.TRIANGLE | PadState.RIGHT, PadState.SQUARE) == (PadState.TRIANGLE | PadState.RIGHT), "release preserves fresh face button and direction")
+	var prior_phase := agent._decision_left
+	fight.freeze = 1
+	check(agent.pad(fight) == 0 and agent._decision_left == prior_phase and agent._last_word == 0, "freeze emits neutral without advancing macro")
+	var passive := Opponent.new(true, 94, false)
+	passive.begin_match()
+	passive.frames = 100
+	passive._health_sum = 100.0
+	passive._approach_credit = 4.0
+	passive.score = 4.0
+	check(is_zero_approx(passive.match_fitness(fight)), "zero damage approach farming removed at match boundary")
+	var report := passive.match_report(fight)
+	var objectives: PackedFloat32Array = report["objectives"]
+	check(objectives[1] <= 0.35 and objectives[2] <= 0.350001, "passive objectives bounded without damage")
