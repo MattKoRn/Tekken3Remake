@@ -7,6 +7,14 @@ backoff; Competitive Training does not use the loot RPG.
 
 ## Automated loot RPG
 
+Equipment item levels are derived from existing stored item log-power: level 1
+at neutral power, then one level per 0.025 log-power (about 5.9% power).
+Drops, crafting, fusion and pity upgrades therefore raise item level whenever
+they cross a threshold, without an item-level cap or new save fields. Lower
+power replacements may still be accepted when their affixes/set improve the
+whole build. Item levels appear beside each slot and on the best offline drop.
+Very large levels use compact notation; finite floating-point precision remains.
+
 Lifetime XP now derives an uncapped RPG level directly from the existing saved
 logarithmic XP total. Level 1 starts at zero XP, level 2 at 100 XP, level 3 at
 210 XP; each subsequent level costs 10% more XP than the preceding one.
@@ -36,8 +44,15 @@ search. Rejected and displaced gear is immediately salvaged.
 Common, Uncommon, Rare, Epic, Legendary, Mythic and Divine normal-drop
 probabilities are 52%, 29%, 13%, 4.5%, 1.3%, 0.18% and 0.02%; power multipliers
 are 1, 1.12, 1.30, 1.60, 2.15, 3.0 and 4.8. Existing item power is not rescaled. Uncommon and above roll up to four
-distinct bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
-(+4 percentage points) or lifesteal (4% of damage dealt). Critical chance
+distinct base bonus affixes: HP, ATK, DEF, REGEN, CRIT (+8% stat), critical chance
+(+4 percentage points) or lifesteal (4% of damage dealt). Legendary adds one
+signature affix, Mythic and Divine add two distinct signatures, selected from:
+Titan (+12% raw HP/DEF multipliers), Fury (+12% ATK/CRIT), Vamp (+12% REGEN
+and +6 percentage points lifesteal), and Precision (+8% ATK and +6 percentage
+points critical chance). Signatures modify existing stats and respect existing
+combat safety bounds. Base affix bias never removes a signature from a roll.
+Legendary+ reforge/fusion and Divine crafting can add eligible missing signatures;
+existing affix bits retain their original meanings. Critical chance
 has only the natural 100% probability ceiling (37% from eight chance affixes);
 lifesteal can return up to 100% of actual damage, with a fight-integrity
 limit of 12% maximum HP per hit resolution. Drain applies only to actual unguarded
@@ -89,7 +104,7 @@ finite increment is possible the pity remains due. Bosses are enhanced existing 
 Salvage yields 1 + rarity index materials. Auto-crafting spends 12 + 6 per
 rarity index for +15% power (+25% at Divine), choosing marginal whole-build gain
 per material with up to 100% preference for lagging slots. Divine crafts add one
-missing affix until all seven are unlocked, retaining existing affixes and sets.
+missing affix until all eleven are unlocked, retaining existing affixes and sets.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
@@ -143,7 +158,17 @@ save key is retained as fractional fight progress; old saves default to no coold
 Large absences use bounded batches whose worst-case fight and penalty times fit
 the remaining budget, then individual final fights. A claim uses its starting RPG level, XP multiplier and
 equipped profile, not continuously re-simulated equipment. Normal drops are
-3% and Epic-or-better boss rewards 0.15% per simulated win, with disjoint outcomes.
+3% per ordinary victory. Each offline encounter independently has a 0.6% elite
+boss or 0.06% world boss chance (mutually exclusive). Elite opponents add 0.35
+log-power (2.24x stored power), world bosses add 0.75 (5.62x); both also use
+RPG and stage difficulty. Victories grant exactly one Epic+ or Mythic+ drop,
+respectively, with the same class power bonus and 1.5x or 3x XP. Losses grant
+nothing and incur the same five-minute cooldown. All classes take the existing
+fight duration. Class counts are sampled conditional on simulated wins/losses,
+so the scheduler remains efficient without inventing additional encounters.
+Separate class/slot/rarity groups preserve reward floors and salvage totals.
+Lifetime elite/world victories and report wins/losses are persisted; legacy
+boss totals remain intact and are not retroactively classified.
 Crossing a twenty-win upgrade-drought boundary without drops guarantees one
 ordinary drop. Zero wins give no new item or automated spending. The offline
 pity drought carries across claims. Reports include simulated losses, total
@@ -168,7 +193,7 @@ their net totals without inventing unavailable gross numbers; the graphical repo
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
-pity progress, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
+pity progress, item levels, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
 loss streak and relief counters. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened
 menus still pause gameplay. All live drops (including salvage) and Legendary, Mythic and Divine promotions
 display a short fading/sliding notification that never pauses play.
