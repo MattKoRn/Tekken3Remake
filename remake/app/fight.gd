@@ -135,6 +135,7 @@ func _start_fight() -> void:
 	Log.info("fight: characters %s, costumes %s, stage %d, seed %d" % [s.chars, s.costumes, s.stage, s.seed])
 	var rules := RuleSet.with_gameplay_fixes() if setup_screen.gameplay_fixes else RuleSet.original()
 	if _neat != null:
+		_neat.select_fighter_brain(s.chars[_neat.side])
 		if _neat.training:
 			s.cpu[0] = 1
 			s.round_time = 2

@@ -50,7 +50,7 @@ export XDG_CACHE_HOME="$scratch/cache"
 # Only tracked source files, with no repository metadata, assets or saves.
 git -C "$root" ls-files -z remake/ | while IFS= read -r -d '' file; do
   case "$file" in
-    remake/imported/*|remake/.godot/*|*.brain|*neat_brain*|*neat_checkpoint*|*neat_population*.dat*|*neat_loot_v1.json*) continue ;;
+    remake/imported/*|remake/.godot/*|*.brain|*neat_brain*|*neat_selector*|*neat_checkpoint*|*neat_population*.dat*|*neat_loot_v1.json*) continue ;;
   esac
   relative="${file#remake/}"
   mkdir -p "$scratch/project/$(dirname "$relative")"

@@ -164,8 +164,9 @@ func _pick_for_enemy(g: GameFlow) -> void:
 		g.globals.player_costume[own] = Opponents.costume_after_clash(g.globals.player_costume[own])
 	g.globals.player_keep[own] = 1
 	_last_pick = chosen
+	agent.select_fighter_brain(chosen)
 	var estimate := agent.fighter_selector.predict(chosen, enemy, d, agent.engine.matchup_stats)
-	Log.info("NEAT Arcade: matchup pick %d vs %d | predicted outcome %.1f%% | observations %d" % [chosen, enemy, estimate * 100.0, agent.fighter_selector.experience(chosen, enemy, d)])
+	Log.info("NEAT Arcade: matchup pick %d (%s) vs %d | predicted outcome %.1f%% | observations %d" % [chosen, Opponent.fighter_slug(chosen), enemy, estimate * 100.0, agent.fighter_selector.experience(chosen, enemy, d)])
 
 func _highlight(g: GameFlow, cell: int) -> void:
 	if cell < 0:
@@ -258,6 +259,8 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 					MatchFlow.Sub.ROUND_START:
 						_apply_com(g)
 						if not _live:
+							if g.fight.fighters.size() > agent.side:
+								agent.select_fighter_brain(g.fight.fighters[agent.side].char_id)
 							agent.begin_match()
 							loot.new_enemy(g.region.fight_index)
 							loot.reset_combat_totals(g.fight)

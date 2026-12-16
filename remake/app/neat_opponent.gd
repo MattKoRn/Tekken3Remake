@@ -15,7 +15,13 @@ const V8_SAVE_NAME := "neat_population_v8.dat"
 const V9_SAVE_NAME := "neat_population_v9.dat"
 const PREVIOUS_SAVE_NAME := "neat_population_v10.dat"
 const ACTIVE_SAVE_NAME := "neat_population_v11.dat"
+const BRAINS_DIR_NAME := "brains"
+const SELECTOR_SAVE_NAME := "neat_selector_v1.dat"
 const MAX_BACKUPS := 1
+const FIGHTER_SLUGS: Array[String] = [
+	"paul", "law", "lei", "king", "yoshimitsu", "nina", "hwoarang", "xiaoyu",
+	"eddy", "jin", "julia", "kuma", "bryan", "heihachi", "ogre", "mokujin",
+	"gun_jack", "gon", "anna", "doctor_b", "true_ogre", "force_enemy"]
 # Distinct from a legacy store_var length (bounded below 64 MiB).
 const CHECKPOINT_MAGIC_V10 := 0x5441454E
 const CHECKPOINT_MAGIC := 0x3141454E
@@ -163,10 +169,20 @@ var _old_clock := 0
 var _word := 0
 var _last_word := 0
 var _rng := RandomNumberGenerator.new()
+var _base_seed := 1
+var _save_root := ""
+var active_fighter := -1
+var _fighter_engines: Dictionary = {}
+var _fighter_paths: Dictionary = {}
+var _fighter_persistent: Dictionary = {}
+var _fighter_meta: Dictionary = {}
+var _selector_path := ""
+var _selector_persistent := false
 
 func _init(train: bool, seed_value: int, save_enabled: bool, seed_population: bool = true) -> void:
 	training = train
 	persistent = save_enabled
+	_base_seed = seed_value
 	engine = Population.new(seed_value, seed_population or save_enabled)
 	_rng.seed = seed_value ^ 0x51A7
 	if persistent:
@@ -175,9 +191,106 @@ func _init(train: bool, seed_value: int, save_enabled: bool, seed_population: bo
 			Log.error("NEAT: Documents/Tekken3 could not be prepared; persistence disabled")
 			persistent = false
 		else:
+			_save_root = directory
 			save_path = directory.path_join(ACTIVE_SAVE_NAME)
 			_load()
+			_selector_path = brains_directory(directory).path_join(SELECTOR_SAVE_NAME)
+			_selector_persistent = persistent
+			_load_selector()
 			Log.info("NEAT checkpoint: " + save_path)
+
+static func fighter_slug(char_id: int) -> String:
+	return FIGHTER_SLUGS[char_id] if char_id >= 0 and char_id < FIGHTER_SLUGS.size() else "char_%02d" % maxi(0, char_id)
+
+static func fighter_save_name(char_id: int) -> String:
+	var id := clampi(char_id, 0, 63)
+	return "neat_brain_%02d_%s_v11.dat" % [id, fighter_slug(id)]
+
+static func brains_directory(base_dir: String = "") -> String:
+	var root := base_dir if not base_dir.is_empty() else save_directory()
+	return root.path_join(BRAINS_DIR_NAME) if not root.is_empty() else ""
+
+static func fighter_save_path(char_id: int, base_dir: String = "") -> String:
+	var directory := brains_directory(base_dir)
+	return directory.path_join(fighter_save_name(char_id)) if not directory.is_empty() else ""
+
+func set_save_root(directory: String) -> void:
+	_save_root = directory
+	_selector_path = brains_directory(directory).path_join(SELECTOR_SAVE_NAME) if not directory.is_empty() else ""
+	_selector_persistent = persistent and not _selector_path.is_empty()
+
+## Switch the active combat brain to `char_id`'s dedicated per-fighter checkpoint.
+## New fighters start fresh at generation 0; any legacy shared brain stays untouched.
+func select_fighter_brain(char_id: int) -> bool:
+	var id := clampi(char_id, 0, 63)
+	if active_fighter >= 0:
+		_fighter_engines[active_fighter] = engine
+		_fighter_paths[active_fighter] = save_path
+		_fighter_persistent[active_fighter] = persistent
+		_fighter_meta[active_fighter] = {"difficulty": difficulty, "skill": skill, "play_rng": _rng.state}
+	if active_fighter == id and _fighter_engines.has(id):
+		return true
+	if _fighter_engines.has(id):
+		active_fighter = id
+		engine = _fighter_engines[id] as Population
+		save_path = str(_fighter_paths.get(id, ""))
+		persistent = Value.flag(_fighter_persistent.get(id, false))
+		var meta: Dictionary = _fighter_meta.get(id, {})
+		difficulty = clampf(Value.number(meta.get("difficulty", 0.5)), 0.0, 1.0)
+		skill = clampf(Value.number(meta.get("skill", 0.5)), 0.0, 1.0)
+		_rng.state = Value.integer(meta.get("play_rng", _rng.state))
+		loaded_checkpoint_path = save_path if not save_path.is_empty() and FileAccess.file_exists(save_path) else ""
+		return true
+	var fighter_seed := (_base_seed ^ (id * 0x9E3779B1 + 0x243F6A88)) & 0x7FFFFFFF
+	var fighter_engine := Population.new(fighter_seed, true)
+	active_fighter = id
+	engine = fighter_engine
+	difficulty = 0.5
+	skill = 0.5
+	_rng.seed = (fighter_seed ^ 0x51A7) & 0x7FFFFFFF
+	loaded_checkpoint_path = ""
+	if not _save_root.is_empty():
+		var dir := brains_directory(_save_root)
+		if dir.is_empty() or DirAccess.make_dir_recursive_absolute(dir) != OK:
+			Log.error("NEAT: could not prepare fighter brains directory; persistence disabled")
+			save_path = ""
+			persistent = false
+		else:
+			save_path = fighter_save_path(id, _save_root)
+			persistent = _selector_persistent
+			_load_fighter_checkpoint(save_path)
+			if loaded_checkpoint_path.is_empty() and persistent:
+				Log.info("NEAT: fresh fighter brain ready for %s (%s)" % [fighter_slug(id), save_path])
+	else:
+		save_path = ""
+		persistent = false
+	_fighter_engines[id] = engine
+	_fighter_paths[id] = save_path
+	_fighter_persistent[id] = persistent
+	_fighter_meta[id] = {"difficulty": difficulty, "skill": skill, "play_rng": _rng.state}
+	return true
+
+## Read-only lookup of another fighter's trained champion brain for cross-fighter sparring.
+func peer_champion_for(char_id: int) -> Dictionary:
+	var id := clampi(char_id, 0, 63)
+	if _fighter_engines.has(id):
+		var cached: Population = _fighter_engines[id] as Population
+		return cached.champion.duplicate(true) if not cached.champion.is_empty() else {}
+	if _save_root.is_empty():
+		return {}
+	var path := fighter_save_path(id, _save_root)
+	if not FileAccess.file_exists(path):
+		return {}
+	var raw: Variant = _decode_checkpoint(path)
+	if not raw is Dictionary:
+		return {}
+	var data: Dictionary = raw as Dictionary
+	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary:
+		return {}
+	var probe := Population.new(1, false)
+	if not probe.restore(data["engine"] as Dictionary) or probe.champion.is_empty():
+		return {}
+	return probe.champion.duplicate(true)
 
 ## Setup supplies the exact Windows known-folder path (including OneDrive).
 ## Manual launches use Godot's OS Documents lookup.
@@ -865,8 +978,11 @@ func finish(f: FightState) -> bool:
 		difficulty = Population.progress_difficulty(difficulty, skill, player_result, 0.15, 0.04)
 	if persistent:
 		_save()
-	Log.info("NEAT: fitness %.2f, generation %d, next genome %d/%d, difficulty %.2f" %
-		[fitness, engine.generation, engine.cursor + 1, engine.population.size(), difficulty])
+		if arcade_training and _selector_persistent and not _selector_path.is_empty():
+			_save_selector()
+	var fighter_tag := (" [" + fighter_slug(active_fighter) + "]") if active_fighter >= 0 else ""
+	Log.info("NEAT%s: fitness %.2f, generation %d, next genome %d/%d, difficulty %.2f" %
+		[fighter_tag, fitness, engine.generation, engine.cursor + 1, engine.population.size(), difficulty])
 	return true
 
 ## Select at the real VS boundary, after the ladder reveals the opponent.
@@ -882,10 +998,11 @@ func record_arcade_result(won: float) -> void:
 
 func status() -> String:
 	var save_status := " | SAVE: " + ("ready" if persistent else "read-only")
+	var fighter_tag := (" [" + fighter_slug(active_fighter) + "]") if active_fighter >= 0 else ""
 	if arcade_training:
-		return "NEAT Arcade | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | COM %d%% | matches %d | fighter learning %d" % [engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, arcade_difficulty * 100.0, arcade_matches, fighter_selector.completed] + save_status
-	return "NEAT %s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx | Elo %.0f | niches %d | edge budget %d" % [
-		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale, Population.rating(engine.current()), engine.style_map.size(), engine.edge_budget] + save_status
+		return "NEAT Arcade%s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | COM %d%% | matches %d | fighter learning %d" % [fighter_tag, engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, arcade_difficulty * 100.0, arcade_matches, fighter_selector.completed] + save_status
+	return "NEAT %s%s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx | Elo %.0f | niches %d | edge budget %d" % [
+		"training" if training else "play", fighter_tag, engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale, Population.rating(engine.current()), engine.style_map.size(), engine.edge_budget] + save_status
 
 ## Only the coordinator calls this; evaluation workers never write checkpoints.
 func record_training_report(report: Dictionary) -> bool:
@@ -897,6 +1014,119 @@ func record_training_report(report: Dictionary) -> bool:
 		if profile_enabled:
 			profile_save_usec = Time.get_ticks_usec() - save_start
 	return true
+
+func _read_fighter(path: String) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	var raw: Variant = _decode_checkpoint(path)
+	if not raw is Dictionary:
+		return false
+	var data: Dictionary = raw as Dictionary
+	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary or not _metadata_valid(data):
+		return false
+	if not engine.restore(data["engine"] as Dictionary):
+		return false
+	difficulty = clampf(Value.number(data.get("difficulty", 0.5)), 0.0, 1.0)
+	skill = clampf(Value.number(data.get("skill", 0.5)), 0.0, 1.0)
+	_rng.state = Value.integer(data.get("play_rng", _rng.state))
+	loaded_checkpoint_path = path
+	return true
+
+func _load_fighter_checkpoint(path: String) -> void:
+	if _read_fighter(path):
+		if FileAccess.file_exists(path + ".tmp"):
+			persistent = false
+			var active_progress := _progress_key()
+			if _read_fighter(path + ".tmp") and not progress_at_least(_progress_key(), active_progress):
+				if not _read_fighter(path):
+					Log.error("NEAT: fighter primary became unavailable during pending review; saving remains disabled")
+			Log.warning("NEAT: pending fighter checkpoint retained; saving disabled until manually reviewed: " + path)
+		return
+	for suffix: String in [".tmp", ".bak"]:
+		if _read_fighter(path + suffix):
+			persistent = false
+			Log.warning("NEAT: recovered fighter checkpoint read-only; saving disabled: " + path + suffix)
+			return
+	var backups := _archive_paths(path)
+	for backup in backups:
+		if _read_fighter(backup):
+			persistent = false
+			Log.warning("NEAT: recovered timestamped fighter checkpoint read-only: " + backup)
+			return
+	if not backups.is_empty() or FileAccess.file_exists(path) or FileAccess.file_exists(path + ".bak") or FileAccess.file_exists(path + ".tmp"):
+		persistent = false
+		Log.error("NEAT: existing fighter checkpoint unreadable; saving disabled: " + path)
+
+func _read_selector(path: String) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	var raw: Variant = _decode_checkpoint(path)
+	if not raw is Dictionary:
+		return false
+	var data: Dictionary = raw as Dictionary
+	if Value.integer(data.get("version", -1), -1) != VERSION or not _metadata_valid(data):
+		return false
+	var selector := FighterSelector.new()
+	if data.has("fighter_selector") and not selector.restore(data["fighter_selector"]):
+		return false
+	fighter_selector = selector
+	arcade_difficulty = clampf(Value.number(data.get("arcade_difficulty", 0.15)), 0.0, 1.0)
+	arcade_skill = clampf(Value.number(data.get("arcade_skill", 0.5)), 0.0, 1.0)
+	arcade_matches = maxi(0, Value.integer(data.get("arcade_matches", 0)))
+	return true
+
+func _load_selector() -> void:
+	if _selector_path.is_empty():
+		return
+	if _read_selector(_selector_path):
+		if FileAccess.file_exists(_selector_path + ".tmp"):
+			_selector_persistent = false
+			persistent = false
+			Log.warning("NEAT: pending selector checkpoint retained; saving disabled")
+		return
+	for suffix: String in [".tmp", ".bak"]:
+		if _read_selector(_selector_path + suffix):
+			_selector_persistent = false
+			persistent = false
+			Log.warning("NEAT: recovered selector checkpoint read-only; saving disabled")
+			return
+	var backups := _archive_paths(_selector_path)
+	for backup in backups:
+		if _read_selector(backup):
+			_selector_persistent = false
+			persistent = false
+			Log.warning("NEAT: recovered timestamped selector checkpoint read-only: " + backup)
+			return
+	if not backups.is_empty() or FileAccess.file_exists(_selector_path) or FileAccess.file_exists(_selector_path + ".bak") or FileAccess.file_exists(_selector_path + ".tmp"):
+		_selector_persistent = false
+		persistent = false
+		Log.error("NEAT: existing selector checkpoint unreadable; saving disabled")
+
+func _save_selector() -> void:
+	if not _selector_persistent or _selector_path.is_empty():
+		return
+	var dir := _selector_path.get_base_dir()
+	if DirAccess.make_dir_recursive_absolute(dir) != OK:
+		_selector_persistent = false
+		persistent = false
+		Log.error("NEAT: could not prepare selector directory; saving disabled")
+		return
+	var payload := {"version": VERSION, "arcade_difficulty": arcade_difficulty,
+		"arcade_skill": arcade_skill, "arcade_matches": arcade_matches,
+		"fighter_selector": fighter_selector.snapshot()}
+	if not _write_checked_checkpoint(_selector_path, payload, _selector_valid):
+		_selector_persistent = false
+		persistent = false
+
+static func _selector_valid(path: String) -> bool:
+	var raw: Variant = _decode_checkpoint(path)
+	if not raw is Dictionary:
+		return false
+	var data: Dictionary = raw as Dictionary
+	if Value.integer(data.get("version", -1), -1) != VERSION or not _metadata_valid(data):
+		return false
+	var selector_probe := FighterSelector.new()
+	return not data.has("fighter_selector") or selector_probe.restore(data["fighter_selector"])
 
 func _read(path: String) -> bool:
 	if not FileAccess.file_exists(path):
@@ -1035,35 +1265,40 @@ static func _metadata_valid(data: Dictionary) -> bool:
 func _save() -> void:
 	if not persistent or save_path.is_empty():
 		return
-	var temp := save_path + ".tmp"
-	if FileAccess.file_exists(temp):
-		persistent = false
-		Log.error("NEAT: existing pending checkpoint preserved; saving disabled")
-		return
 	var payload := {"version": VERSION, "engine": engine.snapshot(), "difficulty": difficulty,
 		"skill": skill, "play_rng": _rng.state, "arcade_difficulty": arcade_difficulty,
 		"arcade_skill": arcade_skill, "arcade_matches": arcade_matches,
 		"fighter_selector": fighter_selector.snapshot()}
+	if active_fighter >= 0:
+		payload["fighter"] = active_fighter
+	if _write_checked_checkpoint(save_path, payload, _checkpoint_valid):
+		loaded_checkpoint_path = save_path
+	else:
+		persistent = false
+	if active_fighter >= 0:
+		_fighter_persistent[active_fighter] = persistent
+
+static func _write_checked_checkpoint(target_save_path: String, payload: Dictionary, validator: Callable) -> bool:
+	var temp := target_save_path + ".tmp"
+	if FileAccess.file_exists(temp):
+		Log.error("NEAT: existing pending checkpoint preserved; saving disabled")
+		return false
 	var raw: PackedByteArray = var_to_bytes(payload)
 	if raw.is_empty() or raw.size() > MAX_SAVE_BYTES:
-		persistent = false
 		Log.error("NEAT: checkpoint exceeds safe serialization size; existing files retained")
-		return
+		return false
 	var compressed: PackedByteArray = raw.compress(FileAccess.COMPRESSION_ZSTD)
 	if compressed.is_empty() or compressed.size() > MAX_SAVE_BYTES:
-		persistent = false
 		Log.error("NEAT: checkpoint compression failed; existing files retained")
-		return
+		return false
 	var checksum := checkpoint_digest(compressed)
 	if checksum.size() != 32:
-		persistent = false
 		Log.error("NEAT: checksum creation failed; existing files retained")
-		return
+		return false
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
-		persistent = false
 		Log.warning("NEAT: could not open checkpoint; persistence disabled")
-		return
+		return false
 	file.store_32(CHECKPOINT_MAGIC)
 	file.store_32(raw.size())
 	file.store_buffer(checksum)
@@ -1072,37 +1307,32 @@ func _save() -> void:
 	var err := file.get_error()
 	file.close()
 	if err != OK:
-		persistent = false
 		Log.error("NEAT: checkpoint write failed; pending and existing files retained")
-		return
-	var path := ProjectSettings.globalize_path(save_path)
-	var backup_path := save_path + ".backup-%d-%d-%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id(), Time.get_ticks_usec()]
+		return false
+	var path := ProjectSettings.globalize_path(target_save_path)
+	var backup_path := target_save_path + ".backup-%d-%d-%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id(), Time.get_ticks_usec()]
 	var backup := ProjectSettings.globalize_path(backup_path)
 	var pending := ProjectSettings.globalize_path(temp)
 	var created_backup := ""
-	if not _checkpoint_valid(temp):
-		persistent = false
+	if not Value.flag(validator.call(temp)):
 		Log.error("NEAT: pending checkpoint failed validation; all files retained")
-		return
-	if FileAccess.file_exists(save_path):
+		return false
+	if FileAccess.file_exists(target_save_path):
 		# Keep a known valid backup rather than replacing it with a corrupt primary.
-		if _checkpoint_valid(save_path):
+		if Value.flag(validator.call(target_save_path)):
 			var digest := FileAccess.get_sha256(path)
 			if digest.is_empty() or FileAccess.file_exists(backup) or DirAccess.copy_absolute(path, backup) != OK or digest != FileAccess.get_sha256(backup):
-				persistent = false
 				Log.warning("NEAT: checkpoint backup failed; keeping primary and pending files")
-				return
+				return false
 			created_backup = backup_path.get_file()
 		else:
-			persistent = false
 			Log.error("NEAT: invalid active checkpoint retained; saving disabled")
-			return
+			return false
 	if DirAccess.rename_absolute(pending, path) != OK:
-		persistent = false
 		Log.warning("NEAT: checkpoint rename failed; backup and pending files retained")
-	else:
-		loaded_checkpoint_path = save_path
-		_prune_backups(save_path, created_backup, MAX_BACKUPS)
+		return false
+	_prune_backups(target_save_path, created_backup, MAX_BACKUPS)
+	return true
 
 
 ## Validate a serialized checkpoint without mutating the live engine or selector.
