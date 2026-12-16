@@ -60,8 +60,6 @@ var _approach_credit := 0.0
 var _passive_frames := 0
 var _health_sum := 0.0
 var _defense_events := 0
-var _decision_serial := 0
-var _last_hit_serial := -1000
 var _last_hit_action := -1
 var _last_hit_damage := 0.0
 var _hit_chain := PackedInt32Array()
@@ -174,14 +172,20 @@ static func migrate_saves(directory: String, old_directory: String) -> bool:
 		return true
 	for name: String in [SAVE_NAME, LEGACY_SAVE_NAME]:
 		var target := directory.path_join(name)
-		if FileAccess.file_exists(target) or FileAccess.file_exists(target + ".bak"):
+		if FileAccess.file_exists(target) or FileAccess.file_exists(target + ".bak") or FileAccess.file_exists(target + ".tmp"):
 			continue
 		# Copy the primary and its backup without overwriting existing Documents data.
 		for suffix: String in ["", ".bak"]:
 			var source := old_directory.path_join(name + suffix)
 			if FileAccess.file_exists(source):
 				var pending := target + suffix + ".migration.tmp"
+				if FileAccess.file_exists(pending) or FileAccess.file_exists(target + suffix):
+					Log.warning("NEAT: pre-existing migration file retained: " + pending)
+					return false
 				if DirAccess.copy_absolute(source, pending) != OK:
+					return false
+				var digest := FileAccess.get_sha256(source)
+				if digest.is_empty() or FileAccess.get_sha256(pending) != digest or FileAccess.file_exists(target + suffix):
 					return false
 				if DirAccess.rename_absolute(pending, target + suffix) != OK:
 					return false
@@ -252,8 +256,6 @@ func _reset_policy() -> void:
 	_last_taken_frame = -1000
 	_last_block_frame = -1000
 	_previous_delta = 0.0
-	_decision_serial = 0
-	_last_hit_serial = -1000
 	_last_hit_action = -1
 	_last_hit_damage = 0.0
 	_hit_chain.clear()
@@ -326,8 +328,8 @@ func pad(f: FightState) -> int:
 			_memory["plastic_traces"] = carried
 		_round_balance = balance
 		_seen_round = f.rounds_played
-	var self_f := f.fighters[side]
-	var enemy := f.fighters[1 - side]
+	var self_f: FighterState = f.fighters[side]
+	var enemy: FighterState = f.fighters[1 - side]
 	if frames == 0:
 		_trial_group = clampi(f.ai_difficulty, 0, 2)
 		_trial_level = clampi(f.ai_level, 0, 9)
@@ -435,7 +437,6 @@ func pad(f: FightState) -> int:
 				if outputs[i] > outputs[_action]:
 					_action = i
 			# Combo archives are observational only: the policy chooses every attack.
-			_decision_serial += 1
 			if not training and _rng.randf() < lerpf(0.40, 0.02, difficulty):
 				_action = _rng.randi_range(0, ACTIONS.size() - 1)
 			if _histogram.size() == ACTIONS.size():
@@ -478,8 +479,8 @@ static func release_held_buttons(word: int, previous: int) -> int:
 func observe(f: FightState) -> void:
 	if not _active or f.rounds_played != _old_round or f.replay_playing != 0:
 		return
-	var me := f.fighters[side]
-	var enemy := f.fighters[1 - side]
+	var me: FighterState = f.fighters[side]
+	var enemy: FighterState = f.fighters[1 - side]
 	var dealt := maxf(0.0, _old_enemy - _health(enemy))
 	var taken := maxf(0.0, _old_health - _health(me))
 	if f.fight_clock <= _old_clock and dealt == 0.0 and taken == 0.0:
@@ -810,7 +811,8 @@ func _save() -> void:
 	var err := file.get_error()
 	file.close()
 	if err != OK:
-		Log.warning("NEAT: checkpoint write failed")
+		persistent = false
+		Log.error("NEAT: checkpoint write failed; pending and existing files retained")
 		return
 	var path := ProjectSettings.globalize_path(save_path)
 	var backup := ProjectSettings.globalize_path(save_path + ".backup-%d-%d-%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id(), Time.get_ticks_usec()])
