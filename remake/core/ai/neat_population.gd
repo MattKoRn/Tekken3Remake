@@ -261,15 +261,20 @@ func _mark(a: int, b: int) -> int:
 
 func _nodes(edges: Dictionary, include_all_inputs: bool = false) -> Array[int]:
 	var nodes: Array[int] = []
+	var seen: Dictionary = {}
 	for n in FIRST_HIDDEN:
 		nodes.append(n)
+		seen[n] = true
 	if include_all_inputs:
 		for i in EXTRA_INPUTS:
-			nodes.append(EXTRA_INPUT_BASE + i)
+			var node := EXTRA_INPUT_BASE + i
+			nodes.append(node)
+			seen[node] = true
 	for item: Array in edges.values():
 		for n: int in [Value.integer(item[0]), Value.integer(item[1])]:
-			if not nodes.has(n):
+			if not seen.has(n):
 				nodes.append(n)
+				seen[n] = true
 	nodes.sort_custom(func(a: int, b: int) -> bool:
 		var ra := Value.number(ranks[a])
 		var rb := Value.number(ranks[b])
@@ -363,8 +368,9 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 		for e: Array in (incoming.get(n, []) as Array):
 			var a := Value.integer(e[0])
 			var activation := Value.number(values.get(a, 0.0)) if Value.number(ranks[a]) < Value.number(ranks[n]) else Value.number(memory.get(a, 0.0))
-			var key := "%d:%d" % [a, n]
-			var trace := Value.number(traces.get(key, 0.0)) if edge_rate(genome, e) != 0.0 else 0.0
+			var trace := 0.0
+			if edge_rate(genome, e) != 0.0:
+				trace = Value.number(traces.get("%d:%d" % [a, n], 0.0))
 			if attention != 0.0 and _input_node(a):
 				var index := a if a < INPUTS else INPUTS + a - EXTRA_INPUT_BASE
 				var m := sensor_module(index)
@@ -418,9 +424,9 @@ func _mutate(genome: Dictionary) -> void:
 			genome[key] = clampf(Value.number(genome.get(key, 1.0)) * exp(rng.randfn(0.0, 0.20)), 0.25, 3.0)
 	if rng.randf() < 0.25:
 		genome["module_mix"] = clampf(Value.number(genome.get("module_mix", 0.0)) + rng.randfn(0.0, 0.15), 0.0, 1.0)
-	var local_rate := mutation_scale * Value.number(genome.get("mutation_rate", 1.0))
-	var growth := mutation_scale * Value.number(genome.get("growth_rate", 1.0))
-	var sigma := mutation_scale * Value.number(genome.get("weight_sigma", 1.0))
+	var local_rate := clampf(mutation_scale * Value.number(genome.get("mutation_rate", 1.0)), 0.25, 2.0)
+	var growth := clampf(mutation_scale * Value.number(genome.get("growth_rate", 1.0)), 0.25, 2.5)
+	var sigma := clampf(mutation_scale * Value.number(genome.get("weight_sigma", 1.0)), 0.25, 1.8)
 	if rng.randf() < 0.25:
 		genome["plasticity"] = clampf(Value.number(genome.get("plasticity", 0.0)) + rng.randfn(0.0, 0.015 * mutation_scale), -PLASTIC_LIMIT, PLASTIC_LIMIT)
 	if rng.randf() < 0.25:
@@ -456,12 +462,12 @@ func _mutate(genome: Dictionary) -> void:
 			e.append(edge_rate(genome, e))
 		if rng.randf() < 0.20:
 			e[4] = clampf(Value.number(e[4]) + rng.randfn(0.0, 0.012 * mutation_scale), -PLASTIC_LIMIT, PLASTIC_LIMIT)
-		if rng.randf() < minf(0.98, 0.85 * local_rate):
-			if rng.randf() < minf(0.20, 0.035 * local_rate):
+		if rng.randf() < minf(0.90, 0.65 * local_rate):
+			if rng.randf() < minf(0.08, 0.025 * local_rate):
 				e[2] = rng.randf_range(-2.0, 2.0)
 			else:
 				e[2] = clampf(Value.number(e[2]) + rng.randfn(0.0, 0.35 * sigma), -5.0, 5.0)
-		if rng.randf() < minf(0.20, 0.02 * local_rate):
+		if rng.randf() < minf(0.06, 0.015 * local_rate):
 			e[3] = not Value.flag(e[3])
 	if edges.size() < edge_budget and rng.randf() < minf(0.65, 0.25 * growth):
 		var nodes := _nodes(edges, true)
