@@ -326,3 +326,40 @@ untouched. The existing Setup.bat and shortcuts work without a new installer.
 Smoke tests cover distinct enemy counters, continuous exploration, learning
 reversal after sample-count saturation, invalid weight rejection, persistence,
 and byte-for-byte preservation of the previous checkpoint.
+
+
+### Revision 9: stability, balance and checkpoint protection
+
+The writable checkpoint is now `neat_population_v9.dat`. Revision 8, revision 7 and legacy
+checkpoint files are imported read-only, retaining the existing population, champion,
+generation, pending trials, innovation registry and fighter selector when present.
+Before each subsequent save, the serialized pending checkpoint is validated, and the
+previous active file is copied to a unique `.backup-<timestamp>-<pid>-<ticks>` archive
+and SHA-256 checked. Existing archives are never rotated or deleted by the trainer.
+A failed write, unreadable active checkpoint or existing pending file is preserved.
+If a backup is recovered, training persistence is disabled until the user reviews
+the files manually. Do not run multiple trainers against the same directory.
+
+These archives can consume substantial disk space during unattended training.
+Move reviewed archives to a separate safe location if necessary; never delete the
+only known-good checkpoint. The trainer does not automatically prune them.
+
+Damage and win rewards remain unchanged. Repeated-action counter, punish and combo
+bonuses diminish after two repeats, match defense credit is capped at 8 and approach
+credit at 4. Unproductive inactivity while free to act incurs a capped 12-point
+penalty after a 120-frame allowance; forced recovery, hit reactions and imminent
+attacks are excluded. Existing evaluations are retained, so fitness comparisons
+across the transition are approximate. No win-rate improvement is asserted.
+
+Offspring mutation rate, growth and weight perturbation are bounded to limit
+destructive high-stagnation changes; champions and existing weights are retained.
+Node collection uses set-style membership, Pareto fronts compare each pair once,
+and headless VS reuses its input buffer. Simulation remains at normal 60 Hz speed.
+A held face button release no longer clears a newly pressed independent button.
+
+Setup.bat still installs dependencies and creates the existing desktop shortcuts;
+all smoke-test phases now time out rather than hanging indefinitely and parse
+errors with a zero process exit code receive explicit diagnostics. The NEAT
+smoke suite includes archive integrity, pending-file protection, read-only
+recovery, capped passive penalties and tied Pareto fronts. Run `Setup.bat -NoLaunch`
+after updating to validate imports and both smoke suites without starting training.
