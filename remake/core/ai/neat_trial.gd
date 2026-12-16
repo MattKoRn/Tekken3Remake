@@ -127,6 +127,19 @@ static func correction(reference: Dictionary, group: int, level: int) -> float:
 	var empirical := total / float(maxi(1, count)) - Value.number(bucket[1])
 	return clampf(lerpf(prior, empirical, float(n) / float(n + 12)), -35.0, 35.0)
 
+## Use only frozen matchup history, shrunk toward even odds. Sparse or
+## absent observations contribute no large correction.
+static func matchup_correction(reference: Dictionary, own: int, enemy: int) -> float:
+	if own < 0 or enemy < 0 or own >= ROSTER_SIZE or enemy >= ROSTER_SIZE:
+		return 0.0
+	var entry: Array = reference.get(own * ROSTER_SIZE + enemy, [0, 0.5])
+	var count := Value.integer(entry[0])
+	var estimate := (Value.number(entry[1]) * float(count) + 6.0) / float(count + 12)
+	return clampf((0.5 - estimate) * 24.0, -12.0, 12.0)
+
+static func peer_correction(elo: float) -> float:
+	return clampf((elo - 1000.0) * 0.025, -15.0, 15.0)
+
 static func distance(a: PackedFloat32Array, b: PackedFloat32Array) -> float:
 	var total := 0.0
 	for i in ACTIONS:

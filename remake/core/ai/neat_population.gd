@@ -164,7 +164,7 @@ func _seed_prediction(genome: Dictionary) -> void:
 ## Stable, generation-frozen opponents: current peers and previous generation archive.
 ## Never use the live champion, which can change during a parallel worker batch.
 func peer_for(trial_index: int) -> Dictionary:
-	if trial_index == 0:
+	if trial_index == 0 or (trial_index == 1 and generation % 4 == 3):
 		return {}
 	if trial_index == 2:
 		if generation % 3 == 2 and not style_map.is_empty():
@@ -365,17 +365,24 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 		var total := 0.0
 		var gene: Array = genes.get(n, [0, 0.0, 1.0, 0.0])
 		var attention := Value.number(gene[6]) if gene.size() == 7 else 0.0
-		for e: Array in (incoming.get(n, []) as Array):
+		var plastic_inputs: Array[Array] = []
+		var node_edges: Array = incoming.get(n, [])
+		for e: Array in node_edges:
 			var a := Value.integer(e[0])
 			var activation := Value.number(values.get(a, 0.0)) if Value.number(ranks[a]) < Value.number(ranks[n]) else Value.number(memory.get(a, 0.0))
 			var trace := 0.0
-			if edge_rate(genome, e) != 0.0:
-				trace = Value.number(traces.get("%d:%d" % [a, n], 0.0))
+			var rate := edge_rate(genome, e)
+			var key := ""
+			if rate != 0.0:
+				key = "%d:%d" % [a, n]
+				trace = Value.number(traces.get(key, 0.0))
 			if attention != 0.0 and _input_node(a):
 				var index := a if a < INPUTS else INPUTS + a - EXTRA_INPUT_BASE
 				var m := sensor_module(index)
 				activation *= clampf(1.0 + attention * (focus[m] - 0.5 + 0.5 * module_signal[m]), 0.25, 1.75)
 			total += activation * (Value.number(e[2]) + trace)
+			if rate != 0.0:
+				plastic_inputs.append([key, rate * activation])
 		if n < FIRST_HIDDEN and module_mix > 0.0:
 			var m := action_module(n - INPUTS)
 			total += module_mix * (module_signal[m] + 0.25 * module_signal[4])
@@ -390,18 +397,9 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 				next_slow[n] = lerpf(output, prior, decay)
 				output = lerpf(output, prior, decay * (1.0 - absf(output)))
 		values[n] = output
-		for e: Array in (incoming.get(n, []) as Array):
-			var rate := edge_rate(genome, e)
-			if rate == 0.0:
-				continue
-			var a := Value.integer(e[0])
-			var pre := Value.number(values.get(a, 0.0)) if Value.number(ranks[a]) < Value.number(ranks[n]) else Value.number(memory.get(a, 0.0))
-			if attention != 0.0 and _input_node(a):
-				var index := a if a < INPUTS else INPUTS + a - EXTRA_INPUT_BASE
-				var m := sensor_module(index)
-				pre *= clampf(1.0 + attention * (focus[m] - 0.5 + 0.5 * module_signal[m]), 0.25, 1.75)
-			var key := "%d:%d" % [a, n]
-			var signal_value := rate * pre * output * gate
+		for item: Array in plastic_inputs:
+			var key: String = item[0]
+			var signal_value := Value.number(item[1]) * output * gate
 			next_traces[key] = clampf(0.92 * Value.number(traces.get(key, 0.0)) + (1.0 - mix) * signal_value, -0.5, 0.5)
 			if mix > 0.0:
 				eligibility[key] = clampf(signal_value, -0.16, 0.16)
@@ -462,12 +460,13 @@ func _mutate(genome: Dictionary) -> void:
 			e.append(edge_rate(genome, e))
 		if rng.randf() < 0.20:
 			e[4] = clampf(Value.number(e[4]) + rng.randfn(0.0, 0.012 * mutation_scale), -PLASTIC_LIMIT, PLASTIC_LIMIT)
-		if rng.randf() < minf(0.90, 0.65 * local_rate):
+		if rng.randf() < minf(0.85, 0.60 * local_rate):
 			if rng.randf() < minf(0.08, 0.025 * local_rate):
 				e[2] = rng.randf_range(-2.0, 2.0)
 			else:
-				e[2] = clampf(Value.number(e[2]) + rng.randfn(0.0, 0.35 * sigma), -5.0, 5.0)
-		if rng.randf() < minf(0.06, 0.015 * local_rate):
+				var shift := clampf(rng.randfn(0.0, 0.30 * sigma), -0.75, 0.75)
+				e[2] = clampf(Value.number(e[2]) + shift, -5.0, 5.0)
+		if rng.randf() < minf(0.045, 0.012 * local_rate):
 			e[3] = not Value.flag(e[3])
 	if edges.size() < edge_budget and rng.randf() < minf(0.65, 0.25 * growth):
 		var nodes := _nodes(edges, true)
@@ -711,6 +710,9 @@ func record_trial(report: Dictionary) -> bool:
 		var adjusted := Value.number(r["score"])
 		if not Value.flag(r.get("peer", false)):
 			adjusted += Trial.correction(difficulty_reference, Value.integer(r["group"]), Value.integer(r["level"]))
+			adjusted += Trial.matchup_correction(matchup_reference, Value.integer(r["character"]), Value.integer(r.get("opponent", -1), -1))
+		elif r.has("peer_elo"):
+			adjusted += Trial.peer_correction(Value.number(r["peer_elo"], ELO_INITIAL))
 		total += adjusted
 		worst = minf(worst, adjusted)
 		var behavior: PackedFloat32Array = r["descriptor"]
