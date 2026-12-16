@@ -339,3 +339,8 @@ or loot save directory. Windows Setup.bat continues to run both smoke tests.
 On Linux, the isolated native smoke runner retains its diagnostic log directory
 on failure even if NEAT_LOG_DIR was not set. Successful runs clean up only their
 own temporary diagnostics; explicitly configured log directories are preserved.
+
+Live result summaries show credited materials earned and automatic materials
+spent separately (for example, MATS +1/-12), even when salvage is immediately
+reinvested. Material income and spending feedback use the same actual amounts;
+rewards blocked by the bank cap are not shown as credited income.

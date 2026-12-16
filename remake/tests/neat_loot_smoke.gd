@@ -194,6 +194,23 @@ func _run() -> void:
 	loss_summary.add_materials(12)
 	loss_summary.record_result(false, 60.0)
 	check(loss_summary.reward_summary.begins_with("BOSS LOSS |") and loss_summary.crafted == 1 and not loss_summary.reward_summary.contains(" | LV "), "loss summary identifies outcome even when automation spends")
+	check(loss_summary.reward_summary.contains("MATS +0/-12"), "spending-only summary shows actual material flow")
+	var relief_spend := Loot.new(9970)
+	relief_spend.quiet = true
+	relief_spend.loss_streak = Loot.DROUGHT_INTERVAL - 1
+	relief_spend.add_materials(11)
+	relief_spend.record_result(false, 60.0)
+	check(relief_spend.materials == 0 and relief_spend.drought_materials == 1 and relief_spend.auto_crafted == 1, "loss relief can be immediately reinvested")
+	check(relief_spend.reward_summary.contains("MATS +1/-12") and relief_spend.spending_samples == 1, "summary separates credited relief from automatic spending")
+	var full_bank := Loot.new(9971)
+	full_bank.quiet = true
+	full_bank.materials = Loot.MATERIAL_LIMIT
+	full_bank.gear.fill(1.0e20)
+	full_bank.gear_rarity.fill(6)
+	full_bank.gear_bonus.fill(2047)
+	full_bank.loss_streak = Loot.DROUGHT_INTERVAL - 1
+	full_bank.record_result(false, 60.0)
+	check(full_bank.materials == Loot.MATERIAL_LIMIT and full_bank.drought_materials == 0 and full_bank.reward_summary == "LOSS | NO DROP", "uncredited relief at full bank is not advertised as earnings")
 	var dry_drop := Loot.new(8002)
 	dry_drop.quiet = true
 	dry_drop.live_matches = 10

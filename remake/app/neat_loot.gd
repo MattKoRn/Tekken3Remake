@@ -1389,10 +1389,14 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 			drought_materials = count_add(drought_materials, credited)
 			if credited > 0:
 				remember("DROUGHT RELIEF +" + str(credited))
-	update_economy(maxi(0, materials - before_materials))
+	# Capture actual credited income before automation spends it. Net
+	# change alone hides salvage or loss relief immediately reinvested.
+	var earned := maxi(0, materials - before_materials)
+	update_economy(earned)
 	var before_automation := materials
 	automate()
-	observe_spending(maxi(0, before_automation - materials))
+	var spent := maxi(0, before_automation - materials)
+	observe_spending(spent)
 	check_milestone()
 	var gains := equipped - before_equipped
 	var rejects := discarded - before_discarded
@@ -1401,8 +1405,8 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 	var reforges := reforged - before_reforged
 	var outcome := ("BOSS WIN" if boss else "WIN") if won else ("BOSS LOSS" if boss else "LOSS")
 	var level_summary := " | LV " + rpg_level_text(experience) + " " + rpg_progress_text(experience) if won else ""
-	if gains > 0 or rejects > 0 or crafts > 0 or promotions > 0 or reforges > 0 or materials != before_materials or (won and boss):
-		reward_summary = "%s | GEAR +%d SALVAGE %d CRAFT %d FUSE %d REFORGE %d MATS %+d" % [outcome, gains, rejects, crafts, promotions, reforges, materials - before_materials] + level_summary
+	if gains > 0 or rejects > 0 or crafts > 0 or promotions > 0 or reforges > 0 or earned > 0 or spent > 0 or (won and boss):
+		reward_summary = "%s | GEAR +%d SALVAGE %d CRAFT %d FUSE %d REFORGE %d MATS +%d/-%d" % [outcome, gains, rejects, crafts, promotions, reforges, earned, spent] + level_summary
 		announce("NEAT loot: " + reward_summary + (" | " + history[0] if not history.is_empty() else ""))
 	else:
 		reward_summary = outcome + " | NO DROP" + level_summary
