@@ -713,9 +713,25 @@ func _run() -> void:
 		if generated & 4:
 			selected_affixes += 1
 	check(selected_affixes > 430, "manual affix specialization statistically favored")
+	var additive_bias := Loot.new(9601)
+	additive_bias.quiet = true
+	additive_bias.priority = 2 # DEF already retained; HP is the next useful base bit.
+	var added_hp := 0
+	for draw in 1000:
+		var additive_mask := additive_bias.roll_player_bonus(2, 4)
+		check(Loot._bit_count(additive_mask) == 2, "additive specialization preserves base roll count")
+		if additive_mask & 1:
+			added_hp += 1
+	check(added_hp > 430, "additive bias favors a missing affix instead of retained DEF")
+	for draw in 40:
+		var signature_mask := additive_bias.roll_player_bonus(5, 127)
+		check(Loot._bit_count(signature_mask & 127) == 3 and Loot._bit_count(signature_mask & ~127) == 2, "fully unlocked base pool keeps natural signature rolls")
 	scaling_test.gear_rarity[1] = 6
 	scaling_test.gear_bonus[1] = 1
 	check(scaling_test.craft_mask(1) == 5 and scaling_test.gear_bonus[1] == 1, "divine preview adds preferred bit without mutation")
+	var preview_rng := scaling_test.rng.state
+	check(scaling_test.craft_affix_preview(1) == "DEF" and scaling_test.craft_affix_preview(0).is_empty() and scaling_test.craft_affix_preview(-1).is_empty(), "craft preview names the actual next affix only")
+	check(scaling_test.rng.state == preview_rng and scaling_test.gear_bonus[1] == 1, "craft preview does not consume RNG or mutate equipment")
 	scaling_test.economy_samples = 20
 	scaling_test.income_ema = Loot.ECONOMY_TARGET
 	var prior_reserve := scaling_test.reserve_fraction()

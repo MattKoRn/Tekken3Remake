@@ -406,17 +406,26 @@ func preferred_affix(mask: int) -> int:
 		return bit
 	return -1
 
-func roll_player_bonus(tier: int) -> int:
+func roll_player_bonus(tier: int, existing: int = 0) -> int:
 	var mask := roll_bonus(tier)
 	if mask == 0 or (priority < 0 and combat_samples < SPECIALIZE_SAMPLES) or rng.randf() >= AFFIX_BIAS:
 		return mask
-	var preferred := preferred_affix(0)
+	# Replacement drops pass zero; additive upgrades pass the retained mask.
+	# Don't waste a specialization roll on an affix already unlocked.
+	var preferred := preferred_affix(existing)
 	if preferred < 0 or (mask & (1 << preferred)) != 0:
 		return mask
-	# Replace one newly rolled bit, never an existing equipped affix.
-	var rank := rng.randi_range(0, _bit_count(mask & ((1 << BASE_AFFIX_COUNT) - 1)) - 1)
+	var base_mask := mask & ((1 << BASE_AFFIX_COUNT) - 1)
+	# When possible replace a duplicate base bit, preserving other new gains.
+	# Signature bits are never candidates for replacement.
+	var candidates := base_mask & existing
+	if candidates == 0:
+		candidates = base_mask
+	if candidates == 0:
+		return mask
+	var rank := rng.randi_range(0, _bit_count(candidates) - 1)
 	for bit in BASE_AFFIX_COUNT:
-		if (mask & (1 << bit)) == 0:
+		if (candidates & (1 << bit)) == 0:
 			continue
 		if rank == 0:
 			return (mask & ~(1 << bit)) | (1 << preferred)
@@ -836,6 +845,16 @@ func craft_mask(slot: int) -> int:
 				return mask | (1 << bit)
 	return mask
 
+## The Divine craft preview is deterministic and never spends or rolls RNG.
+func craft_affix_preview(slot: int) -> String:
+	if slot < 0 or slot >= SLOTS.size():
+		return ""
+	var added := craft_mask(slot) & ~gear_bonus[slot]
+	for bit in BONUS_NAMES.size():
+		if added & (1 << bit):
+			return BONUS_NAMES[bit]
+	return ""
+
 ## Shared eligibility for manual input, the equipment screen and automation.
 func craft_can_improve(slot: int) -> bool:
 	if slot < 0 or slot >= SLOTS.size():
@@ -871,7 +890,7 @@ func craft(slot: int, persist: bool = true) -> bool:
 ## all existing affixes and sets. If the bonus roll is entirely redundant, choose
 ## one missing eligible bit instead (unless every eligible bit is unlocked).
 func fusion_mask(existing: int, tier: int) -> int:
-	var combined := existing | roll_player_bonus(tier)
+	var combined := existing | roll_player_bonus(tier, existing)
 	if combined != existing:
 		return combined
 	var missing := PackedInt32Array()
@@ -1167,7 +1186,7 @@ func roll_drop(average: float, minimum_tier: int = 0, guaranteed: bool = false, 
 	# without inflating the original power roll or its guaranteed minimum.
 	if guaranteed:
 		tier = maxi(tier, gear_rarity[slot])
-	var mask := roll_player_bonus(tier)
+	var mask := roll_player_bonus(tier, gear_bonus[slot] if guaranteed else 0)
 	var set_id := roll_player_set(slot, tier)
 	if guaranteed:
 		# Outscore even the previous item's preferred affinity and set synergy.

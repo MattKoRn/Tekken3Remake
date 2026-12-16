@@ -36,9 +36,11 @@ low survival or high remaining opponent HP can override rotation with Guard,
 Assault or Sustain. A bounded 8%-weight EMA records final HP fractions only;
 manual priorities override all automatic specialization. When manual priority or
 combat feedback is available, 35% of nonempty player affix rolls attempt to
-include a preferred useful affix without increasing roll count. Opponent rolls
-remain uniform. Divine crafting adds a preferred missing bit without removing
-any existing ones. This is a heuristic, not a learned build policy or global inventory
+include a preferred useful affix without increasing roll count. Additive fusion
+and pity rolls exclude already unlocked bits from the preferred-affix choice
+and replace a redundant base roll first when possible. Opponent rolls remain
+uniform. Divine crafting adds a preferred missing bit without removing any
+existing ones. This is a heuristic, not a learned build policy or global inventory
 search. Rejected and displaced gear is immediately salvaged.
 
 Common, Uncommon, Rare, Epic, Legendary, Mythic and Divine normal-drop
@@ -211,7 +213,7 @@ equipped) is selected by raw power, then rarity on a tie; the graphical report s
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 Craft buttons show the remaining material shortfall or the floating-point power
-limit, and failed saves disable crafting and priority changes. Equipment
+limit, preview the next Divine affix when affordable, and failed saves disable crafting and priority changes. Equipment
 comparisons use reciprocal multipliers for large disadvantages; the reserve
 label explicitly identifies when no fusion is available. Match reward
 summaries always identify the outcome and include RPG progression on victories.

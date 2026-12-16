@@ -331,7 +331,8 @@ func _draw_equipment() -> void:
 		elif not craft_ready:
 			craft_label = "NEED " + str(maxi(0, cost - loot.materials)) + " MORE MATS"
 		else:
-			craft_label = "C  +%d%% / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), cost]
+			var next_affix := loot.craft_affix_preview(selected_slot)
+			craft_label = "C +%d%%%s / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), " " + next_affix if not next_affix.is_empty() else "", cost]
 	_button(CRAFT_BUTTON, craft_label, craft_ready)
 	_button(SWITCH_BUTTON, "TAB  YOUR GEAR" if opponent_page else "TAB  OPPONENT")
 	_label("P: " + (("AUTO " + loot.strategy_name()) if loot.priority < 0 else Loot.AFFINITIES[loot.priority]) + "   UP/DOWN: SLOT", 24, 436, 320, 13, 10, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
