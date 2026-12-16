@@ -23,7 +23,9 @@ const RARITIES: Array[String] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDAR
 const RARITY_WEIGHTS: Array[float] = [0.52, 0.29, 0.13, 0.045, 0.013, 0.0018, 0.0002]
 const RARITY_FACTORS: Array[float] = [1.0, 1.12, 1.30, 1.60, 2.15, 3.0, 4.8]
 const SETS: Array[String] = ["IRON", "FURY", "SPIRIT"]
-const BONUS_NAMES: Array[String] = ["HP", "ATK", "DEF", "REGEN", "CRIT", "CHANCE", "DRAIN"]
+const BONUS_NAMES: Array[String] = ["HP", "ATK", "DEF", "REGEN", "CRIT", "CHANCE", "DRAIN", "TITAN", "FURY", "VAMP", "PRECISION"]
+const BASE_AFFIX_COUNT := 7
+const ITEM_LEVEL_STEP := 0.025 # Each item level represents about 5.9% stored power.
 const PITY_WINS := 20
 const MATERIAL_LIMIT := 9000000000000000
 const HISTORY_LIMIT := 12
@@ -85,12 +87,17 @@ const SET_BIAS := 0.65
 const OFFLINE_EFFICIENCY := 0.25
 const HEARTBEAT_MS := 30000
 const AUTO_ACTION_LIMIT := 64
-const OFFLINE_BOSS_RATE := 0.0015
+const OFFLINE_ELITE_RATE := 0.006
+const OFFLINE_WORLD_RATE := 0.0006
+const OFFLINE_ELITE_POWER := 0.35
+const OFFLINE_WORLD_POWER := 0.75
 const OFFLINE_PITY_WINS := 200
 var fused := 0
 var auto_crafted := 0
 var recent_win_rate := 0.5
-var offline_boss_wins := 0
+var offline_boss_wins := 0 # Includes legacy boss drops and both new classes.
+var offline_elite_wins := 0
+var offline_world_wins := 0
 var offline_pity_rewards := 0
 var gear := PackedFloat64Array()
 var enemy := PackedFloat64Array()
@@ -265,6 +272,17 @@ static func format_power(value: float) -> String:
 		mantissa /= 1000.0
 	return "%.2f%s" % [mantissa, suffix(group)]
 
+## Derived from existing log-power; no new persisted item fields.
+static func item_level_text(power: float) -> String:
+	if not is_finite(power) or power < 0.0:
+		return "?"
+	if power >= 1.0e12:
+		return format_power(log10(power) - log10(ITEM_LEVEL_STEP))
+	return str(1 + floori(power / ITEM_LEVEL_STEP + 1.0e-9))
+
+static func affix_pool_size(tier: int) -> int:
+	return BONUS_NAMES.size() if tier >= 4 else BASE_AFFIX_COUNT
+
 static func elapsed_text(seconds: int) -> String:
 	var s := maxi(0, seconds)
 	return "%dD %02dH %02dM %02dS" % [s / 86400, (s / 3600) % 24, (s / 60) % 60, s % 60]
@@ -302,10 +320,24 @@ static func profile(items: PackedFloat64Array, affinities: PackedInt32Array, bon
 			if mask & (1 << bit):
 				if bit < 5:
 					result[bit] += log10(1.08)
-				elif bit == 5:
-					result[5] += 0.04
 				else:
-					result[6] += 0.04
+					match bit:
+						5:
+							result[5] += 0.04
+						6:
+							result[6] += 0.04
+						7: # Titan: health and armour.
+							result[0] += log10(1.12)
+							result[2] += log10(1.12)
+						8: # Fury: attack and critical power.
+							result[1] += log10(1.12)
+							result[4] += log10(1.12)
+						9: # Vampiric: regeneration and lifesteal.
+							result[3] += log10(1.12)
+							result[6] += 0.06
+						10: # Precision: attack and critical chance.
+							result[1] += log10(1.08)
+							result[5] += 0.06
 	var counts := set_counts(sets)
 	for kind in counts.size():
 		var bonus := 0.0
@@ -370,8 +402,8 @@ func roll_player_bonus(tier: int) -> int:
 	if preferred < 0 or (mask & (1 << preferred)) != 0:
 		return mask
 	# Replace one newly rolled bit, never an existing equipped affix.
-	var rank := rng.randi_range(0, _bit_count(mask) - 1)
-	for bit in BONUS_NAMES.size():
+	var rank := rng.randi_range(0, _bit_count(mask & ((1 << BASE_AFFIX_COUNT) - 1)) - 1)
+	for bit in BASE_AFFIX_COUNT:
 		if (mask & (1 << bit)) == 0:
 			continue
 		if rank == 0:
@@ -383,8 +415,19 @@ func roll_bonus(tier: int) -> int:
 	var mask := 0
 	var wanted := mini(4, 1 + tier / 2) if tier > 0 else 0
 	for draw in wanted:
-		var rank := rng.randi_range(0, BONUS_NAMES.size() - draw - 1)
-		for bit in BONUS_NAMES.size():
+		var rank := rng.randi_range(0, BASE_AFFIX_COUNT - draw - 1)
+		for bit in BASE_AFFIX_COUNT:
+			if mask & (1 << bit):
+				continue
+			if rank == 0:
+				mask |= 1 << bit
+				break
+			rank -= 1
+	# Legendary+ receives a distinct signature affix, Mythic/Divine get two.
+	var signatures := 0 if tier < 4 else (1 if tier == 4 else 2)
+	for draw in signatures:
+		var rank := rng.randi_range(0, BONUS_NAMES.size() - BASE_AFFIX_COUNT - draw - 1)
+		for bit in range(BASE_AFFIX_COUNT, BONUS_NAMES.size()):
 			if mask & (1 << bit):
 				continue
 			if rank == 0:
@@ -699,7 +742,7 @@ func remember(message: String) -> void:
 func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int = 0, set_id: int = -1, source: String = "DROP", track: bool = true) -> bool:
 	if save_error:
 		return false
-	if slot < 0 or slot >= gear.size() or not is_finite(power) or power < 0.0 or tier < 0 or tier >= RARITIES.size() or mask < 0 or mask >= (1 << BONUS_NAMES.size()) or set_id < -1 or set_id >= SETS.size():
+	if slot < 0 or slot >= gear.size() or not is_finite(power) or power < 0.0 or tier < 0 or tier >= RARITIES.size() or mask < 0 or mask >= (1 << affix_pool_size(tier)) or set_id < -1 or set_id >= SETS.size():
 		return false
 	var kind := slot % AFFINITIES.size() if affinity < 0 or affinity >= AFFINITIES.size() else affinity
 	if track:
@@ -872,7 +915,7 @@ func reforge_bit(slot: int, baseline := PackedFloat64Array()) -> int:
 		baseline = profile(gear, gear_affix, gear_bonus, gear_set)
 	var best := -1
 	var gain := EQUIP_MARGIN
-	for bit in BONUS_NAMES.size():
+	for bit in affix_pool_size(gear_rarity[slot]):
 		if gear_bonus[slot] & (1 << bit):
 			continue
 		var candidate := item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot],
@@ -886,7 +929,7 @@ func reforge(slot: int, bit: int, persist: bool = true) -> bool:
 	if save_error or slot < 0 or slot >= SLOTS.size() or bit < 0 or bit >= BONUS_NAMES.size():
 		return false
 	var cost := reforge_cost(slot)
-	if cost == MATERIAL_LIMIT or materials < cost or (gear_bonus[slot] & (1 << bit)) != 0:
+	if bit >= affix_pool_size(gear_rarity[slot]) or cost == MATERIAL_LIMIT or materials < cost or (gear_bonus[slot] & (1 << bit)) != 0:
 		return false
 	var next_mask := gear_bonus[slot] | (1 << bit)
 	if item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot], next_mask, gear_set[slot]) <= EQUIP_MARGIN:
@@ -1215,12 +1258,12 @@ func offline_reward_base(stage: int, level_power: float) -> float:
 	# No equipped-item anchor for ordinary offline drops.
 	return level_power + 0.75 * stage_power(stage, live_wins) + (0.12 if stage >= 8 else 0.0)
 
-func offline_win_weights(level_power: float) -> PackedFloat64Array:
+func offline_win_weights(level_power: float, extra_power: float = 0.0) -> PackedFloat64Array:
 	var power := offline_strength(profile(gear, gear_affix, gear_bonus, gear_set))
 	var skill := (recent_win_rate - 0.5) * 0.35
 	var weights := PackedFloat64Array()
 	for stage in 10:
-		var opponent := combat_log(offline_enemy_power(stage, level_power) + 0.04)
+		var opponent := combat_log(offline_enemy_power(stage, level_power) + extra_power + 0.04)
 		weights.append(clampf(0.5 + 0.35 * tanh((power - opponent) * 2.0 + skill), 0.15, 0.85))
 	return weights
 
@@ -1230,8 +1273,24 @@ static func offline_weight_sum(weights: PackedFloat64Array) -> float:
 		total += weight
 	return total
 
+static func offline_class_win_rates(normal: PackedFloat64Array, elite: PackedFloat64Array, world: PackedFloat64Array) -> PackedFloat64Array:
+	return PackedFloat64Array([
+		(1.0 - OFFLINE_ELITE_RATE - OFFLINE_WORLD_RATE) * offline_weight_sum(normal) / 10.0,
+		OFFLINE_ELITE_RATE * offline_weight_sum(elite) / 10.0,
+		OFFLINE_WORLD_RATE * offline_weight_sum(world) / 10.0])
+
 func offline_win_probability() -> float:
-	return clampf(offline_weight_sum(offline_win_weights(rpg_level_power(experience))) / 10.0, 0.15, 0.85)
+	var level_power := rpg_level_power(experience)
+	var rates := offline_class_win_rates(offline_win_weights(level_power), offline_win_weights(level_power, OFFLINE_ELITE_POWER), offline_win_weights(level_power, OFFLINE_WORLD_POWER))
+	return clampf(offline_weight_sum(rates), 0.15, 0.85)
+
+## Conditional multinomial class assignment, conserving wins and losses from the
+## existing elapsed-time scheduler (all classes have the same fight duration).
+func offline_class_counts(count: int, rates: PackedFloat64Array) -> PackedInt64Array:
+	var total := offline_weight_sum(rates)
+	var worlds := binomial(count, rates[2] / maxf(1.0e-12, total))
+	var elites := binomial(count - worlds, rates[1] / maxf(1.0e-12, total - rates[2]))
+	return PackedInt64Array([count - worlds - elites, elites, worlds])
 
 ## Conditional on winning: harder bands are less frequent among victories.
 ## Marginalizing the independent difficulty roll makes batched win counts
@@ -1293,36 +1352,49 @@ func offline(seconds: int) -> Dictionary:
 	seconds = maxi(0, seconds)
 	if save_error or seconds == 0:
 		return {"seconds": seconds, "wins": 0, "losses": 0, "penalty_seconds": 0, "penalty_paid": 0, "penalty_remaining": offline_penalty_remaining, "drops": 0, "upgrades": 0, "discarded": 0,
-			"boss_drops": 0, "pity_rewards": 0, "crafts": 0, "fusions": 0, "reforges": 0,
+			"boss_drops": 0, "elite_wins": 0, "elite_losses": 0, "world_wins": 0, "world_losses": 0, "pity_rewards": 0, "crafts": 0, "fusions": 0, "reforges": 0,
 			"xp": -1.0, "xp_before": xp_before, "xp_after": xp_before, "best": -1.0, "slot": -1, "best_tier": 0, "rare_drops": 0,
 			"before": average, "after": average, "materials": 0, "materials_earned": 0,
 			"materials_spent": 0, "win_carry": offline_win_carry}
 	var fight_seconds := maxi(OFFLINE_MIN_FIGHT_SECONDS, roundi(match_seconds / OFFLINE_EFFICIENCY))
 	var weights := offline_win_weights(level_power)
-	var schedule := offline_schedule(seconds, clampf(offline_weight_sum(weights) / 10.0, 0.15, 0.85), fight_seconds)
+	var elite_weights := offline_win_weights(level_power, OFFLINE_ELITE_POWER)
+	var world_weights := offline_win_weights(level_power, OFFLINE_WORLD_POWER)
+	var rates := offline_class_win_rates(weights, elite_weights, world_weights)
+	var schedule := offline_schedule(seconds, clampf(offline_weight_sum(rates), 0.15, 0.85), fight_seconds)
 	var wins := Value.integer(schedule["wins"], 0)
 	var losses := Value.integer(schedule["losses"], 0)
 	var previous_offline_dry := offline_dry_wins
 	offline_dry_wins = count_add(offline_dry_wins, wins)
-	# Disjoint boss/ordinary outcomes, so one estimated win cannot yield both base drops.
-	var boss_drops := binomial(wins, OFFLINE_BOSS_RATE)
-	var normal_drops := binomial(wins - boss_drops, OFFLINE_DROP_CHANCE / (1.0 - OFFLINE_BOSS_RATE))
+	# Class assignment is conditional on the simulated result, not an extra
+	# post-win boss roll. Defeats of any class already paid the cooldown.
+	var victories := offline_class_counts(wins, rates)
+	var defeat_rates := PackedFloat64Array([1.0 - OFFLINE_ELITE_RATE - OFFLINE_WORLD_RATE - rates[0], OFFLINE_ELITE_RATE - rates[1], OFFLINE_WORLD_RATE - rates[2]])
+	var defeats := offline_class_counts(losses, defeat_rates)
+	var elite_drops := victories[1]
+	var world_drops := victories[2]
+	var boss_drops := elite_drops + world_drops
+	var normal_drops := binomial(victories[0], OFFLINE_DROP_CHANCE)
 	# Crossing a twenty-win upgrade-drought boundary cannot produce an empty batch.
 	# Use the persisted drought rather than claim length, so short claims also accumulate.
 	if wins > 0 and normal_drops == 0 and boss_drops == 0 and offline_dry_wins / OFFLINE_DROP_DROUGHT > previous_offline_dry / OFFLINE_DROP_DROUGHT:
 		normal_drops = 1
 	var drops := normal_drops + boss_drops
 	offline_boss_wins = count_add(offline_boss_wins, boss_drops)
+	offline_elite_wins = count_add(offline_elite_wins, elite_drops)
+	offline_world_wins = count_add(offline_world_wins, world_drops)
 	var crafted_before := crafted
 	var fused_before := fused
 	var reforged_before := reforged
 	var xp := -1.0
 	if wins > 0:
-		xp = RPG_OFFLINE_XP_LOG + rpg_rank(xp_before) + log10(float(wins) * offline_xp_factor(weights))
+		var weighted_xp := float(victories[0]) * offline_xp_factor(weights) + float(elite_drops) * 1.5 * offline_xp_factor(elite_weights) + float(world_drops) * 3.0 * offline_xp_factor(world_weights)
+		xp = RPG_OFFLINE_XP_LOG + rpg_rank(xp_before) + log10(weighted_xp)
 		add_experience(xp)
 	var materials_before := materials
 	var remaining := normal_drops
-	var remaining_boss := boss_drops
+	var remaining_elite := elite_drops
+	var remaining_world := world_drops
 	var upgrades := 0
 	var rare_drops := 0
 	var best := -1.0
@@ -1337,64 +1409,69 @@ func offline(seconds: int) -> Dictionary:
 		remaining_weight += weight
 	# Up to three independent candidate groups per slot and rarity.
 	for slot in SLOTS.size():
-		if remaining == 0 and remaining_boss == 0:
+		if remaining == 0 and remaining_elite == 0 and remaining_world == 0:
 			break
 		var share := clampf(shares[slot] / remaining_weight, 0.0, 1.0)
 		remaining_weight -= shares[slot]
 		var ordinary := remaining if slot == SLOTS.size() - 1 else binomial(remaining, share)
-		var bosses := remaining_boss if slot == SLOTS.size() - 1 else binomial(remaining_boss, share)
+		var elites := remaining_elite if slot == SLOTS.size() - 1 else binomial(remaining_elite, share)
+		var worlds := remaining_world if slot == SLOTS.size() - 1 else binomial(remaining_world, share)
 		remaining -= ordinary
-		remaining_boss -= bosses
-		var count := ordinary + bosses
+		remaining_elite -= elites
+		remaining_world -= worlds
+		var count := ordinary + elites + worlds
 		if count == 0:
 			continue
-		var left := ordinary
-		var boss_left := bosses
-		var weight_left := 1.0
 		var salvage := 0
 		var chosen: Dictionary = {}
 		var chosen_score := -INF
 		var baseline := profile(gear, gear_affix, gear_bonus, gear_set)
-		var anchor := offline_reward_base(9, level_power) # Upper bound for skipping extra candidate work.
-		for tier in RARITIES.size():
-			if left == 0 and boss_left == 0:
-				break
-			var probability := clampf(RARITY_WEIGHTS[tier] / weight_left, 0.0, 1.0)
-			var number := left if tier == RARITIES.size() - 1 else binomial(left, probability)
-			left -= number
-			# Boss rarity floors all common through epic rolls at epic.
-			if tier >= 3:
-				var boss_probability := (1.0 - RARITY_WEIGHTS[4] - RARITY_WEIGHTS[5] - RARITY_WEIGHTS[6]) if tier == 3 else probability
-				var boss_number := boss_left if tier == RARITIES.size() - 1 else binomial(boss_left, boss_probability)
-				boss_left -= boss_number
-				number += boss_number
-			weight_left -= RARITY_WEIGHTS[tier]
-			if number == 0:
-				continue
-			rarity_drops[tier] = count_add(rarity_drops[tier], number)
-			if tier >= 2:
-				rare_drops += number
-			salvage += number * (1 + tier)
-			# Spend extra candidate work only when the group can plausibly improve the build.
-			var groups := mini(OFFLINE_CANDIDATES, number)
-			if anchor + log10(1.4 * RARITY_FACTORS[tier]) + 0.5 < gear[slot]:
-				groups = 1
-			for group in groups:
-				var group_size := number / groups + (1 if group < number % groups else 0)
-				var factor := (0.7 + 0.7 * pow(rng.randf(), 1.0 / float(group_size))) * RARITY_FACTORS[tier]
-				var difficulty := offline_reward_stage(weights)
-				var power := maxf(0.0, offline_reward_base(difficulty, level_power) + log10(factor))
-				var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
-				var mask := roll_player_bonus(tier)
-				var set_id := roll_player_set(slot, tier)
-				if best_slot < 0 or power > best:
-					best = power
-					best_slot = slot
-					best_tier = tier
-				var candidate_score := item_score(slot, power, affinity, tier, mask, set_id, baseline)
-				if chosen.is_empty() or candidate_score > chosen_score:
-					chosen_score = candidate_score
-					chosen = {"power": power, "affinity": affinity, "tier": tier, "mask": mask, "set": set_id}
+		# Keep class groups separate so a world-boss drop always has its own
+		# rarity floor and reward power, even in a century-long batch.
+		for kind in 3:
+			var left := ordinary if kind == 0 else (elites if kind == 1 else worlds)
+			var floor_tier := 0 if kind == 0 else (3 if kind == 1 else 5)
+			var class_weights := weights if kind == 0 else (elite_weights if kind == 1 else world_weights)
+			var extra := 0.0 if kind == 0 else (OFFLINE_ELITE_POWER if kind == 1 else OFFLINE_WORLD_POWER)
+			var weight_left := 1.0
+			for tier in RARITIES.size():
+				if left == 0:
+					break
+				if tier < floor_tier:
+					continue
+				var tier_weight := RARITY_WEIGHTS[tier]
+				if tier == floor_tier:
+					for lower in floor_tier:
+						tier_weight += RARITY_WEIGHTS[lower]
+				var probability := clampf(tier_weight / maxf(1.0e-12, weight_left), 0.0, 1.0)
+				var number := left if tier == RARITIES.size() - 1 else binomial(left, probability)
+				left -= number
+				weight_left -= tier_weight
+				if number == 0:
+					continue
+				rarity_drops[tier] = count_add(rarity_drops[tier], number)
+				if tier >= 2:
+					rare_drops += number
+				salvage += number * (1 + tier)
+				var groups := mini(OFFLINE_CANDIDATES, number)
+				if offline_reward_base(9, level_power) + extra + log10(1.4 * RARITY_FACTORS[tier]) + 0.5 < gear[slot]:
+					groups = 1
+				for group in groups:
+					var group_size := number / groups + (1 if group < number % groups else 0)
+					var factor := (0.7 + 0.7 * pow(rng.randf(), 1.0 / float(group_size))) * RARITY_FACTORS[tier]
+					var difficulty := offline_reward_stage(class_weights)
+					var power := maxf(0.0, offline_reward_base(difficulty, level_power) + extra + log10(factor))
+					var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
+					var mask := roll_player_bonus(tier)
+					var set_id := roll_player_set(slot, tier)
+					if best_slot < 0 or power > best:
+						best = power
+						best_slot = slot
+						best_tier = tier
+					var candidate_score := item_score(slot, power, affinity, tier, mask, set_id, baseline)
+					if chosen.is_empty() or candidate_score > chosen_score:
+						chosen_score = candidate_score
+						chosen = {"power": power, "affinity": affinity, "tier": tier, "mask": mask, "set": set_id}
 		if not chosen.is_empty():
 			var tier := Value.integer(chosen["tier"], 0)
 			if offer(slot, Value.number(chosen["power"], NAN), Value.integer(chosen["affinity"], -1), tier, Value.integer(chosen["mask"], 0), Value.integer(chosen["set"], -1), "OFFLINE", false):
@@ -1425,7 +1502,7 @@ func offline(seconds: int) -> Dictionary:
 	return {"seconds": seconds, "wins": wins, "losses": losses,
 		"penalty_seconds": Value.integer(schedule["penalty_seconds"], 0), "penalty_paid": Value.integer(schedule["penalty_paid"], 0),
 		"penalty_remaining": offline_penalty_remaining, "drops": drops, "upgrades": upgrades,
-		"boss_drops": boss_drops, "pity_rewards": pity, "crafts": crafted - crafted_before, "fusions": fused - fused_before, "reforges": reforged - reforged_before,
+		"boss_drops": boss_drops, "elite_wins": elite_drops, "elite_losses": defeats[1], "world_wins": world_drops, "world_losses": defeats[2], "pity_rewards": pity, "crafts": crafted - crafted_before, "fusions": fused - fused_before, "reforges": reforged - reforged_before,
 		"discarded": drops - upgrades, "xp": xp, "xp_before": xp_before, "xp_after": experience, "best": best, "slot": best_slot,
 		"before": average, "after": mean_power(gear), "materials": materials - materials_before,
 		"rare_drops": rare_drops, "best_tier": best_tier, "materials_earned": materials_earned,
@@ -1439,7 +1516,7 @@ func merge_report(report: Dictionary) -> void:
 		pending["materials_partial"] = true
 	if not pending.has("losses") or not report.has("losses"):
 		pending["offline_sim_partial"] = true
-	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
+	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "elite_wins", "elite_losses", "world_wins", "world_losses", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		var old_value := Value.integer(pending.get(key, 0), 0)
 		var new_value := Value.integer(report.get(key, 0), 0)
 		if key == "materials":
@@ -1483,7 +1560,7 @@ func heartbeat(force: bool = false) -> void:
 
 func _snapshot() -> Dictionary:
 	return {"version": 2, "automation": {"fused": fused, "auto_crafted": auto_crafted,
-		"recent_win_rate": recent_win_rate, "offline_boss_wins": offline_boss_wins, "offline_pity_rewards": offline_pity_rewards,
+		"recent_win_rate": recent_win_rate, "offline_boss_wins": offline_boss_wins, "offline_elite_wins": offline_elite_wins, "offline_world_wins": offline_world_wins, "offline_pity_rewards": offline_pity_rewards,
 		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_penalty_remaining": offline_penalty_remaining, "offline_dry_wins": offline_dry_wins,
 		"income_ema": income_ema, "economy_samples": economy_samples, "power_milestone": power_milestone, "offline_materials_earned": offline_materials_earned,
 		"dry_matches": dry_matches, "live_pity_rewards": live_pity_rewards, "reforged": reforged,
@@ -1527,7 +1604,7 @@ func _restore(data: Dictionary) -> bool:
 		return false
 	# Reject corrupt report fields before mutating any restored state.
 	var restored_report := report as Dictionary
-	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
+	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "rare_drops", "boss_drops", "elite_wins", "elite_losses", "world_wins", "world_losses", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		if restored_report.has(key) and _exact_integer(restored_report[key], -1) < 0:
 			return false
 	for key: String in ["xp", "xp_before", "xp_after", "best", "before", "after"]:
@@ -1595,7 +1672,7 @@ func _restore(data: Dictionary) -> bool:
 			var tier := _exact_integer(tier_items[i], -1)
 			var mask := _exact_integer(mask_items[i], -1)
 			var set_id := _exact_integer(set_items[i], -2)
-			if tier < 0 or tier >= RARITIES.size() or mask < 0 or mask >= (1 << BONUS_NAMES.size()) or set_id < -1 or set_id >= SETS.size():
+			if tier < 0 or tier >= RARITIES.size() or mask < 0 or mask >= (1 << affix_pool_size(tier)) or set_id < -1 or set_id >= SETS.size():
 				return false
 			tiers[i] = tier
 			masks[i] = mask
@@ -1627,6 +1704,10 @@ func _restore(data: Dictionary) -> bool:
 	var restored_rate := Value.number(auto.get("recent_win_rate", 0.5), NAN)
 	var restored_offline_boss := _exact_integer(auto.get("offline_boss_wins", 0), -1)
 	var restored_offline_pity := _exact_integer(auto.get("offline_pity_rewards", 0), -1)
+	var restored_elite := _exact_integer(auto.get("offline_elite_wins", 0), -1)
+	var restored_world := _exact_integer(auto.get("offline_world_wins", 0), -1)
+	if restored_elite < 0 or restored_world < 0 or restored_elite > restored_offline_boss or restored_world > restored_offline_boss - restored_elite:
+		return false
 	if restored_fused < 0 or restored_auto_crafts < 0 or restored_auto_crafts > restored_crafted or not is_finite(restored_rate) or restored_rate < 0.0 or restored_rate > 1.0 or restored_offline_boss < 0 or restored_offline_pity < 0:
 		return false
 	var restored_boss_matches := _exact_integer(auto.get("boss_matches", 0), -1)
@@ -1687,6 +1768,8 @@ func _restore(data: Dictionary) -> bool:
 	auto_crafted = restored_auto_crafts
 	recent_win_rate = restored_rate
 	offline_boss_wins = restored_offline_boss
+	offline_elite_wins = restored_elite
+	offline_world_wins = restored_world
 	offline_pity_rewards = restored_offline_pity
 	gear = values
 	gear_affix = restored_affixes
