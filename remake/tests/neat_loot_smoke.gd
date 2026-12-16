@@ -39,7 +39,10 @@ func _run() -> void:
 	var report := loot.offline(86400 * 365 * 100)
 	check(Value.integer(report["seconds"], -1) == 86400 * 365 * 100, "no offline duration cap")
 	check(Value.integer(report["drops"], -1) == Value.integer(report["upgrades"], -1) + Value.integer(report["discarded"], -1), "offline reward accounting")
-	check(float(report["drops"]) / float(report["wins"]) > 0.03 and float(report["drops"]) / float(report["wins"]) < 0.07, "offline drop frequency follows revised odds")
+	var report_wins := Value.number(report["wins"], 0.0)
+	var report_drops := Value.number(report["drops"], -1.0)
+	var drop_frequency := report_drops / maxf(1.0, report_wins)
+	check(report_wins > 0.0 and drop_frequency > 0.03 and drop_frequency < 0.07, "offline drop frequency follows revised odds")
 	check(Value.integer(report["boss_drops"], -1) >= 0 and Value.integer(report["fusions"], -1) >= 0, "offline automation report")
 	loot.merge_report(report)
 	var snapshot := loot._snapshot()
@@ -90,7 +93,7 @@ func _run() -> void:
 	dry_offline.quiet = true
 	dry_offline.offline_dry_wins = Loot.OFFLINE_DROP_DROUGHT - 1
 	var dry_claim := dry_offline.offline(960)
-	check(int(dry_claim["wins"]) == 1 and int(dry_claim["drops"]) >= 1 and int(dry_claim["drops"]) == int(dry_claim["upgrades"]) + int(dry_claim["discarded"]), "offline drought yields accounted loot across claims")
+	check(Value.integer(dry_claim["wins"], -1) == 1 and Value.integer(dry_claim["drops"], -1) >= 1 and Value.integer(dry_claim["drops"], -1) == Value.integer(dry_claim["upgrades"], -1) + Value.integer(dry_claim["discarded"], -1), "offline drought yields accounted loot across claims")
 	check(dry_offline.live_matches == 0 and dry_offline.live_wins == 0, "offline guarantee never records live wins")
 	var visible_drop := Loot.new(8004)
 	check(visible_drop.offer(0, 2.0) and visible_drop.notification_serial == 1, "common upgrade has a notice")
