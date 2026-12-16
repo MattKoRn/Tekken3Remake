@@ -31,8 +31,8 @@ func break_sequence() -> void:
 	last_slot = -1
 	was_attacking = false
 
-func observe(attacking: bool, recovering: bool, guarding: bool, slot: int, distance: float, closing: float, attack_age: int) -> void:
-	var onset := attacking and (not was_attacking or slot != last_slot)
+func observe(attacking: bool, recovering: bool, guarding: bool, slot: int, distance: float, closing: float, attack_age: int, restarted: bool = false) -> void:
+	var onset := attacking and (restarted or not was_attacking or slot != last_slot)
 	if state >= 0:
 		observations[state] = mini(120, observations[state] + 1)
 		var alpha := 1.0 / float(observations[state] + 3)
@@ -61,7 +61,9 @@ func features() -> PackedFloat32Array:
 	if state >= 0:
 		var offset := state * 4
 		# Scaled onset tendency, not a calibrated eight-frame probability.
-		result[0] = clampf(outcomes[offset] * 8.0, 0.0, 1.0)
+		# Shrink sparse predictions toward zero until enough observations exist.
+		var confidence := float(observations[state]) / float(observations[state] + 8)
+		result[0] = clampf(outcomes[offset] * 8.0 * confidence, 0.0, 1.0)
 		result[1] = outcomes[offset + 1]
 		result[2] = outcomes[offset + 2]
 		result[3] = outcomes[offset + 3]

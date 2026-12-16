@@ -97,6 +97,14 @@ try {
         & $Godot @arguments 2>&1 | ForEach-Object { Write-Host $_ }
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
+        # Godot may return zero despite fatal GDScript load errors.
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            $fatal = Select-String -LiteralPath $log -Pattern 'SCRIPT ERROR:.*Parse Error|Parse Error:|Compile Error:|Failed to load script|Failed to compile' -Quiet
+            if ($fatal) {
+                $code = 2
+                Write-Host 'Script compilation failure: automatic restart disabled.'
+            }
+        }
         if ((Test-Path -LiteralPath $stopFile -PathType Leaf) -or $code -eq 0 -or $code -eq 2 -or $code -eq -1073741510 -or $code -eq 3221225786 -or -not $supervise) { break }
         if (((Get-Date) - $started).TotalMinutes -ge 10) { $failures = 0 }
         $failures++

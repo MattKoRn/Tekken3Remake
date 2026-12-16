@@ -123,6 +123,16 @@ var _old_enemy_recover_frames := 0
 var _attack_started_during_recovery := false
 var _punished_serial := -1
 var _late_passive_frames := 0
+var _finished_match := false
+var _old_self_frame := 0
+var _old_enemy_frame := 0
+var _old_self_position := Vector2i.ZERO
+var _retreat_credit_frames := 0
+var _survival_credit := 0.0
+var profile_enabled := false
+var profile_decisions := 0
+var profile_inference_usec := 0
+var profile_save_usec := 0
 var _enemy_attack_rate := 0.0
 var _enemy_guard_rate := 0.0
 var _enemy_attack_age := 120
@@ -146,10 +156,10 @@ var _word := 0
 var _last_word := 0
 var _rng := RandomNumberGenerator.new()
 
-func _init(train: bool, seed_value: int, save_enabled: bool) -> void:
+func _init(train: bool, seed_value: int, save_enabled: bool, seed_population: bool = true) -> void:
 	training = train
 	persistent = save_enabled
-	engine = Population.new(seed_value)
+	engine = Population.new(seed_value, seed_population or save_enabled)
 	_rng.seed = seed_value ^ 0x51A7
 	if persistent:
 		var directory := save_directory()
@@ -223,6 +233,12 @@ func begin_match() -> void:
 	_passive_frames = 0
 	_far_attempts = 0
 	_late_passive_frames = 0
+	_finished_match = false
+	_retreat_credit_frames = 0
+	_survival_credit = 0.0
+	profile_decisions = 0
+	profile_inference_usec = 0
+	profile_save_usec = 0
 	_observed_reach.clear()
 	_health_sum = 0.0
 	_defense_events = 0
@@ -284,6 +300,9 @@ func _reset_policy() -> void:
 	_old_enemy_recover_frames = 0
 	_old_self_attack = false
 	_old_self_slot = -1
+	_old_self_frame = 0
+	_old_enemy_frame = 0
+	_old_self_position = Vector2i.ZERO
 	_old_enemy_reaction = false
 	_last_frame_distance = -1
 	_frame_delta = 0.0
@@ -365,6 +384,8 @@ func pad(f: FightState) -> int:
 	_old_self_whiff = self_f.whiffed != 0
 	_old_self_attack = self_f.attack != 0 or self_f.attack_pending != 0
 	_old_self_slot = self_f.cur_slot
+	_old_self_frame = self_f.move_frame
+	_old_self_position = Vector2i(self_f.pos_x, self_f.pos_z)
 	_old_enemy_reaction = enemy.in_reaction != 0
 	# Causal rolling observations update every active frame, including during macros.
 	_enemy_attack_rate = lerpf(_enemy_attack_rate, 1.0 if _old_enemy_attack else 0.0, 0.06)
@@ -373,7 +394,8 @@ func pad(f: FightState) -> int:
 	_slow_guard_rate = lerpf(_slow_guard_rate, 1.0 if enemy.guard != 0 else 0.0, 0.012)
 	_enemy_switch_rate = lerpf(_enemy_switch_rate, 1.0 if _enemy_last_slot >= 0 and enemy.cur_slot != _enemy_last_slot else 0.0, 0.05)
 	_enemy_last_slot = enemy.cur_slot
-	if _old_enemy_attack and (not _enemy_was_attacking or enemy.cur_slot != _enemy_last_attack_slot):
+	var enemy_onset := _old_enemy_attack and (not _enemy_was_attacking or enemy.cur_slot != _enemy_last_attack_slot or enemy.move_frame < _old_enemy_frame)
+	if enemy_onset:
 		_enemy_repeat_rate = lerpf(_enemy_repeat_rate, 1.0 if enemy.cur_slot == _enemy_last_attack_slot else 0.0, 0.25)
 		_enemy_last_attack_slot = enemy.cur_slot
 		_enemy_attack_interval = _enemy_attack_age
@@ -383,9 +405,10 @@ func pad(f: FightState) -> int:
 	_enemy_crouch_rate = lerpf(_enemy_crouch_rate, 1.0 if enemy.crouch_move != 0 else 0.0, 0.04)
 	_enemy_whiff_rate = lerpf(_enemy_whiff_rate, 1.0 if _old_enemy_whiff else 0.0, 0.04)
 	_enemy_recovery_rate = lerpf(_enemy_recovery_rate, 1.0 if _old_enemy_recovery else 0.0, 0.04)
-	_enemy_attack_age = 0 if _old_enemy_attack and not _enemy_was_attacking else mini(120, _enemy_attack_age + 1)
+	_enemy_attack_age = 0 if enemy_onset else mini(120, _enemy_attack_age + 1)
+	_old_enemy_frame = enemy.move_frame
 	_enemy_was_attacking = _old_enemy_attack
-	_opponent_model.observe(_old_enemy_attack, _old_enemy_recovery, enemy.guard != 0, enemy.cur_slot, float(_old_dist) / 3500.0, _frame_delta, _enemy_attack_age)
+	_opponent_model.observe(_old_enemy_attack, _old_enemy_recovery, enemy.guard != 0, enemy.cur_slot, float(_old_dist) / 3500.0, _frame_delta, _enemy_attack_age, enemy_onset)
 	if _decision_left <= 0:
 		var phases := ACTIONS[_action] as Array
 		if _phase + 1 < phases.size():
@@ -447,7 +470,11 @@ func pad(f: FightState) -> int:
 			features.append_array(_opponent_model.features())
 			_previous_delta = delta
 			var genome := _policy()
-			var outputs := engine.evaluate(genome, features, _memory, _learning_reward)
+			var inference_start := Time.get_ticks_usec() if profile_enabled else 0
+			var outputs: PackedFloat32Array = engine.evaluate(genome, features, _memory, _learning_reward)
+			if profile_enabled:
+				profile_decisions += 1
+				profile_inference_usec += Time.get_ticks_usec() - inference_start
 			_learning_reward = 0.0
 			var previous := _action
 			_action = 0
@@ -517,7 +544,7 @@ func observe(f: FightState) -> void:
 	# Attribute a hit to the action that actually started the attack, not a later
 	# decision issued during the move's startup or recovery.
 	var attacking := me.attack != 0 or me.attack_pending != 0
-	if attacking and (not _old_self_attack or me.cur_slot != _old_self_slot):
+	if attacking and (not _old_self_attack or me.cur_slot != _old_self_slot or me.move_frame < _old_self_frame):
 		_attack_serial += 1
 		_attack_action = _action
 		_attack_repeat = _repeat
@@ -543,6 +570,10 @@ func observe(f: FightState) -> void:
 			_far_attempts += 1
 			_attack_started_far = false
 		_learning_reward = clampf(_learning_reward - 0.05, -1.0, 1.0)
+	# A recovered defender ends the previous combo before the next clean hit.
+	if not _old_enemy_reaction and not _old_enemy_air and dealt == 0.0:
+		_hit_chain.clear()
+		_chain_damage = 0.0
 	if dealt > 0.0:
 		_attack_started_far = false
 		# Counter-hit and juggle state are recorded on the defender by Combat.
@@ -557,7 +588,7 @@ func observe(f: FightState) -> void:
 			_punished_serial = _attack_serial
 		# A follow-up needs a previously reacting/airborne defender, an actual
 		# new attack and a clean hit; the current hit's reaction is not proof.
-		if enemy.guarded == 0 and _attack_action >= 0:
+		if enemy.guarded == 0 and _attack_action >= 0 and taken == 0.0:
 			var new_attack := _hit_attack_serial != _attack_serial
 			var chained := new_attack and frames - _last_hit <= 45 and (_old_enemy_reaction or _old_enemy_air) and not _hit_chain.is_empty()
 			if chained:
@@ -616,7 +647,12 @@ func observe(f: FightState) -> void:
 	# Distance penalty is assessed only after a far-started attack actually whiffs.
 	# Survival is intentionally tiny relative to damage and winning.
 	if frames <= 3600:
-		score += 0.001 * _health(me)
+		var credit := 0.001 * _health(me)
+		_survival_credit += credit
+		score += credit
+	# Only actual retreat while free to act and not facing an attack counts.
+	if free_to_act and not _old_enemy_attack and dealt == 0.0 and taken == 0.0 and _old_health <= _old_enemy and f.fighter_distance > _old_dist + 8 and Vector2i(me.pos_x, me.pos_z) != _old_self_position:
+		_retreat_credit_frames += 1
 
 ## Per-motion-bank and move-slot observed startup range. Unknown moves retain
 ## the previous conservative threshold. Two clean hits are needed before using
@@ -650,7 +686,8 @@ func match_fitness(f: FightState) -> float:
 	fitness -= minf(5.0, 0.08 * float(_whiff_events))
 	fitness -= minf(6.0, 0.15 * float(_far_attempts))
 	# No-hit movement/defense cannot dominate match outcomes or objective elites.
-	fitness -= (1.0 - effectiveness) * _approach_credit
+	fitness -= (1.0 - effectiveness) * (_approach_credit + _survival_credit)
+	fitness -= minf(5.0, 0.02 * float(maxi(0, _retreat_credit_frames - 90)))
 	# Prefer converting attack decisions into damage rather than repeated empty inputs.
 	fitness += minf(8.0, 80.0 * _damage_dealt / float(maxi(1, _attack_decisions)))
 	fitness -= minf(12.0, 0.02 * float(maxi(0, _passive_frames - 120)))
@@ -690,8 +727,9 @@ func match_report(f: FightState) -> Dictionary:
 		"outcome": 1.0 if f.match_result == side + 1 else (0.5 if f.match_result == 3 else 0.0)}
 
 func finish(f: FightState) -> void:
-	if frames == 0 or f.match_result == 0:
+	if _finished_match or frames == 0 or f.match_result == 0:
 		return
+	_finished_match = true
 	var result := f.match_result
 	var fitness := match_fitness(f)
 	if training:
@@ -708,7 +746,7 @@ func finish(f: FightState) -> void:
 	else:
 		var player_result := 1.0 if result == 1 else (0.0 if result == 2 else 0.5)
 		skill = lerpf(skill, player_result, 0.2)
-		difficulty = clampf(difficulty + clampf((skill - 0.5) * 0.20, -0.08, 0.08), 0.0, 1.0)
+		difficulty = Population.smooth_difficulty(difficulty, skill, 0.5, 0.15, 0.04)
 	if persistent:
 		_save()
 	Log.info("NEAT: fitness %.2f, generation %d, next genome %d/%d, difficulty %.2f" %
@@ -722,7 +760,7 @@ func choose_arcade_fighter(candidates: PackedInt32Array, enemy: int, difficulty_
 
 func record_arcade_result(won: float) -> void:
 	arcade_skill = lerpf(arcade_skill, clampf(won, 0.0, 1.0), 0.18)
-	arcade_difficulty = clampf(arcade_difficulty + clampf((arcade_skill - 0.5) * 0.12, -0.05, 0.05), 0.0, 1.0)
+	arcade_difficulty = Population.smooth_difficulty(arcade_difficulty, arcade_skill, 0.5, 0.10, 0.03)
 	arcade_matches += 1
 
 func status() -> String:
@@ -736,7 +774,10 @@ func record_training_report(report: Dictionary) -> bool:
 	if not engine.record_trial(report):
 		return false
 	if persistent:
+		var save_start := Time.get_ticks_usec() if profile_enabled else 0
 		_save()
+		if profile_enabled:
+			profile_save_usec = Time.get_ticks_usec() - save_start
 	return true
 
 func _read(path: String) -> bool:
@@ -746,7 +787,7 @@ func _read(path: String) -> bool:
 	if not raw is Dictionary:
 		return false
 	var data: Dictionary = raw as Dictionary
-	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary:
+	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary or not _metadata_valid(data):
 		return false
 	var selector := FighterSelector.new()
 	if data.has("fighter_selector") and not selector.restore(data["fighter_selector"]):
@@ -768,6 +809,11 @@ func _load() -> void:
 	if _read(save_path):
 		if FileAccess.file_exists(save_path + ".tmp"):
 			persistent = false
+			# Prefer a valid pending checkpoint only if it is not behind the
+			# active population. Both originals remain untouched.
+			var active_progress := _progress_key()
+			if _read(save_path + ".tmp") and not progress_at_least(_progress_key(), active_progress):
+				_read(save_path)
 			Log.warning("NEAT: pending checkpoint retained; saving disabled until manually reviewed")
 		return
 	for suffix: String in [".tmp", ".bak"]:
@@ -828,6 +874,25 @@ func _load() -> void:
 		persistent = false
 		Log.error("NEAT: no compatible legacy checkpoint; saving disabled rather than replacing learned progress")
 
+func _progress_key() -> Vector4i:
+	return Vector4i(engine.generation, engine.cursor, engine.pending_trials.size(), mini(arcade_matches, 2147483647))
+
+static func progress_at_least(candidate: Vector4i, baseline: Vector4i) -> bool:
+	for i in 4:
+		if candidate[i] != baseline[i]:
+			return candidate[i] > baseline[i]
+	return true
+
+static func _metadata_valid(data: Dictionary) -> bool:
+	for key: String in ["difficulty", "skill", "arcade_difficulty", "arcade_skill"]:
+		if data.has(key):
+			var value := Value.number(data[key], NAN)
+			if not is_finite(value) or value < 0.0 or value > 1.0:
+				return false
+	if data.has("arcade_matches") and (not data["arcade_matches"] is int or Value.integer(data["arcade_matches"], -1) < 0):
+		return false
+	return not data.has("play_rng") or data["play_rng"] is int
+
 func _save() -> void:
 	if not persistent or save_path.is_empty():
 		return
@@ -857,7 +922,8 @@ func _save() -> void:
 		return
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
-		Log.warning("NEAT: could not open checkpoint")
+		persistent = false
+		Log.warning("NEAT: could not open checkpoint; persistence disabled")
 		return
 	file.store_32(CHECKPOINT_MAGIC)
 	file.store_32(raw.size())
@@ -900,7 +966,7 @@ static func _checkpoint_valid(path: String) -> bool:
 	if not raw is Dictionary:
 		return false
 	var data: Dictionary = raw as Dictionary
-	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary:
+	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary or not _metadata_valid(data):
 		return false
 	var probe := Population.new(1, false)
 	var selector_probe := FighterSelector.new()

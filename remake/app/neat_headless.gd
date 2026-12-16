@@ -34,7 +34,16 @@ func _run() -> void:
 	var seed_text := _option(args, "--seed", "")
 	var seed_value := Time.get_ticks_usec() & 0x7FFFFFFF if seed_text.is_empty() else seed_text.to_int() & 0x7FFFFFFF
 	var agent := Opponent.new(true, seed_value, not ("--neat-fresh" in args))
+	var require_save := not ("--neat-fresh" in args)
+	if require_save and not agent.persistent:
+		printerr("NEAT competitive: checkpoint recovery requires review; no training started")
+		quit(2)
+		return
+	agent.profile_enabled = "--neat-profile" in args
 	var workers := clampi(_option(args, "--workers", "1").to_int(), 1, mini(8, maxi(1, OS.get_processor_count())))
+	if agent.profile_enabled and workers > 1:
+		print("NEAT profile: using one worker for per-match attribution")
+		workers = 1
 	var limit := maxi(0, _option(args, "--matches", "0").to_int())
 	var done := 0
 	var started := Time.get_ticks_msec()
@@ -69,6 +78,12 @@ func _run() -> void:
 				printerr("NEAT headless: invalid report")
 				quit(1)
 				return
+			if require_save and not agent.persistent:
+				printerr("NEAT competitive: persistence disabled; stopping to protect checkpoints")
+				quit(2)
+				return
+			if agent.profile_enabled:
+				print("NEAT profile | decisions %d | inference %.3f ms/decision | checkpoint %.3f ms" % [agent.profile_decisions, float(agent.profile_inference_usec) / (1000.0 * float(maxi(1, agent.profile_decisions))), float(agent.profile_save_usec) / 1000.0])
 			var fitness := Value.number(report["score"])
 			done += 1
 			print("%s | opponent %s | COM curriculum %.0f%% | last %.2f | completed %d | %.2f matches/min" % [agent.status(), "NEAT" if Value.flag(report.get("peer", false)) else "CPU", agent.engine.curriculum * 100.0, fitness, done, float(done) * 60000.0 / maxf(1.0, float(Time.get_ticks_msec() - started))])
@@ -86,7 +101,7 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 		setup.ai_difficulty = difficulty.x
 		setup.ai_level = difficulty.y
 	else:
-		peer = Opponent.new(true, seed_value, false)
+		peer = Opponent.new(true, seed_value, false, false)
 		peer.engine = agent.engine
 		peer.side = 1 - agent.side
 		peer.policy_override = peer_genome
@@ -206,7 +221,7 @@ func _worker(job: String, index: int) -> int:
 	if not raw is Dictionary:
 		return 1
 	var data: Dictionary = raw as Dictionary
-	var agent := Opponent.new(true, 1, false)
+	var agent := Opponent.new(true, 1, false, false)
 	if not agent.engine.restore(data["engine"] as Dictionary):
 		return 1
 	var first := agent.engine.cursor

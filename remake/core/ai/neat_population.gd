@@ -199,6 +199,12 @@ func peer_for(trial_index: int) -> Dictionary:
 		anchor = (anchor + 1) % n
 	return population[anchor].duplicate(true)
 
+## Deadband prevents tiny fluctuations around the target from changing difficulty.
+static func smooth_difficulty(current: float, observed: float, target: float, gain: float, limit: float) -> float:
+	var error := clampf(observed, 0.0, 1.0) - target
+	var excess := maxf(0.0, absf(error) - 0.05)
+	return clampf(current + clampf(signf(error) * excess * gain, -limit, limit), 0.0, 1.0)
+
 func curriculum_parameters(trial_index: int) -> Vector2i:
 	var d := clampf(curriculum + float(trial_index) * 0.08, 0.0, 1.0)
 	return Vector2i(mini(2, floori(d * 3.0)), clampi(roundi(d * 9.0), 0, 9))
@@ -944,7 +950,7 @@ func _evolve() -> void:
 	# Only CPU outcomes change the curriculum, once per completed generation.
 	if curriculum_count > 0:
 		var win_rate := curriculum_sum / float(curriculum_count)
-		curriculum = clampf(curriculum + clampf((win_rate - 0.55) * 0.18, -0.06, 0.08), 0.0, 1.0)
+		curriculum = smooth_difficulty(curriculum, win_rate, 0.55, 0.15, 0.04)
 	curriculum_sum = 0.0
 	curriculum_count = 0
 	var offense := _specialist(0)
@@ -1004,9 +1010,10 @@ func _evolve() -> void:
 	var elite := _offspring_seed(population[0])
 	next.append(elite)
 	# Preserve the global champion and distinct species elites, with a bounded quota.
-	if not champion.is_empty() and _distance(champion, elite) > 0.001:
+	if not champion.is_empty():
 		var preserved := _offspring_seed(champion)
-		next.append(preserved)
+		if preserved != elite:
+			next.append(preserved)
 	var elite_limit := maxi(2, floori(float(target_size) / 3.0))
 	# Rotate through species when the budget cannot retain them all. Group zero
 	# may have a Pareto specialist different from the scalar champion.
