@@ -26,4 +26,14 @@ jobs:
           "$RUNNER_TEMP/godot/Godot_v4.8-stable_linux.x86_64" --version
       - name: Import scripts and run isolated native smoke tests
         shell: bash
+        env:
+          NEAT_LOG_DIR: ${{ runner.temp }}/neat-logs
         run: bash tools/test_neat_native.sh "$RUNNER_TEMP/godot/Godot_v4.8-stable_linux.x86_64"
+      - name: Preserve native diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: neat-native-logs
+          path: ${{ runner.temp }}/neat-logs
+          if-no-files-found: warn
+          retention-days: 14
