@@ -376,6 +376,8 @@ func _draw_report() -> void:
 	var subtitle := "Time away: " + Loot.elapsed_text(Value.integer(d.get("seconds", 0), 0))
 	if Value.integer(d.get("penalty_remaining", 0), 0) > 0:
 		subtitle += " | COOLDOWN: %ds" % Value.integer(d["penalty_remaining"], 0)
+	elif loot.offline_win_carry > 0.0:
+		subtitle += " | NEXT FIGHT: %ds" % loot.offline_fight_remaining()
 	_header("NEAT / OFFLINE PROGRESS", "Welcome back", subtitle)
 	var before_power := Value.number(d.get("before", 0.0), 0.0)
 	var after_power := Value.number(d.get("after", 0.0), 0.0)

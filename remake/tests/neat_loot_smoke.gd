@@ -432,6 +432,27 @@ func _run() -> void:
 	var first := carry.offline_schedule(240, 1.0, 480)
 	var second := carry.offline_schedule(240, 1.0, 480)
 	check(Value.integer(first["wins"], -1) == 0 and Value.integer(second["wins"], -1) == 1 and is_zero_approx(carry.offline_win_carry), "fractional offline fight time carries")
+	var locked := Loot.new(9801)
+	locked.quiet = true
+	locked.offline_schedule(240, 1.0, 480)
+	locked.match_seconds = 240.0
+	var locked_copy := Loot.new(9802)
+	check(locked_copy._restore(locked._snapshot()) and locked_copy.offline_carry_duration == 480 and locked_copy.offline_fight_remaining() == 240, "partial fight duration survives changed live speed and restore")
+	var almost := locked_copy.offline_schedule(239, 1.0, 960)
+	check(Value.integer(almost["wins"], -1) == 0 and locked_copy.offline_fight_remaining() == 1, "slower new fights cannot erase elapsed seconds")
+	var finished := locked_copy.offline_schedule(961, 1.0, 960)
+	check(Value.integer(finished["wins"], -1) == 2 and locked_copy.offline_carry_duration == 0, "new fight duration applies after the unfinished fight")
+	var faster := Loot.new(9803)
+	faster.offline_schedule(700, 1.0, 960)
+	var faster_loss := faster.offline_schedule(260, 0.0, 480)
+	check(Value.integer(faster_loss["losses"], -1) == 1 and faster.offline_penalty_remaining == 300 and faster.offline_carry_duration == 0, "faster new fights preserve old duration and loss cooldown")
+	var legacy_duration := locked._snapshot()
+	legacy_duration["automation"].erase("offline_carry_duration")
+	check(locked_copy._restore(legacy_duration) and locked_copy.offline_carry_duration == 960 and locked_copy.offline_fight_remaining() == 480, "legacy carry uses saved fight estimate")
+	var bad_duration := locked._snapshot()
+	bad_duration["automation"]["offline_carry_duration"] = 479
+	var stable_duration := locked_copy._snapshot()
+	check(not locked_copy._restore(bad_duration) and locked_copy._snapshot() == stable_duration, "invalid locked fight duration rejected transactionally")
 	var penalty := Loot.new(8200)
 	penalty.quiet = true
 	var lost := penalty.offline_schedule(480, 0.0, 480)

@@ -171,7 +171,11 @@ fractional fight progress persist across claims. Short absences with no complete
 fight or reward persist this progress without opening an empty report; existing
 unacknowledged reports are still updated, and loss-only claims remain visible.
 The existing fractional-win
-save key is retained as fractional fight progress; old saves default to no cooldown.
+save key is retained as fractional fight progress. An optional duration field
+locks an unfinished fight to its original length even when live match estimates
+change; new fights use the latest estimate. Legacy saves infer the duration
+from their saved match estimate and still default to no cooldown. The offline
+report shows seconds remaining in a partial fight when no cooldown is active.
 Large absences use bounded batches whose worst-case fight and penalty times fit
 the remaining budget, then individual final fights. A claim uses its starting RPG level, XP multiplier and
 equipped profile, not continuously re-simulated equipment. Normal drops are

@@ -48,7 +48,8 @@ const DIVINE_CRAFT_FACTOR := 1.25
 const OFFLINE_CANDIDATES := 3
 var boss_matches := 0
 var boss_win_rate := 0.5
-var offline_win_carry := 0.0 # Legacy key retained; now fraction of the next offline fight.
+var offline_win_carry := 0.0 # Legacy key retained; fraction of the unfinished offline fight.
+var offline_carry_duration := 0 # Duration locked when that fight started.
 var offline_penalty_remaining := 0
 var offline_dry_wins := 0
 var notification_serial := 0
@@ -1445,6 +1446,13 @@ static func offline_xp_factor(weights: PackedFloat64Array) -> float:
 		total += weights[stage] * rpg_difficulty_xp(stage)
 	return total / maxf(0.001, offline_weight_sum(weights))
 
+static func offline_fight_duration(live_seconds: float) -> int:
+	return maxi(OFFLINE_MIN_FIGHT_SECONDS, roundi(clampf(live_seconds, 10.0, 1800.0) / OFFLINE_EFFICIENCY))
+
+func offline_fight_remaining() -> int:
+	var duration := offline_carry_duration if offline_carry_duration > 0 else offline_fight_duration(match_seconds)
+	return duration - clampi(roundi(offline_win_carry * float(duration)), 0, duration - 1)
+
 ## Spend real elapsed seconds on fights and exactly 300 seconds on each loss.
 ## Large absences use batches small enough to fit even if every fight loses.
 ## The final few fights are sampled individually; an unfinished penalty is saved.
@@ -1457,9 +1465,12 @@ func offline_schedule(seconds: int, probability: float, fight_seconds: int) -> D
 	var wins := 0
 	var losses := 0
 	if offline_penalty_remaining == 0:
-		budget += clampi(roundi(offline_win_carry * float(fight_seconds)), 0, fight_seconds - 1)
-		while budget >= fight_seconds:
-			var batch := budget / (fight_seconds + OFFLINE_LOSS_PENALTY)
+		# A live match can change the estimated length of future fights.
+		# Finish the already-started fight at its original duration first.
+		var current_duration := offline_carry_duration if offline_win_carry > 0.0 and offline_carry_duration > 0 else fight_seconds
+		budget += clampi(roundi(offline_win_carry * float(current_duration)), 0, current_duration - 1)
+		while budget >= current_duration:
+			var batch := budget / (fight_seconds + OFFLINE_LOSS_PENALTY) if current_duration == fight_seconds else 1
 			if batch > 1:
 				var batch_wins := binomial(batch, probability)
 				var batch_losses := batch - batch_wins
@@ -1469,7 +1480,7 @@ func offline_schedule(seconds: int, probability: float, fight_seconds: int) -> D
 				budget -= batch * fight_seconds + cost
 				paid += cost
 			else:
-				budget -= fight_seconds
+				budget -= current_duration
 				if probability >= 1.0 or (probability > 0.0 and rng.randf() < probability):
 					wins += 1
 				else:
@@ -1478,7 +1489,9 @@ func offline_schedule(seconds: int, probability: float, fight_seconds: int) -> D
 					budget -= cost
 					paid += cost
 					offline_penalty_remaining = OFFLINE_LOSS_PENALTY - cost
-		offline_win_carry = float(budget) / float(fight_seconds)
+			current_duration = fight_seconds
+		offline_win_carry = float(budget) / float(current_duration)
+		offline_carry_duration = current_duration if budget > 0 else 0
 	return {"wins": wins, "losses": losses, "penalty_seconds": losses * OFFLINE_LOSS_PENALTY, "penalty_paid": paid, "penalty_remaining": offline_penalty_remaining}
 
 ## Report the strongest raw drop, with rarity as the equal-power tiebreak.
@@ -1497,7 +1510,7 @@ func offline(seconds: int) -> Dictionary:
 			"xp": -1.0, "xp_before": xp_before, "xp_after": xp_before, "best": -1.0, "slot": -1, "best_tier": 0, "rare_drops": 0,
 			"before": average, "after": average, "materials": 0, "materials_earned": 0,
 			"materials_spent": 0, "win_carry": offline_win_carry}
-	var fight_seconds := maxi(OFFLINE_MIN_FIGHT_SECONDS, roundi(match_seconds / OFFLINE_EFFICIENCY))
+	var fight_seconds := offline_fight_duration(match_seconds)
 	var weights := offline_win_weights(level_power)
 	var elite_weights := offline_win_weights(level_power, OFFLINE_ELITE_POWER)
 	var world_weights := offline_win_weights(level_power, OFFLINE_WORLD_POWER)
@@ -1711,7 +1724,7 @@ func heartbeat(force: bool = false) -> void:
 func _snapshot() -> Dictionary:
 	return {"version": 2, "automation": {"fused": fused, "auto_crafted": auto_crafted,
 		"recent_win_rate": recent_win_rate, "offline_boss_wins": offline_boss_wins, "offline_elite_wins": offline_elite_wins, "offline_world_wins": offline_world_wins, "offline_pity_rewards": offline_pity_rewards,
-		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_penalty_remaining": offline_penalty_remaining, "offline_dry_wins": offline_dry_wins,
+		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_carry_duration": offline_carry_duration, "offline_penalty_remaining": offline_penalty_remaining, "offline_dry_wins": offline_dry_wins,
 		"income_ema": income_ema, "economy_samples": economy_samples, "power_milestone": power_milestone, "offline_materials_earned": offline_materials_earned,
 		"dry_matches": dry_matches, "live_pity_rewards": live_pity_rewards, "reforged": reforged,
 		"budget_spends": budget_spends, "loss_streak": loss_streak, "drought_materials": drought_materials,
@@ -1869,6 +1882,14 @@ func _restore(data: Dictionary) -> bool:
 	var restored_offline_dry := _exact_integer(auto.get("offline_dry_wins", 0), -1)
 	if restored_boss_matches < 0 or restored_offline_dry < 0 or not is_finite(restored_boss_rate) or restored_boss_rate < 0.0 or restored_boss_rate > 1.0 or not is_finite(restored_carry) or restored_carry < 0.0 or restored_carry >= 1.0:
 		return false
+	# Older documents contain the fraction but not its original duration.
+	# Interpret that fraction using their saved match duration.
+	var legacy_duration := offline_fight_duration(duration) if restored_carry > 0.0 else 0
+	var restored_carry_duration := _exact_integer(auto.get("offline_carry_duration", legacy_duration), -1)
+	if restored_carry_duration != 0 and (restored_carry_duration < OFFLINE_MIN_FIGHT_SECONDS or restored_carry_duration > offline_fight_duration(1800.0)):
+		return false
+	if restored_carry_duration < 0 or (restored_carry > 0.0 and restored_carry_duration == 0) or (restored_carry == 0.0 and restored_carry_duration != 0):
+		return false
 	var restored_income := Value.number(auto.get("income_ema", ECONOMY_TARGET), NAN)
 	var restored_samples := _exact_integer(auto.get("economy_samples", 0), -1)
 	var restored_milestone := Value.number(auto.get("power_milestone", maxf(0.0, floorf(mean_power(values)))), NAN)
@@ -1912,6 +1933,7 @@ func _restore(data: Dictionary) -> bool:
 	boss_matches = restored_boss_matches
 	boss_win_rate = restored_boss_rate
 	offline_win_carry = restored_carry
+	offline_carry_duration = restored_carry_duration
 	offline_penalty_remaining = restored_penalty
 	offline_dry_wins = restored_offline_dry
 	fused = restored_fused
