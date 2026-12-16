@@ -17,6 +17,15 @@ func check(condition: bool, message: String) -> void:
 		printerr("NEAT FAIL: " + message)
 
 func _initialize() -> void:
+	# Autoload names are registered after the standalone SceneTree script compiles.
+	# Load the game scripts only after startup, without constructing the game.
+	_run.call_deferred()
+
+func _run() -> void:
+	var game_script := load("res://app/game.gd") as GDScript
+	check(game_script != null and game_script.can_instantiate(), "game entry point compiles with autoloads")
+	var dev_options := load("res://app/dev_options.gd") as GDScript
+	check(dev_options != null and dev_options.can_instantiate(), "developer options compile with autoloads")
 	var headless := load("res://app/neat_headless.gd") as GDScript
 	check(headless != null and headless.can_instantiate(), "headless entry point compiles")
 	var arcade_headless := load("res://app/neat_arcade_headless.gd") as GDScript
@@ -977,7 +986,7 @@ func _check_polish() -> void:
 		var new_edge: Array = child_edges[key]
 		if not is_equal_approx(Value.number(old_edge[2]), Value.number(new_edge[2])):
 			differences += 1
-		check(absf(Value.number(old_edge[2]) - Value.number(new_edge[2])) <= 0.200001 and old_edge[3] == new_edge[3], "gentle descendant preserves topology and bounds weight change")
+		check(absf(Value.number(old_edge[2]) - Value.number(new_edge[2])) <= 0.200001 and is_same(old_edge[3], new_edge[3]), "gentle descendant preserves topology and bounds weight change")
 	check(parent == original and child_edges.size() == original_edges.size() and differences <= 4, "gentle descendant leaves parent unchanged")
 	var all_nodes := pop._nodes(original_edges)
 	var expected: Array[int] = []
