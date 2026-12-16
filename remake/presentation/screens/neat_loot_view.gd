@@ -273,8 +273,8 @@ func _draw_equipment() -> void:
 	var other := loot.gear if opponent_page else loot.enemy
 	var difference := items[selected_slot] - other[selected_slot]
 	var comparison := "VS EVEN"
-	if absf(difference) > 0.00001:
-		if absf(difference) < 0.30:
+	if difference != 0.0:
+		if absf(difference) >= Loot.log10(1.005) and absf(difference) < 0.30:
 			comparison = "%+.1f%% VS" % ((pow(10.0, difference) - 1.0) * 100.0)
 		else:
 			comparison = Loot.power_change_text(other[selected_slot], items[selected_slot]) + " VS"

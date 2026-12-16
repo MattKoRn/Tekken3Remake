@@ -75,6 +75,9 @@ func _run() -> void:
 	check(Loot.item_level_text(1000.0) == "40001" and Loot.item_level_text(1.0e300).length() > 0, "uncapped item levels format safely")
 	check(Loot.power_change_text(1.0, 1.0) == "UNCHANGED", "neutral offline power is not displayed as a gain")
 	check(Loot.power_change_text(0.0, Loot.log10(2.0)) == "2.00X" and Loot.power_change_text(Loot.log10(2.0), 0.0) == "1/2.00X", "offline power changes use true multiplicative ratios")
+	check(Loot.power_change_text(0.0, Loot.log10(1.001)) == "+0.10%" and Loot.power_change_text(0.0, Loot.log10(0.999)) == "-0.10%", "small power changes use signed percentages")
+	check(Loot.power_change_text(0.0, 1.0e-10) == "+<0.01%" and Loot.power_change_text(0.0, -1.0e-10) == "-<0.01%", "tiny representable changes are not mislabeled unchanged")
+	check(Loot.power_change_text(0.0, INF) == "?", "nonfinite power change remains unknown")
 	var signature := Loot.new(9301)
 	signature.quiet = true
 	var basic_mask := (1 << Loot.BASE_AFFIX_COUNT) - 1

@@ -280,8 +280,15 @@ static func power_change_text(before: float, after: float) -> String:
 	var delta := after - before
 	if not is_finite(delta):
 		return "?"
-	if is_zero_approx(delta):
+	if delta == 0.0:
 		return "UNCHANGED"
+	# Don't round a nonzero change to 1.00X or report it as unchanged.
+	# Near unity use a signed percentage, with a floor for tiny changes.
+	if absf(delta) < log10(1.005):
+		var percent := (pow(10.0, delta) - 1.0) * 100.0
+		if absf(percent) < 0.01:
+			return "+<0.01%" if delta > 0.0 else "-<0.01%"
+		return "%+.2f%%" % percent
 	if delta < 0.0:
 		return "1/" + format_power(-delta) + "X"
 	return format_power(delta) + "X"
@@ -1033,7 +1040,12 @@ func best_fusion_slot() -> int:
 		if not is_finite(power) or power <= gear[slot]:
 			continue
 		var value := fusion_preview_gain(slot, power, tier, baseline) * slot_weight(slot, average) / float(fusion_cost(slot))
-		if best < 0 or value > best_value + 0.00000001 or (absf(value - best_value) <= 0.00000001 and slot_is_weaker(slot, best)):
+		# Use the same relative tolerance as crafting. At extreme power,
+		# an absolute epsilon alone can swamp the entire marginal gain.
+		if not is_finite(value) or value < 0.0:
+			continue
+		var tolerance := minf(0.00000001, best_value * 0.01)
+		if best < 0 or value > best_value + tolerance or (absf(value - best_value) <= tolerance and slot_is_weaker(slot, best)):
 			best = slot
 			best_value = value
 	return best
@@ -1104,7 +1116,10 @@ func best_reforge() -> Vector2i:
 			continue
 		var gain := item_score(slot, gear[slot], gear_affix[slot], gear_rarity[slot],
 			gear_bonus[slot] | (1 << bit), gear_set[slot], baseline) * slot_weight(slot, average) / float(cost)
-		if gain > best + 0.00000001 or (gain > 0.0 and absf(gain - best) <= 0.00000001 and (result.x < 0 or slot_is_weaker(slot, result.x))):
+		if not is_finite(gain) or gain <= 0.0:
+			continue
+		var tolerance := minf(0.00000001, best * 0.01)
+		if result.x < 0 or gain > best + tolerance or (absf(gain - best) <= tolerance and slot_is_weaker(slot, result.x)):
 			best = gain
 			result = Vector2i(slot, bit)
 	return result

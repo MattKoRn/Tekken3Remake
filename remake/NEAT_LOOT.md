@@ -232,7 +232,10 @@ U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selec
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
 Craft buttons show the remaining material shortfall or the floating-point power
 limit, preview the next Divine affix when affordable, and failed saves disable crafting and priority changes. Equipment
-comparisons use reciprocal multipliers for large disadvantages; the reserve
+comparisons use reciprocal multipliers for large disadvantages and signed
+percentages near unity, so tiny representable changes never display as unchanged.
+Craft, fusion and reforge selection bound near-tie tolerance to 1% of the
+current best efficiency (and at most 0.00000001); the reserve
 label explicitly identifies when no fusion is available. Match reward
 summaries always identify the outcome and include RPG progression on victories.
 The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
