@@ -114,6 +114,7 @@ var _hit_attack_serial := -1
 var _attack_action := -1
 var _attack_repeat := 0
 var _far_attempts := 0
+var _attack_started_far := false
 var _enemy_attack_rate := 0.0
 var _enemy_guard_rate := 0.0
 var _enemy_attack_age := 120
@@ -261,6 +262,7 @@ func _reset_policy() -> void:
 	_hit_attack_serial = -1
 	_attack_action = -1
 	_attack_repeat = 0
+	_attack_started_far = false
 	_old_self_attack = false
 	_old_self_slot = -1
 	_old_enemy_reaction = false
@@ -300,6 +302,9 @@ func pad(f: FightState) -> int:
 	_active = _combat(f)
 	if not _active:
 		# Pauses and hit freezes must not consume a macro or recurrent decision.
+		# The simulator still samples the neutral pad at begin_frame.
+		_last_word = 0
+		_word = 0
 		return 0
 	if _seen_round != f.rounds_played:
 		var own: FighterState = f.fighters[side]
@@ -495,8 +500,7 @@ func observe(f: FightState) -> void:
 		_attack_serial += 1
 		_attack_action = _action
 		_attack_repeat = _repeat
-		if _old_dist > 2000:
-			_far_attempts += 1
+		_attack_started_far = _old_dist > 2000
 	var variety := 1.0 / (1.0 + 0.15 * float(maxi(0, _attack_repeat - 2)))
 	_last_dealt += dealt
 	_last_taken += taken
@@ -509,8 +513,12 @@ func observe(f: FightState) -> void:
 	if not _old_self_whiff and me.whiffed != 0 and dealt == 0.0:
 		score -= 0.30
 		_whiff_events += 1
+		if _attack_started_far:
+			_far_attempts += 1
+			_attack_started_far = false
 		_learning_reward = clampf(_learning_reward - 0.05, -1.0, 1.0)
 	if dealt > 0.0:
+		_attack_started_far = false
 		# Counter-hit and juggle state are recorded on the defender by Combat.
 		if enemy.counter_hit != 0:
 			score += dealt * 25.0 * variety
@@ -572,7 +580,7 @@ func observe(f: FightState) -> void:
 	var free_to_act := me.in_reaction == 0 and me.recover_frames == 0 and me.attack == 0 and me.attack_pending == 0 and me.in_air == 0
 	if free_to_act and not _old_enemy_attack and dealt == 0.0 and taken == 0.0 and (_word & PadState.FACE_BUTTONS) == 0 and f.fighter_distance >= _old_dist:
 		_passive_frames += 1
-	# Distance penalty is assessed per actual far attack, not every held frame.
+	# Distance penalty is assessed only after a far-started attack actually whiffs.
 	# Survival is intentionally tiny relative to damage and winning.
 	if frames <= 3600:
 		score += 0.001 * _health(me)
@@ -759,6 +767,9 @@ func _load() -> void:
 		if FileAccess.file_exists(source):
 			found = true
 			if _read(source):
+				if suffix != "" or FileAccess.file_exists(legacy + ".tmp"):
+					persistent = false
+					Log.warning("NEAT: legacy recovery requires review; saving disabled")
 				Log.info("NEAT: legacy brain imported read-only from " + source)
 				return
 	var v1 := save_path.get_base_dir().path_join(LEGACY_SAVE_NAME)
@@ -865,6 +876,8 @@ static func _decode_checkpoint(path: String) -> Variant:
 		return null
 	var compressed := file.get_buffer(length - 8)
 	file.close()
+	if compressed.size() != length - 8:
+		return null
 	var decoded := compressed.decompress(expected, FileAccess.COMPRESSION_ZSTD)
 	if decoded.size() != expected:
 		return null
