@@ -159,6 +159,13 @@ func _run() -> void:
 	first_drop.quiet = true
 	first_drop.record_result(true, 60.0)
 	check(first_drop.rarity_drops[0] + first_drop.rarity_drops[1] + first_drop.rarity_drops[2] + first_drop.rarity_drops[3] + first_drop.rarity_drops[4] + first_drop.rarity_drops[5] + first_drop.rarity_drops[6] >= 1, "first real victory yields a drop")
+	check(first_drop.reward_summary.begins_with("WIN |") and first_drop.reward_summary.contains(" | LV "), "reward summary shows outcome and XP progress with a drop")
+	var loss_summary := Loot.new(9034)
+	loss_summary.quiet = true
+	loss_summary.boss = true
+	loss_summary.add_materials(12)
+	loss_summary.record_result(false, 60.0)
+	check(loss_summary.reward_summary.begins_with("BOSS LOSS |") and loss_summary.crafted == 1 and not loss_summary.reward_summary.contains(" | LV "), "loss summary identifies outcome even when automation spends")
 	var dry_drop := Loot.new(8002)
 	dry_drop.quiet = true
 	dry_drop.live_matches = 10
@@ -206,6 +213,26 @@ func _run() -> void:
 	promote.offer(0, 1.0, 0, 2, 33, 0)
 	promote.add_materials(promote.fusion_cost(0))
 	check(promote.fuse(0) and promote.gear_rarity[0] == 3 and promote.gear_set[0] == 0 and (promote.gear_bonus[0] & 33) == 33, "fusion retains set and affixes")
+	# Fusion never spends a promotion on an entirely redundant roll when an
+	# eligible affix is missing. Existing bits and rarity floors are retained.
+	var fusion_bonus := Loot.new(9032)
+	fusion_bonus.quiet = true
+	for draw in 40:
+		var mask := fusion_bonus.fusion_mask(63, 3)
+		check(mask == 127, "redundant fusion rolls unlock the last eligible base affix")
+		check(fusion_bonus.fusion_mask(127, 3) == 127, "full base pool cannot gain an ineligible signature")
+		var legendary_mask := fusion_bonus.fusion_mask(127, 4)
+		check((legendary_mask & 127) == 127 and (legendary_mask & ~127) != 0, "legendary promotion preserves base affixes and adds signature")
+	var craft_guard := Loot.new(9033)
+	craft_guard.quiet = true
+	craft_guard.add_materials(100)
+	check(craft_guard.can_craft(0) and not craft_guard.can_craft(-1) and not craft_guard.can_craft(Loot.SLOTS.size()), "craft eligibility checks slot boundaries")
+	craft_guard.gear[0] = 1.0e20
+	check(not craft_guard.craft_can_improve(0) and not craft_guard.can_craft(0) and not craft_guard.craft(0) and craft_guard.materials == 100, "unrepresentable craft is disabled and never charges")
+	craft_guard.save_error = true
+	var saved_priority := craft_guard.priority
+	craft_guard.cycle_priority()
+	check(craft_guard.priority == saved_priority and not craft_guard.can_craft(1), "save errors block priority changes and manual crafting")
 	var prior_rate := auto.recent_win_rate
 	auto.record_result(false)
 	check(auto.recent_win_rate < prior_rate and auto.live_drop_chance() >= Loot.LIVE_DROP_CHANCE, "adaptive reward and performance")

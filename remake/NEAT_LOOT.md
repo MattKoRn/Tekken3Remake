@@ -107,6 +107,8 @@ per material with up to 100% preference for lagging slots. Divine crafts add one
 missing affix until all eleven are unlocked, retaining existing affixes and sets.
 Fusion spends 36 + 24 per current rarity index to promote equipped gear by
 one tier, retaining all its affixes and set and adding a bonus roll and power.
+If the roll adds no new affix, fusion picks one missing eligible affix at random
+unless the promoted item's entire affix pool is already unlocked.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
 gets first priority when affordable. Between promotions, the budget compares
 craft and reforge combat gain per material, allows at most two automatic spends,
@@ -195,6 +197,9 @@ their net totals without inventing unavailable gross numbers; the graphical repo
 
 U opens/closes equipment; Tab/Left/Right switches player/opponent; Up/Down selects
 a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history.
+Craft buttons show the remaining material shortfall or the floating-point power
+limit, and failed saves disable crafting and priority changes. Match reward
+summaries always identify the outcome and include RPG progression on victories.
 The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
 pity progress (both win and match droughts, with READY on the next eligible victory), item levels, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
 loss streak and relief counters. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened

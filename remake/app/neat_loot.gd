@@ -609,6 +609,8 @@ func score(power: float, affinity: int) -> float:
 	return power + (log10(1.15) if priority >= 0 and affinity == priority else 0.0)
 
 func cycle_priority() -> void:
+	if save_error:
+		return
 	priority += 1
 	if priority >= AFFINITIES.size():
 		priority = -1
@@ -815,13 +817,21 @@ func craft_mask(slot: int) -> int:
 				return mask | (1 << bit)
 	return mask
 
+## Shared eligibility for manual input, the equipment screen and automation.
+func craft_can_improve(slot: int) -> bool:
+	if slot < 0 or slot >= SLOTS.size():
+		return false
+	var improved := gear[slot] + log10(craft_factor(slot))
+	return is_finite(improved) and improved > gear[slot]
+
+func can_craft(slot: int) -> bool:
+	return not save_error and craft_can_improve(slot) and materials >= craft_cost(slot)
+
 func craft(slot: int, persist: bool = true) -> bool:
-	if save_error or slot < 0 or slot >= SLOTS.size():
+	if not can_craft(slot):
 		return false
 	var cost := craft_cost(slot)
 	var improved := gear[slot] + log10(craft_factor(slot))
-	if materials < cost or not is_finite(improved) or improved <= gear[slot]:
-		return false
 	materials -= cost
 	gear[slot] = improved
 	var previous_mask := gear_bonus[slot]
@@ -836,7 +846,21 @@ func craft(slot: int, persist: bool = true) -> bool:
 	return true
 
 ## Fusion consumes salvage materials, never destroys equipped gear, and preserves
-## all existing affixes and sets. A higher tier adds a roll and a power increase.
+## all existing affixes and sets. If the bonus roll is entirely redundant, choose
+## one missing eligible bit instead (unless every eligible bit is unlocked).
+func fusion_mask(existing: int, tier: int) -> int:
+	var combined := existing | roll_player_bonus(tier)
+	if combined != existing:
+		return combined
+	var missing := PackedInt32Array()
+	for bit in affix_pool_size(tier):
+		if (existing & (1 << bit)) == 0:
+			missing.append(bit)
+	if not missing.is_empty():
+		combined |= 1 << missing[rng.randi_range(0, missing.size() - 1)]
+	return combined
+
+## A higher tier adds a bonus roll and a power increase.
 func fusion_cost(slot: int) -> int:
 	if slot < 0 or slot >= SLOTS.size() or gear_rarity[slot] >= RARITIES.size() - 1:
 		return MATERIAL_LIMIT
@@ -853,7 +877,7 @@ func fuse(slot: int) -> bool:
 	materials -= cost
 	gear[slot] = power
 	gear_rarity[slot] = tier
-	gear_bonus[slot] |= roll_player_bonus(tier)
+	gear_bonus[slot] = fusion_mask(gear_bonus[slot], tier)
 	if gear_set[slot] < 0:
 		gear_set[slot] = roll_player_set(slot, tier)
 	budget_spends = 0
@@ -878,9 +902,9 @@ func best_craft_slot() -> int:
 	var baseline := profile(gear, gear_affix, gear_bonus, gear_set)
 	var average := mean_power(gear)
 	for slot in SLOTS.size():
-		var power := gear[slot] + log10(craft_factor(slot))
-		if materials < craft_cost(slot) or not is_finite(power) or power <= gear[slot]:
+		if not can_craft(slot):
 			continue
+		var power := gear[slot] + log10(craft_factor(slot))
 		var value := item_score(slot, power, gear_affix[slot], gear_rarity[slot],
 			craft_mask(slot), gear_set[slot], baseline) * slot_weight(slot, average) / float(craft_cost(slot))
 		# Prefer lagging slots when marginal gains are nearly identical.
@@ -1212,8 +1236,10 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 			var relief := mini(DROUGHT_CAP, loss_streak / DROUGHT_INTERVAL)
 			var bank := materials
 			add_materials(relief)
-			drought_materials = count_add(drought_materials, materials - bank)
-			remember("DROUGHT RELIEF +" + str(materials - bank))
+			var credited := materials - bank
+			drought_materials = count_add(drought_materials, credited)
+			if credited > 0:
+				remember("DROUGHT RELIEF +" + str(credited))
 	update_economy(maxi(0, materials - before_materials))
 	var before_automation := materials
 	automate()
@@ -1224,12 +1250,13 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 	var crafts := crafted - before_crafted
 	var promotions := fused - before_fused
 	var reforges := reforged - before_reforged
-	reward_summary = ""
+	var outcome := ("BOSS WIN" if boss else "WIN") if won else ("BOSS LOSS" if boss else "LOSS")
+	var level_summary := " | LV " + rpg_level_text(experience) + " " + rpg_progress_text(experience) if won else ""
 	if gains > 0 or rejects > 0 or crafts > 0 or promotions > 0 or reforges > 0 or materials != before_materials or (won and boss):
-		reward_summary = "%sGEAR +%d SALVAGE %d CRAFT %d FUSE %d REFORGE %d MATS %+d" % ["BOSS WIN | " if won and boss else "", gains, rejects, crafts, promotions, reforges, materials - before_materials]
+		reward_summary = "%s | GEAR +%d SALVAGE %d CRAFT %d FUSE %d REFORGE %d MATS %+d" % [outcome, gains, rejects, crafts, promotions, reforges, materials - before_materials] + level_summary
 		announce("NEAT loot: " + reward_summary + (" | " + history[0] if not history.is_empty() else ""))
 	else:
-		reward_summary = ("WIN | NO DROP | LV " + rpg_level_text(experience) + " " + rpg_progress_text(experience)) if won else "LOSS | NO DROP"
+		reward_summary = outcome + " | NO DROP" + level_summary
 		announce("NEAT loot: " + reward_summary + " | live matches %d wins %d" % [live_matches, live_wins])
 	heartbeat(true)
 

@@ -302,7 +302,7 @@ func _draw_equipment() -> void:
 	var counts := Loot.set_counts(sets)
 	_label("SETS: IRON %s   FURY %s   SPIRIT %s" % [_set_progress(counts[0]), _set_progress(counts[1]), _set_progress(counts[2])], 24, 362, 320, 15, 10, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	var cost := loot.craft_cost(selected_slot)
-	var craft_ready := not opponent_page and loot.materials >= cost and not loot.save_error
+	var craft_ready := not opponent_page and loot.can_craft(selected_slot)
 	if not opponent_page:
 		var progress := loot.pity_progress()
 		var pity_label := "PITY READY" if loot.pity_due() else ("PITY %d%%" % floori(progress * 100.0))
@@ -315,7 +315,17 @@ func _draw_equipment() -> void:
 		_label(budget, 182, 392, 162, 13, 10, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	else:
 		_label("Temporary gear for the current opponent", 24, 379, 320, 23, 11, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
-	_button(CRAFT_BUTTON, ("C  +%d%% / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), cost] if craft_ready else "NEED " + str(cost) + " MATS") if not opponent_page else "OPPONENT GEAR", craft_ready)
+	var craft_label := "OPPONENT GEAR"
+	if not opponent_page:
+		if loot.save_error:
+			craft_label = "SAVE ERROR"
+		elif not loot.craft_can_improve(selected_slot):
+			craft_label = "POWER LIMIT"
+		elif not craft_ready:
+			craft_label = "NEED " + str(maxi(0, cost - loot.materials)) + " MORE MATS"
+		else:
+			craft_label = "C  +%d%% / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), cost]
+	_button(CRAFT_BUTTON, craft_label, craft_ready)
 	_button(SWITCH_BUTTON, "TAB  YOUR GEAR" if opponent_page else "TAB  OPPONENT")
 	_label("P: " + (("AUTO " + loot.strategy_name()) if loot.priority < 0 else Loot.AFFINITIES[loot.priority]) + "   UP/DOWN: SLOT", 24, 436, 320, 13, 10, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	_label("SAVE ERROR" if loot.save_error else "U: CLOSE    H: HISTORY", 24, 450, 320, 13, 11, GOLD if loot.save_error else ACCENT, HORIZONTAL_ALIGNMENT_CENTER)
