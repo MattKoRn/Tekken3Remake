@@ -10,8 +10,9 @@ const OpponentModel = preload("res://core/ai/neat_opponent_model.gd")
 const FighterSelector = preload("res://core/ai/neat_fighter_selector.gd")
 const SAVE_NAME := "neat_population_v2.dat"
 # Keep every pre-upgrade brain file read-only; new learning uses a new active file.
-const PREVIOUS_SAVE_NAME := "neat_population_v7.dat"
-const ACTIVE_SAVE_NAME := "neat_population_v8.dat"
+const OLDER_SAVE_NAME := "neat_population_v7.dat"
+const PREVIOUS_SAVE_NAME := "neat_population_v8.dat"
+const ACTIVE_SAVE_NAME := "neat_population_v9.dat"
 const MAX_SAVE_BYTES := 64 * 1024 * 1024
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
@@ -51,6 +52,9 @@ var _histogram := PackedFloat32Array()
 var _trial_combos: Array[Dictionary] = []
 var _damage_dealt := 0.0
 var _damage_taken := 0.0
+var _defense_credit := 0.0
+var _approach_credit := 0.0
+var _passive_frames := 0
 var _health_sum := 0.0
 var _defense_events := 0
 var _decision_serial := 0
@@ -188,6 +192,9 @@ func begin_match() -> void:
 	_trial_combos.clear()
 	_damage_dealt = 0.0
 	_damage_taken = 0.0
+	_defense_credit = 0.0
+	_approach_credit = 0.0
+	_passive_frames = 0
 	_health_sum = 0.0
 	_defense_events = 0
 	_decisions = 0
@@ -431,7 +438,8 @@ func pad(f: FightState) -> int:
 	if raw & 2:
 		_word |= back
 	if _decision_left == 0 and (_last_word & _word & PadState.FACE_BUTTONS) != 0:
-		_word &= ~PadState.FACE_BUTTONS
+		# Release only previously held buttons; do not erase a new button edge.
+		_word &= ~(_last_word & PadState.FACE_BUTTONS)
 	_last_word = _word
 	return _word
 
@@ -451,7 +459,9 @@ func observe(f: FightState) -> void:
 	_damage_dealt += dealt
 	_damage_taken += taken
 	_health_sum += _health(me)
+	# Actual damage retains full credit; only bonus shaping is discounted for spam.
 	score += dealt * 100.0 - taken * 75.0
+	var variety := 1.0 / (1.0 + 0.15 * float(maxi(0, _repeat - 2)))
 	_last_dealt += dealt
 	_last_taken += taken
 	_learning_reward = clampf(_learning_reward + 5.0 * (dealt - taken), -1.0, 1.0)
@@ -464,16 +474,16 @@ func observe(f: FightState) -> void:
 	if dealt > 0.0:
 		# Counter-hit and juggle state are recorded on the defender by Combat.
 		if enemy.counter_hit != 0:
-			score += dealt * 25.0
+			score += dealt * 25.0 * variety
 			_counter_events += 1
 		if _old_enemy_recovery or _old_enemy_whiff:
-			score += dealt * 18.0
+			score += dealt * 18.0 * variety
 			_punish_events += 1
 		# A chain requires real damage on consecutive decisions while the target
 		# is in hit reaction or airborne; it is never replayed as a script.
 		var chained := frames - _last_hit <= 45 and _last_hit_serial + 1 == _decision_serial and (_old_enemy_air or enemy.juggle_count > 0 or enemy.in_reaction != 0)
 		if chained and not _hit_chain.is_empty():
-			score += dealt * 20.0
+			score += dealt * 20.0 * variety
 			_combo_hits += 1
 			if _hit_chain.size() >= Trial.MAX_COMBO_LENGTH:
 				_hit_chain = PackedInt32Array([_last_hit_action])
@@ -492,23 +502,31 @@ func observe(f: FightState) -> void:
 		_last_hit = frames
 	var guarding := me.guarded != 0
 	if guarding and not _last_guard and frames - _last_block_frame > 12:
-		score += 0.60
+		var credit := minf(0.60, maxf(0.0, 8.0 - _defense_credit))
+		_defense_credit += credit
+		score += credit
 		_defense_events += 1
 		_learning_reward = clampf(_learning_reward + 0.08, -1.0, 1.0)
 		_last_block_frame = frames
 	_last_guard = guarding
 	# A nearby attack that actually whiffs while we move and take no damage.
 	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and frames - _last_dodge > 30:
-		score += 0.35
+		var credit := minf(0.35, maxf(0.0, 8.0 - _defense_credit))
+		_defense_credit += credit
+		score += credit
 		_defense_events += 1
 		_learning_reward = clampf(_learning_reward + 0.05, -1.0, 1.0)
 		_last_dodge = frames
 	if _repeat >= 4 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
 		score -= minf(0.04, 0.004 * float(_repeat))
 	if _old_dist > 1500 and f.fighter_distance < _old_dist:
-		score += minf(float(_old_dist - f.fighter_distance) / 4000.0, 0.03)
-	if _word == 0 and dealt == 0.0:
-		score -= 0.012
+		var credit := minf(minf(float(_old_dist - f.fighter_distance) / 4000.0, 0.03), maxf(0.0, 4.0 - _approach_credit))
+		_approach_credit += credit
+		score += credit
+	# Penalize unproductive inactivity, not stun, recovery or legitimate defence.
+	var free_to_act := me.in_reaction == 0 and me.recover_frames == 0 and me.attack == 0 and me.attack_pending == 0 and me.in_air == 0
+	if free_to_act and not _old_enemy_attack and dealt == 0.0 and taken == 0.0 and (_word & PadState.FACE_BUTTONS) == 0 and f.fighter_distance >= _old_dist:
+		_passive_frames += 1
 	if _old_dist > 2000 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
 		score -= 0.015
 	# Survival is intentionally tiny relative to damage and winning.
@@ -530,6 +548,7 @@ func match_fitness(f: FightState) -> float:
 	fitness -= minf(5.0, 0.08 * float(_whiff_events))
 	# Prefer converting attack decisions into damage rather than repeated empty inputs.
 	fitness += minf(8.0, 80.0 * _damage_dealt / float(maxi(1, _attack_decisions)))
+	fitness -= minf(12.0, 0.02 * float(maxi(0, _passive_frames - 120)))
 	# Excess passive reward cannot outweigh losing the damage exchange.
 	if _damage_dealt < _damage_taken:
 		fitness -= minf(6.0, float(_defense_events) * 0.08)
@@ -648,27 +667,28 @@ func _load() -> void:
 	for suffix: String in [".bak", ".tmp"]:
 		if _read(save_path + suffix):
 			persistent = false
-			Log.warning("NEAT: recovered revision-8 checkpoint read-only; saving disabled to preserve existing files")
+			Log.warning("NEAT: recovered revision-9 checkpoint read-only; saving disabled to preserve existing files")
 			return
 	if FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak") or FileAccess.file_exists(save_path + ".tmp"):
 		persistent = false
-		Log.error("NEAT: existing revision-8 checkpoint unreadable; saving disabled")
+		Log.error("NEAT: existing revision-9 checkpoint unreadable; saving disabled")
 		return
 	# Prefer the latest prior brain; never silently fall back to an older
 	# generation if a newer version exists but cannot be decoded.
-	var previous := save_path.get_base_dir().path_join(PREVIOUS_SAVE_NAME)
-	var previous_found := false
-	for suffix: String in ["", ".bak", ".tmp"]:
-		var source := previous + suffix
-		if FileAccess.file_exists(source):
-			previous_found = true
-			if _read(source):
-				Log.info("NEAT: revision-7 brain imported read-only from " + source)
-				return
-	if previous_found:
-		persistent = false
-		Log.error("NEAT: revision-7 checkpoint unreadable; saving disabled")
-		return
+	for name: String in [PREVIOUS_SAVE_NAME, OLDER_SAVE_NAME]:
+		var previous := save_path.get_base_dir().path_join(name)
+		var previous_found := false
+		for suffix: String in ["", ".bak", ".tmp"]:
+			var source := previous + suffix
+			if FileAccess.file_exists(source):
+				previous_found = true
+				if _read(source):
+					Log.info("NEAT: prior brain imported read-only from " + source)
+					return
+		if previous_found:
+			persistent = false
+			Log.error("NEAT: prior checkpoint unreadable; saving disabled")
+			return
 	var legacy := save_path.get_base_dir().path_join(SAVE_NAME)
 	var found := false
 	for suffix: String in ["", ".bak", ".tmp"]:
@@ -684,7 +704,13 @@ func _load() -> void:
 		Log.error("NEAT: no compatible legacy checkpoint; saving disabled rather than replacing learned progress")
 
 func _save() -> void:
+	if not persistent or save_path.is_empty():
+		return
 	var temp := save_path + ".tmp"
+	if FileAccess.file_exists(temp):
+		persistent = false
+		Log.error("NEAT: existing pending checkpoint preserved; saving disabled")
+		return
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
 		Log.warning("NEAT: could not open checkpoint")
@@ -700,29 +726,40 @@ func _save() -> void:
 		Log.warning("NEAT: checkpoint write failed")
 		return
 	var path := ProjectSettings.globalize_path(save_path)
-	var backup := ProjectSettings.globalize_path(save_path + ".bak")
+	var backup := ProjectSettings.globalize_path(save_path + ".backup-%d-%d-%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id(), Time.get_ticks_usec()])
 	var pending := ProjectSettings.globalize_path(temp)
+	if not _checkpoint_valid(temp):
+		persistent = false
+		Log.error("NEAT: pending checkpoint failed validation; all files retained")
+		return
 	if FileAccess.file_exists(save_path):
 		# Keep a known valid backup rather than replacing it with a corrupt primary.
-		var primary := FileAccess.open(save_path, FileAccess.READ)
-		var prior: Variant = null
-		if primary != null and primary.get_length() <= MAX_SAVE_BYTES:
-			prior = primary.get_var(false)
-			primary.close()
-		var valid := false
-		if prior is Dictionary:
-			var previous: Dictionary = prior as Dictionary
-			if Value.integer(previous.get("version", -1), -1) == VERSION and previous.get("engine") is Dictionary:
-				var probe := Population.new(1)
-				var selector_probe := FighterSelector.new()
-				valid = probe.restore(previous["engine"] as Dictionary) and (not previous.has("fighter_selector") or selector_probe.restore(previous["fighter_selector"]))
-		if valid:
-			if DirAccess.rename_absolute(path, backup) != OK:
-				Log.warning("NEAT: backup rotation failed; keeping primary")
+		if _checkpoint_valid(save_path):
+			if FileAccess.file_exists(backup) or DirAccess.copy_absolute(path, backup) != OK or FileAccess.get_sha256(path) != FileAccess.get_sha256(backup):
+				persistent = false
+				Log.warning("NEAT: checkpoint backup failed; keeping primary and pending files")
 				return
 		else:
 			persistent = false
 			Log.error("NEAT: invalid active checkpoint retained; saving disabled")
 			return
 	if DirAccess.rename_absolute(pending, path) != OK:
-		Log.warning("NEAT: checkpoint rename failed; backup retained")
+		persistent = false
+		Log.warning("NEAT: checkpoint rename failed; backup and pending files retained")
+
+
+## Validate a serialized checkpoint without mutating the live engine or selector.
+static func _checkpoint_valid(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() > MAX_SAVE_BYTES:
+		return false
+	var raw: Variant = file.get_var(false)
+	file.close()
+	if not raw is Dictionary:
+		return false
+	var data: Dictionary = raw as Dictionary
+	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary:
+		return false
+	var probe := Population.new(1)
+	var selector_probe := FighterSelector.new()
+	return probe.restore(data["engine"] as Dictionary) and (not data.has("fighter_selector") or selector_probe.restore(data["fighter_selector"]))
