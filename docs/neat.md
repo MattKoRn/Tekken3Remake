@@ -363,3 +363,45 @@ errors with a zero process exit code receive explicit diagnostics. The NEAT
 smoke suite includes archive integrity, pending-file protection, read-only
 recovery, capped passive penalties and tied Pareto fronts. Run `Setup.bat -NoLaunch`
 after updating to validate imports and both smoke suites without starting training.
+
+
+### Revision 10: checkpoint compression and combat attribution
+
+The current writable checkpoint is `neat_population_v10.dat`. All earlier files, including
+v9 backups, remain untouched. New files store a format marker, bounded expanded byte count
+and Zstandard-compressed serialized Variant (no objects). The decoder accepts historical
+uncompressed checkpoints, rejects truncated or oversized input, and still validates the
+restored population and fighter selector before replacing any active checkpoint. Existing
+migration staging files are never reused; backup copies are checked with SHA-256. Recovery
+from a pending or archived prior checkpoint is read-only until manually reviewed. Compression
+reduces future backup size but backups still accumulate and are never automatically pruned.
+
+Fitness no longer pays the approach bonus for a zero-damage match. Defense and health
+objectives are scaled by damage dealt per round, with a 35% floor, so passive specialists
+cannot receive full objective credit merely by running out the timer. Block bonuses require
+a nearby attack; a dodge proxy also requires observed distance change. Range penalties apply
+to actual whiffs from attacks that began outside 2000 distance units (0.15 each, capped at 6),
+not to every held input or to successful long-range attacks. These are heuristic distances,
+not exact per-character reach data.
+
+The controller associates combo rewards with observed attack starts and changes of move slot.
+A follow-up requires prior reaction or airborne state, a distinct attack, clean damage and
+the existing time window. Blocked hits and taking damage break chains. Multi-hit damage from
+a single attack does not grant separate combo bonuses. Delayed hits still use the observed
+starting action rather than a later policy choice. This attribution is conservative, not a
+frame-perfect attack identity tracker. Paused or frozen frames emit neutral and preserve
+macro timing; the held-button release helper retains newly pressed independent buttons.
+
+Species reproduction uses normalized square-root fitness with a minimum weight. Elite
+selection rotates when species outnumber slots, and stagnant generations broaden the parent
+pool and preferentially revive the most genetically distinct archived policy as a mutated copy.
+Existing brain contents and historical evaluation scores are retained; new fitness scores are
+not strictly comparable with old scores.
+
+The Windows installer now diagnoses up to four failing dependencies on either import or smoke
+test parser failure. The native script uses isolated test directories, excludes population
+files, and supports NEAT_LOG_DIR for retained logs. GitHub Actions attempts to upload these
+diagnostics even on failure. Synthetic regression cases cover the compressed format, combo
+causality, long-range whiffs, input edges and passive objectives. Run Setup.bat -NoLaunch to
+validate locally before launching training. No successful native Godot run or actual gameplay
+benchmark is implied by this change.
