@@ -41,8 +41,10 @@ adds a small lifesteal bonus. Player loot and new fusion set rolls retain the
 45% set chance, but 65% of successful set rolls target a nearby threshold when
 possible. Existing set membership is never rewritten by this targeting.
 
-Normal live wins have an adaptive 8–22% drop chance (12% baseline), independent
-2% steal chance, and drought assistance. From six dry wins, a separate Rare-floor
+Normal live wins have an adaptive 15–40% drop chance (25% baseline), independent
+2% steal chance, and drought assistance. The first real win and every fifth win
+in an upgrade drought guarantee a normal drop roll (not a guaranteed upgrade).
+Every tracked drop, including auto-salvaged Common items, is logged and visible. From six dry wins, a separate Rare-floor
 chance rises by 1.25 percentage points per additional dry win, capped at 15%.
 Ordinary base rarity weights remain normalized; existing gear is not rescaled. Boss encounter chance ranges from
 2.5–7.5% according to recent results. Opponent gear is now independent of the
@@ -110,8 +112,11 @@ match or offline claim; surplus remains saved for subsequent matches.
 
 Offline wins are estimated from previous win rate at 25% efficiency,
 using observed active fight duration rather than pauses for new completed matches; normal
-drops at 0.75% and Epic-or-better boss rewards at 0.15% per estimated win,
-using disjoint outcomes rather than independently duplicating a base drop. Fractional estimated wins and the offline pity drought carry across claims.
+drops at 5% and Epic-or-better boss rewards at 0.15% per estimated win,
+using disjoint outcomes rather than independently duplicating a base drop. If a
+claim crosses a ten-estimated-win upgrade-drought boundary with no drops, one
+ordinary drop is awarded. Zero estimated wins still give no new item. Fractional
+estimated wins and the offline pity drought carry across claims.
 Rarity counts/salvage are aggregated by slot and rarity; up to three representative
 maxima per group improve affix/set selection while bounding work independently of
 duration. Small groups sample individual rolls. After 150–200 accumulated estimated
@@ -134,8 +139,8 @@ a slot; C manually crafts; P cycles AUTO or explicit priorities; H opens history
 The equipment, history and offline report use the original converted Tekken 3 options backdrop, bitmap font sheets, blue selection bars, bevels and separate measured text cells. The live telemetry and rarity notices reuse the same bitmap theme. Original game menus, HUD and pause screens retain their own native rendering; remake-only Settings uses matching panels and English label glyphs with localized/Unicode help and editable fields kept legible. The player equipment screen marks the weakest slot with an asterisk and shows actual combat-effective HP, attack against the current opponent, armour, regeneration per second, critical hit multiplier/chance and lifesteal. Before the first fight the HP multiplier is marked as potential. An active-fight overlay shows real HP, last resolved hit (including critical markers), cumulative damage taken, actual healing and critical hits dealt for each side. The overlay hides in menus, pauses and replays. It also displays
 pity progress, affix count, colour-coded affix segments and fusion budget status; history includes reforge,
 loss streak and relief counters. The offline summary, equipment and history use separate fixed logical cells with measured, resolution-scaled text so long counts and power values cannot spill into adjacent cells. Manually opened
-menus still pause gameplay. Legendary, Mythic and Divine drops
-and promotions display a short fading/sliding notification that never pauses play.
+menus still pause gameplay. All live drops (including salvage) and Legendary, Mythic and Divine promotions
+display a short fading/sliding notification that never pauses play.
 Only one notice is retained, preferring higher rarity during a short burst.
 Whole-log average power milestones celebrate newly crossed powers of ten once;
 existing saves start at their current milestone without replaying old rewards.

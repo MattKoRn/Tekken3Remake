@@ -8,8 +8,10 @@ const SLOTS: Array[String] = ["HEAD", "CHEST", "GLOVES", "BOOTS", "WEAPON", "RIN
 const SUFFIXES: Array[String] = ["", "K", "M", "B", "T", "QA", "QI", "SX", "SP", "OC", "NO", "DC"]
 const AFFINITIES: Array[String] = ["HP", "ATK", "DEF", "REGEN", "CRIT"]
 const STEAL_CHANCE := 0.02
-const LIVE_DROP_CHANCE := 0.12
-const OFFLINE_DROP_CHANCE := 0.0075
+const LIVE_DROP_CHANCE := 0.25
+const LIVE_DROP_DROUGHT := 5
+const OFFLINE_DROP_CHANCE := 0.05
+const OFFLINE_DROP_DROUGHT := 10
 const RARITIES: Array[String] = ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "DIVINE"]
 const RARITY_WEIGHTS: Array[float] = [0.52, 0.29, 0.13, 0.045, 0.013, 0.0018, 0.0002]
 const RARITY_FACTORS: Array[float] = [1.0, 1.12, 1.30, 1.60, 2.15, 3.0, 4.8]
@@ -644,7 +646,7 @@ func offline_pity_target() -> int:
 
 func live_drop_chance() -> float:
 	# Bounded assistance for losing runs and prolonged upgrade droughts.
-	return clampf(LIVE_DROP_CHANCE + (0.5 - recent_win_rate) * 0.10 + float(dry_wins) * 0.003 + float(mini(dry_matches, PITY_MATCH_LIMIT)) * 0.0005, 0.08, 0.22)
+	return clampf(LIVE_DROP_CHANCE + (0.5 - recent_win_rate) * 0.10 + float(dry_wins) * 0.003 + float(mini(dry_matches, PITY_MATCH_LIMIT)) * 0.0005, 0.15, 0.40)
 
 ## Exact JSON-friendly growth for new counters; never lower a legacy value.
 static func count_add(current: int, amount: int) -> int:
@@ -660,8 +662,8 @@ func announce(message: String) -> void:
 		Log.info(message)
 
 ## Single bounded notice; a rarer event survives a burst of lower rarity events.
-func notify(message: String, tier: int) -> void:
-	if tier < 4 or quiet:
+func notify(message: String, tier: int, ordinary_drop: bool = false) -> void:
+	if (tier < 4 and not ordinary_drop) or quiet:
 		return
 	var now := Time.get_ticks_msec()
 	if now - notification_tick < 1800 and tier < notification_tier:
@@ -705,16 +707,16 @@ func offer(slot: int, power: float, affinity: int = -1, tier: int = 0, mask: int
 		gear_set[slot] = set_id
 		equipped = count_add(equipped, 1)
 		remember(source + " " + SLOTS[slot] + " " + RARITIES[tier])
-		if track and (tier >= 4 or source == "PITY" or source == "BOSS"):
+		if track:
 			announce("NEAT loot: EQUIPPED " + history[0])
-			notify("EQUIPPED " + history[0], tier)
+			notify("EQUIPPED " + history[0], tier, true)
 		return true
 	discarded = count_add(discarded, 1)
 	add_materials(1 + tier)
-	if track and tier >= 4:
+	if track:
 		remember("SALVAGED " + RARITIES[tier] + " " + SLOTS[slot])
 		announce("NEAT loot: " + history[0])
-		notify(history[0], tier)
+		notify(history[0], tier, true)
 	return false
 
 func economy_factor() -> float:
@@ -1074,7 +1076,9 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 			boss_wins = count_add(boss_wins, 1)
 			add_materials(boss_reward_materials())
 			improved = roll_drop(average, 3)
-		elif rng.randf() < live_drop_chance():
+		# The first real victory and each fifth win in an upgrade drought receive a normal roll.
+		# Rejected items still count as drops and are salvaged; upgrade pity remains separate.
+		elif live_wins == 1 or dry_wins % LIVE_DROP_DROUGHT == 0 or rng.randf() < live_drop_chance():
 			improved = roll_drop(average)
 		if rng.randf() < (0.20 if boss else STEAL_CHANCE):
 			var slot := rng.randi_range(0, SLOTS.size() - 1)
@@ -1113,6 +1117,9 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 	if gains > 0 or rejects > 0 or crafts > 0 or promotions > 0 or reforges > 0 or materials != before_materials or (won and boss):
 		reward_summary = "%sGEAR +%d SALVAGE %d CRAFT %d FUSE %d REFORGE %d MATS %+d" % ["BOSS WIN | " if won and boss else "", gains, rejects, crafts, promotions, reforges, materials - before_materials]
 		announce("NEAT loot: " + reward_summary + (" | " + history[0] if not history.is_empty() else ""))
+	else:
+		reward_summary = "WIN | NO DROP" if won else "LOSS | NO DROP"
+		announce("NEAT loot: " + reward_summary + " | live matches %d wins %d" % [live_matches, live_wins])
 	heartbeat(true)
 
 ## Exact small samples, efficient Poisson/normal approximation for huge absences.
@@ -1154,10 +1161,15 @@ func offline(seconds: int) -> Dictionary:
 	var estimate := minf(float(COUNTER_LIMIT), float(seconds) / match_seconds * OFFLINE_EFFICIENCY * win_rate + offline_win_carry)
 	var wins := floori(estimate)
 	offline_win_carry = estimate - float(wins)
+	var previous_offline_dry := offline_dry_wins
 	offline_dry_wins = count_add(offline_dry_wins, wins)
 	# Disjoint boss/ordinary outcomes, so one estimated win cannot yield both base drops.
 	var boss_drops := binomial(wins, OFFLINE_BOSS_RATE)
 	var normal_drops := binomial(wins - boss_drops, OFFLINE_DROP_CHANCE / (1.0 - OFFLINE_BOSS_RATE))
+	# Crossing a ten-win upgrade-drought boundary cannot produce an empty batch.
+	# Use the persisted drought rather than claim length, so short claims also accumulate.
+	if wins > 0 and normal_drops == 0 and boss_drops == 0 and offline_dry_wins / OFFLINE_DROP_DROUGHT > previous_offline_dry / OFFLINE_DROP_DROUGHT:
+		normal_drops = 1
 	var drops := normal_drops + boss_drops
 	offline_boss_wins = count_add(offline_boss_wins, boss_drops)
 	var crafted_before := crafted

@@ -39,7 +39,7 @@ func _run() -> void:
 	var report := loot.offline(86400 * 365 * 100)
 	check(Value.integer(report["seconds"], -1) == 86400 * 365 * 100, "no offline duration cap")
 	check(Value.integer(report["drops"], -1) == Value.integer(report["upgrades"], -1) + Value.integer(report["discarded"], -1), "offline reward accounting")
-	check(Value.integer(report["drops"], -1) < Value.integer(report["wins"], -1) / 100, "offline loot is rare")
+	check(float(report["drops"]) / float(report["wins"]) > 0.03 and float(report["drops"]) / float(report["wins"]) < 0.07, "offline drop frequency follows revised odds")
 	check(Value.integer(report["boss_drops"], -1) >= 0 and Value.integer(report["fusions"], -1) >= 0, "offline automation report")
 	loot.merge_report(report)
 	var snapshot := loot._snapshot()
@@ -74,6 +74,29 @@ func _run() -> void:
 	rpg.boss = true
 	rpg.record_result(true)
 	check(rpg.boss_wins == 1, "boss win counted")
+	# In-memory regressions: no neural agent, checkpoint or real save directory.
+	var first_drop := Loot.new(8001)
+	first_drop.quiet = true
+	first_drop.record_result(true, 60.0)
+	check(first_drop.rarity_drops[0] + first_drop.rarity_drops[1] + first_drop.rarity_drops[2] + first_drop.rarity_drops[3] + first_drop.rarity_drops[4] + first_drop.rarity_drops[5] + first_drop.rarity_drops[6] >= 1, "first real victory yields a drop")
+	var dry_drop := Loot.new(8002)
+	dry_drop.quiet = true
+	dry_drop.live_matches = 10
+	dry_drop.live_wins = 4
+	dry_drop.dry_wins = Loot.LIVE_DROP_DROUGHT - 1
+	dry_drop.record_result(true, 60.0)
+	check(dry_drop.equipped + dry_drop.discarded >= 1, "fifth dry live win yields a drop or salvage")
+	var dry_offline := Loot.new(8003)
+	dry_offline.quiet = true
+	dry_offline.offline_dry_wins = Loot.OFFLINE_DROP_DROUGHT - 1
+	var dry_claim := dry_offline.offline(960)
+	check(int(dry_claim["wins"]) == 1 and int(dry_claim["drops"]) >= 1 and int(dry_claim["drops"]) == int(dry_claim["upgrades"]) + int(dry_claim["discarded"]), "offline drought yields accounted loot across claims")
+	check(dry_offline.live_matches == 0 and dry_offline.live_wins == 0, "offline guarantee never records live wins")
+	var visible_drop := Loot.new(8004)
+	check(visible_drop.offer(0, 2.0) and visible_drop.notification_serial == 1, "common upgrade has a notice")
+	# Force the independent next notice outside the priority window.
+	visible_drop.notification_tick = -10000
+	check(not visible_drop.offer(0, 0.0) and visible_drop.notification_serial == 2 and visible_drop.history[0].begins_with("SALVAGED"), "common salvage has a notice and history")
 	rpg.boss = false
 	check(rpg.roll_drop(0.0, 2, true), "pity upgrades weakest slot")
 	var saved := rpg._snapshot()
