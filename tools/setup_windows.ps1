@@ -356,7 +356,7 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
         $stderr = $process.StandardError.ReadToEndAsync()
         # Asset imports on slow computers may take a long time; wait for the
         # actual process to finish, not a detached console launcher.
-        if ($Phase -eq 'smoke' -or $Phase.StartsWith('check-')) {
+        if ($Phase -eq 'smoke' -or $Phase.EndsWith('-smoke') -or $Phase.StartsWith('check-')) {
             if (-not $process.WaitForExit(120000)) {
                 $process.Kill()
                 throw "Godot $Phase timed out after 120 seconds."
@@ -381,13 +381,17 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
     }
     $combined = @($output,$errors,$engineText) -join [Environment]::NewLine
     # A script parse failure is fatal even when the editor reports exit 0.
-    $scriptFailure = $combined -match '(?im)(?:SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|GDScript.*compilation failed)'
+    $scriptFailure = $combined -match '(?im)(?:SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|GDScript.*compilation failed|Compile Error:|Warning treated as error)'
     if ($exitCode -ne 0 -or $scriptFailure) {
-        Write-Warning "Godot $Phase returned $exitCode. Logs: $prefix.*.log"
+        if ($scriptFailure -and $exitCode -eq 0) {
+            Write-Warning "Godot $Phase reported script errors despite exit code 0. Logs: $prefix.*.log"
+        } else {
+            Write-Warning "Godot $Phase returned $exitCode. Logs: $prefix.*.log"
+        }
         if ($scriptFailure) {
             # Show the first parser errors with their source locations. The last
             # lines of an import often contain only cascading dependent errors.
-            $scriptLines = @($combined -split '\r?\n' | Where-Object { $_ -match '(?i)SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|\bat:\s' } | Select-Object -Unique -First 60)
+            $scriptLines = @($combined -split '\r?\n' | Where-Object { $_ -match '(?i)SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|Compile Error:|Warning treated as error|\bat:\s' } | Select-Object -Unique -First 60)
             foreach ($line in $scriptLines) { Write-Host $line }
         } else {
             $tail = @($combined -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 35)
