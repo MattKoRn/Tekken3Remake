@@ -20,6 +20,9 @@ fi
 # No imported ROM data or runtime save data is copied.
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
+log_dir="${NEAT_LOG_DIR:-$scratch/logs}"
+mkdir -p "$log_dir"
+log_dir="$(realpath "$log_dir")"
 mkdir -p "$scratch/project" "$scratch/home" "$scratch/data" "$scratch/config" "$scratch/cache"
 export HOME="$scratch/home"
 export XDG_DATA_HOME="$scratch/data"
@@ -28,7 +31,7 @@ export XDG_CACHE_HOME="$scratch/cache"
 # Only tracked source files, with no repository metadata, assets or saves.
 git -C "$root" ls-files -z remake/ | while IFS= read -r -d '' file; do
   case "$file" in
-    remake/imported/*|remake/.godot/*|*.brain|*neat_brain*|*neat_checkpoint*|*neat_loot_v1.json*) continue ;;
+    remake/imported/*|remake/.godot/*|*.brain|*neat_brain*|*neat_checkpoint*|*neat_population*.dat*|*neat_loot_v1.json*) continue ;;
   esac
   relative="${file#remake/}"
   mkdir -p "$scratch/project/$(dirname "$relative")"
@@ -40,15 +43,35 @@ sed -i '/^config\/icon="res:\/\/imported\/icon.png"$/d' "$scratch/project/projec
 run_godot() {
   local log="$1"
   shift
-  "$godot" --headless --path "$scratch/project" --rendering-method gl_compatibility "$@" 2>&1 | tee "$log"
-  if grep -Eiq 'SCRIPT ERROR:|Parse Error:|Failed to load script' "$log"; then
+  if ! "$godot" --headless --path "$scratch/project" --rendering-method gl_compatibility "$@" 2>&1 | tee "$log"; then
+    echo "Godot failed: $* (log: $log)" >&2
+    return 1
+  fi
+  if grep -Eiq 'SCRIPT ERROR:|Parse Error:|Compile Error:|Failed to load script|Failed to compile|Warning treated as error' "$log"; then
     echo "Native script error in $log" >&2
     return 1
   fi
 }
-run_godot "$scratch/import.log" --editor --import
-run_godot "$scratch/neat.log" --script res://tests/neat_smoke.gd
-grep -Fq 'NEAT smoke checks passed' "$scratch/neat.log"
-run_godot "$scratch/loot.log" --script res://tests/neat_loot_smoke.gd
-grep -Fq 'NEAT loot smoke: 0 failures' "$scratch/loot.log"
+diagnose() {
+  local script failures=0
+  for script in core/ai/neat_value.gd core/ai/neat_trial.gd core/ai/neat_population.gd core/ai/neat_fighter_context.gd core/ai/neat_opponent_model.gd core/ai/neat_fighter_selector.gd app/neat_opponent.gd app/neat_arcade.gd app/neat_headless.gd app/neat_arcade_headless.gd tests/neat_smoke.gd tests/neat_loot_smoke.gd; do
+    if ! run_godot "$log_dir/check-$(basename "$script" .gd).log" --check-only --script "res://$script"; then
+      echo "Failing dependency: $script" >&2
+      failures=$((failures + 1))
+      if [[ "$failures" -ge 4 ]]; then break; fi
+    fi
+  done
+}
+if ! run_godot "$log_dir/import.log" --editor --import; then
+  diagnose
+  exit 1
+fi
+if ! run_godot "$log_dir/neat.log" --script res://tests/neat_smoke.gd || ! grep -Fq 'NEAT smoke checks passed' "$log_dir/neat.log"; then
+  diagnose
+  exit 1
+fi
+if ! run_godot "$log_dir/loot.log" --script res://tests/neat_loot_smoke.gd || ! grep -Fq 'NEAT loot smoke: 0 failures' "$log_dir/loot.log"; then
+  diagnose
+  exit 1
+fi
 echo "Both native NEAT smoke tests passed in isolated scratch directories."
