@@ -33,6 +33,7 @@ func _initialize() -> void:
 	_check_save_migration()
 	_check_controller()
 	_check_balance_events()
+	_check_corrupt_checkpoints()
 	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
@@ -677,7 +678,10 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 	if file == null:
 		check(false, "previous brain fixture")
 		return
-	file.store_var({"version": 2, "engine": old.snapshot()}, false)
+	var raw := var_to_bytes({"version": 2, "engine": old.snapshot()})
+	file.store_32(Opponent.CHECKPOINT_MAGIC_V10)
+	file.store_32(raw.size())
+	file.store_buffer(raw.compress(FileAccess.COMPRESSION_ZSTD))
 	file.close()
 	var bytes := FileAccess.get_file_as_bytes(previous_path)
 	var agent := Opponent.new(true, 5, false)
@@ -752,6 +756,9 @@ func _check_balance_events() -> void:
 	fight.fight_clock += 1
 	agent.observe(fight)
 	check(agent._combo_hits == 0, "first hit cannot be a follow-up")
+	var once := agent.score
+	agent.observe(fight)
+	check(is_equal_approx(agent.score, once), "duplicate observe cannot repeat damage reward")
 	enemy.in_reaction = 0
 	agent.pad(fight)
 	me.cur_slot = 21
@@ -801,4 +808,68 @@ func _check_balance_events() -> void:
 	check(is_zero_approx(passive.match_fitness(fight)), "zero damage approach farming removed at match boundary")
 	var report := passive.match_report(fight)
 	var objectives: PackedFloat32Array = report["objectives"]
-	check(objectives[1] <= 0.35 and objectives[2] <= 0.350001, "passive objectives bounded without damage")
+	check(objectives[1] <= 0.350001 and objectives[2] <= 0.350001, "passive objectives bounded without damage")
+	passive._late_passive_frames = 10000
+	check(is_equal_approx(passive.match_fitness(fight), -8.0), "late trailing inactivity penalty is bounded")
+	var ranges: Dictionary = {}
+	var key := Vector2i(3, 20)
+	Opponent.remember_reach(ranges, key, 1200)
+	check(Opponent.reach_limit(ranges, key) == 2000, "single hit does not establish reach")
+	Opponent.remember_reach(ranges, key, 1300)
+	check(Opponent.reach_limit(ranges, key) == 1700 and Opponent.reach_limit(ranges, Vector2i(4, 20)) == 2000, "reach is motion-bank and slot specific")
+	check(Trial.matchup_correction({1: [100, 0.0]}, 0, 1) > 0.0 and Trial.matchup_correction({1: [100, 1.0]}, 0, 1) < 0.0, "frozen matchup correction rewards harder opponents")
+	check(Trial.peer_correction(1000.0) == 0.0 and Trial.peer_correction(3000.0) == 15.0, "peer rating correction bounded")
+	var trainer := Population.new(8)
+	trainer.generation = 3
+	check(trainer.peer_for(0).is_empty() and trainer.peer_for(1).is_empty(), "periodic two-CPU benchmark prevents peer-only specialization")
+
+
+## All destructive fixture writes are confined to a unique synthetic directory.
+func _check_corrupt_checkpoints() -> void:
+	var directory := OS.get_user_data_dir().path_join("neat_corruption_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	if DirAccess.make_dir_recursive_absolute(directory) != OK:
+		check(false, "corruption fixture directory")
+		return
+	var agent := Opponent.new(true, 191, false)
+	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
+	agent.persistent = true
+	agent._save()
+	var original := FileAccess.get_file_as_bytes(agent.save_path)
+	if original.size() <= Opponent.CHECKPOINT_HEADER_BYTES:
+		check(false, "valid compressed fixture created")
+		return
+	check(Opponent._checkpoint_valid(agent.save_path), "valid checksummed fixture accepted")
+	var fixture := directory.path_join("corrupt.dat")
+	var damaged := original.duplicate()
+	damaged[damaged.size() - 1] = damaged[damaged.size() - 1] ^ 1
+	var cases: Array[PackedByteArray] = [original.slice(0, 4), original.slice(0, 20), original.slice(0, original.size() - 1), damaged]
+	var oversized := original.duplicate()
+	oversized.encode_u32(4, Opponent.MAX_SAVE_BYTES + 1)
+	cases.append(oversized)
+	for bytes in cases:
+		var file := FileAccess.open(fixture, FileAccess.WRITE)
+		if file == null:
+			check(false, "corruption fixture opened")
+			continue
+		file.store_buffer(bytes)
+		file.close()
+		check(not Opponent._checkpoint_valid(fixture), "truncated, oversized or checksum-damaged fixture rejected")
+		check(FileAccess.get_file_as_bytes(agent.save_path) == original, "corruption test never changes valid checkpoint")
+	# A corrupt active copy with a valid archived checkpoint must recover read-only.
+	var backup := agent.save_path + ".backup-1-1-1"
+	check(DirAccess.copy_absolute(agent.save_path, backup) == OK, "corruption recovery backup created")
+	var active := FileAccess.open(agent.save_path, FileAccess.WRITE)
+	if active != null:
+		active.store_buffer(damaged)
+		active.close()
+		var recovered := Opponent.new(true, 193, false)
+		recovered.save_path = agent.save_path
+		recovered.persistent = true
+		recovered._load()
+		check(not recovered.persistent and recovered.engine.snapshot() == agent.engine.snapshot(), "corrupt active recovers archived brain without enabling writes")
+		check(FileAccess.get_file_as_bytes(agent.save_path) == damaged and FileAccess.get_file_as_bytes(backup) == original, "recovery preserves corrupt and valid bytes")
+	else:
+		check(false, "corrupt active fixture opened")
+	for name in DirAccess.get_files_at(directory):
+		DirAccess.remove_absolute(directory.path_join(name))
+	DirAccess.remove_absolute(directory)

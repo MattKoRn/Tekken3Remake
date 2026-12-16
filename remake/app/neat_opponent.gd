@@ -12,10 +12,13 @@ const SAVE_NAME := "neat_population_v2.dat"
 # Keep every pre-upgrade brain file read-only; new learning uses a new active file.
 const OLDER_SAVE_NAME := "neat_population_v7.dat"
 const V8_SAVE_NAME := "neat_population_v8.dat"
-const PREVIOUS_SAVE_NAME := "neat_population_v9.dat"
-const ACTIVE_SAVE_NAME := "neat_population_v10.dat"
+const V9_SAVE_NAME := "neat_population_v9.dat"
+const PREVIOUS_SAVE_NAME := "neat_population_v10.dat"
+const ACTIVE_SAVE_NAME := "neat_population_v11.dat"
 # Distinct from a legacy store_var length (bounded below 64 MiB).
-const CHECKPOINT_MAGIC := 0x5441454E
+const CHECKPOINT_MAGIC_V10 := 0x5441454E
+const CHECKPOINT_MAGIC := 0x3141454E
+const CHECKPOINT_HEADER_BYTES := 40
 const MAX_SAVE_BYTES := 64 * 1024 * 1024
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
@@ -770,7 +773,7 @@ func _load() -> void:
 	for suffix: String in [".tmp", ".bak"]:
 		if _read(save_path + suffix):
 			persistent = false
-			Log.warning("NEAT: recovered revision-10 checkpoint read-only; saving disabled to preserve existing files")
+			Log.warning("NEAT: recovered revision-11 checkpoint read-only; saving disabled to preserve existing files")
 			return
 	# A missing or corrupt active file must not silently fall back to an older revision.
 	var backups := _archive_paths(save_path)
@@ -781,11 +784,11 @@ func _load() -> void:
 			return
 	if not backups.is_empty() or FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak") or FileAccess.file_exists(save_path + ".tmp"):
 		persistent = false
-		Log.error("NEAT: existing revision-10 checkpoint unreadable; saving disabled")
+		Log.error("NEAT: existing revision-11 checkpoint unreadable; saving disabled")
 		return
 	# Prefer the latest prior brain; never silently fall back to an older
 	# generation if a newer version exists but cannot be decoded.
-	for name: String in [PREVIOUS_SAVE_NAME, V8_SAVE_NAME, OLDER_SAVE_NAME]:
+	for name: String in [PREVIOUS_SAVE_NAME, V9_SAVE_NAME, V8_SAVE_NAME, OLDER_SAVE_NAME]:
 		var previous := save_path.get_base_dir().path_join(name)
 		var previous_found := false
 		for suffix: String in ["", ".bak", ".tmp"]:
@@ -847,12 +850,18 @@ func _save() -> void:
 		persistent = false
 		Log.error("NEAT: checkpoint compression failed; existing files retained")
 		return
+	var checksum := checkpoint_digest(compressed)
+	if checksum.size() != 32:
+		persistent = false
+		Log.error("NEAT: checksum creation failed; existing files retained")
+		return
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
 		Log.warning("NEAT: could not open checkpoint")
 		return
 	file.store_32(CHECKPOINT_MAGIC)
 	file.store_32(raw.size())
+	file.store_buffer(checksum)
 	file.store_buffer(compressed)
 	file.flush()
 	var err := file.get_error()
@@ -893,39 +902,51 @@ static func _checkpoint_valid(path: String) -> bool:
 	var data: Dictionary = raw as Dictionary
 	if Value.integer(data.get("version", -1), -1) != VERSION or not data.get("engine") is Dictionary:
 		return false
-	var probe := Population.new(1)
+	var probe := Population.new(1, false)
 	var selector_probe := FighterSelector.new()
 	return probe.restore(data["engine"] as Dictionary) and (not data.has("fighter_selector") or selector_probe.restore(data["fighter_selector"]))
 
 
 ## Both historical uncompressed and new compressed checkpoints use safe Variant
 ## decoding without objects, with a bound on stored and expanded bytes.
+static func checkpoint_digest(data: PackedByteArray) -> PackedByteArray:
+	var hashing := HashingContext.new()
+	if hashing.start(HashingContext.HASH_SHA256) != OK or hashing.update(data) != OK:
+		return PackedByteArray()
+	return hashing.finish()
+
 static func _decode_checkpoint(path: String) -> Variant:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return null
 	var length := file.get_length()
-	if length < 4 or length > MAX_SAVE_BYTES + 8:
+	if length < 4 or length > MAX_SAVE_BYTES + CHECKPOINT_HEADER_BYTES:
 		file.close()
 		return null
 	var marker := file.get_32()
-	if marker != CHECKPOINT_MAGIC:
+	if marker != CHECKPOINT_MAGIC and marker != CHECKPOINT_MAGIC_V10:
 		file.seek(0)
 		var legacy: Variant = null
 		if marker <= MAX_SAVE_BYTES and marker == length - 4:
 			legacy = file.get_var(false)
 		file.close()
 		return legacy
-	if length <= 8:
+	var header_size := CHECKPOINT_HEADER_BYTES if marker == CHECKPOINT_MAGIC else 8
+	if length <= header_size or length - header_size > MAX_SAVE_BYTES:
 		file.close()
 		return null
 	var expected := file.get_32()
 	if expected <= 0 or expected > MAX_SAVE_BYTES:
 		file.close()
 		return null
-	var compressed := file.get_buffer(length - 8)
+	var digest := PackedByteArray()
+	if marker == CHECKPOINT_MAGIC:
+		digest = file.get_buffer(32)
+	var compressed: PackedByteArray = file.get_buffer(length - header_size)
 	file.close()
-	if compressed.size() != length - 8:
+	if compressed.size() != length - header_size:
+		return null
+	if marker == CHECKPOINT_MAGIC and (digest.size() != 32 or checkpoint_digest(compressed) != digest):
 		return null
 	var decoded: PackedByteArray = compressed.decompress(expected, FileAccess.COMPRESSION_ZSTD)
 	if decoded.size() != expected:

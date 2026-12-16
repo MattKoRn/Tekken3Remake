@@ -80,14 +80,15 @@ var ranks: Dictionary = {}
 var next_node := FIRST_HIDDEN
 var next_mark := 0
 
-func _init(seed_value: int = 1) -> void:
+func _init(seed_value: int = 1, seed_population: bool = true) -> void:
 	rng.seed = seed_value
 	for n in FIRST_HIDDEN:
 		ranks[n] = 0.0 if n < INPUTS else 1.0
 	for i in EXTRA_INPUTS:
 		ranks[EXTRA_INPUT_BASE + i] = 0.0
-	for i in SIZE:
-		population.append(_fresh_genome())
+	if seed_population:
+		for i in SIZE:
+			population.append(_fresh_genome())
 
 static func _input_node(n: int) -> bool:
 	return n < INPUTS or (n >= EXTRA_INPUT_BASE and n < EXTRA_INPUT_BASE + EXTRA_INPUTS)

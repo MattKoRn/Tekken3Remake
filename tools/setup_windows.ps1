@@ -313,6 +313,8 @@ function Get-ImportCache([string]$ProjectPath) {
 function Test-ImportCurrent([string]$ProjectPath, [hashtable]$Inputs) {
     $cache = Get-ImportCache $ProjectPath
     if (-not $cache) { return $false }
+    $interrupted = Join-Path $ProjectPath '.godot\tekken_setup_import.inprogress'
+    if (Test-Path -LiteralPath $interrupted) { return $false }
     $stamp = Join-Path $ProjectPath '.godot\tekken_setup_import.key'
     if (Test-Path -LiteralPath $stamp -PathType Leaf) {
         return ((Get-Content -LiteralPath $stamp -Raw).Trim() -eq $Inputs.Key)
@@ -323,7 +325,17 @@ function Test-ImportCurrent([string]$ProjectPath, [hashtable]$Inputs) {
 }
 
 function Write-SetupKey([string]$Path, [string]$Key) {
-    Set-Content -LiteralPath $Path -Value $Key -Encoding Ascii
+    $tempKey = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($tempKey, $Key, [Text.Encoding]::ASCII)
+        if ([IO.File]::Exists($Path)) {
+            [IO.File]::Replace($tempKey, $Path, $null)
+        } else {
+            [IO.File]::Move($tempKey, $Path)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tempKey) { Remove-Item -LiteralPath $tempKey -Force }
+    }
 }
 
 
@@ -470,6 +482,12 @@ if ($SelfTest) {
         $key = Join-Path $fakeCache 'tekken_setup_import.key'
         Write-SetupKey $key $inputs.Key
         if (-not (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine))) { throw 'Unchanged import regression' }
+        $pending = Join-Path $fakeCache 'tekken_setup_import.inprogress'
+        Write-SetupKey $pending 'interrupted fixture'
+        if (Test-ImportCurrent $fakeProject $inputs) { throw 'Interrupted import incorrectly adopted' }
+        Remove-Item -LiteralPath $pending
+        Write-SetupKey $key $inputs.Key
+        if (-not (Test-ImportCurrent $fakeProject $inputs)) { throw 'Atomic key replacement regression' }
         Add-Content -LiteralPath $fakeScript -Value '# changed'
         if (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine)) { throw 'Changed script did not invalidate import' }
         Remove-Item -LiteralPath (Join-Path $fakeCache 'global_script_class_cache.cfg')
@@ -533,9 +551,12 @@ try {
     $inputs = Get-ImportInputs $project $godot
     $importKey = Join-Path $project '.godot\tekken_setup_import.key'
     $testKey = Join-Path $project '.godot\tekken_setup_smoke.key'
+    $importPending = Join-Path $project '.godot\tekken_setup_import.inprogress'
     $didImport = $false
     if ($ForceImport -or $converted -or -not (Test-ImportCurrent $project $inputs)) {
         Write-Host 'Importing changed or missing assets and scripts in Godot...'
+        New-Item -ItemType Directory -Path (Join-Path $project '.godot') -Force | Out-Null
+        Write-SetupKey $importPending $inputs.Key
         foreach ($keyFile in @($importKey,$testKey)) {
             if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
         }
@@ -552,6 +573,7 @@ try {
         Write-Host 'Godot import cache is current; skipping editor import.'
     }
     Write-SetupKey $importKey $inputs.Key
+    if ($didImport -and (Test-Path -LiteralPath $importPending)) { Remove-Item -LiteralPath $importPending -Force }
 
     $tested = $false
     if (-not $didImport -and (Test-Path -LiteralPath $testKey -PathType Leaf)) {
