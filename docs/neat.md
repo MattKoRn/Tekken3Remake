@@ -526,6 +526,21 @@ sidestepping), and ducking under or jumping over nearby whiffed attacks receives
 same bounded evasion credit as stepping out of range. Existing checkpoints load intact
 and offspring automatically seed links into the locomotion outputs during evolution.
 
+### Per-fighter brains
+
+Each fighter now trains and persists its own separate NEAT brain under
+`Documents/Tekken3/brains/neat_brain_<id>_<name>_v11.dat` (keeping only the latest file
+and one SHA-256-verified backup per fighter). New fighters start fresh at generation 0
+with the five-output locomotion head wired immediately; any existing shared
+`neat_population_v11.dat` remains untouched as an archive. Shared Arcade matchup
+selection and curriculum metadata persist separately in
+`Documents/Tekken3/brains/neat_selector_v1.dat` (also keeping one backup). Arcade
+Auto-Play (visible and headless), rendered VS (`--fight --neat` / `--neat-train`), and
+Competitive Headless VS (`--char=<id>` or automatic rotation across fighters, sparring
+against rival fighters' champions when available) all automatically load and save the
+active fighter's dedicated brain. `neat_checkpoint_health.gd` inspects both the legacy
+shared checkpoint and all per-fighter brains read-only.
+
 Run Setup.bat -NoLaunch after pulling. CI compilation remains unverified where
 logs are unavailable; new native test cases cover recovery entry compilation,
 move identity, combo statistics, difficulty direction, gentle offspring and

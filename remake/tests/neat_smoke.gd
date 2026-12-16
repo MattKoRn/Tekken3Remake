@@ -48,6 +48,7 @@ func _run() -> void:
 	_check_pending_recovery()
 	_check_polish()
 	_check_locomotion()
+	_check_per_fighter_brains()
 	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
@@ -1073,3 +1074,66 @@ func _check_locomotion() -> void:
 	fight.fight_clock += 1
 	agent.observe(fight)
 	check(agent._defense_events == 1, "ducking under a nearby whiffed attack earns evasion credit")
+
+
+func _check_per_fighter_brains() -> void:
+	var directory := OS.get_user_data_dir().path_join("neat_per_fighter_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	if DirAccess.make_dir_recursive_absolute(directory) != OK:
+		check(false, "per-fighter fixture directory")
+		return
+	var legacy_shared := directory.path_join(Opponent.ACTIVE_SAVE_NAME)
+	var shared_agent := Opponent.new(true, 401, false)
+	shared_agent.save_path = legacy_shared
+	shared_agent.persistent = true
+	shared_agent.engine.generation = 9
+	shared_agent._save()
+	var shared_bytes := FileAccess.get_file_as_bytes(legacy_shared)
+
+	var agent := Opponent.new(true, 402, false)
+	agent.persistent = true
+	agent.arcade_training = true
+	agent.set_save_root(directory)
+	check(agent.select_fighter_brain(Character.PAUL), "select Paul fighter brain")
+	var paul_path := Opponent.fighter_save_path(Character.PAUL, directory)
+	check(agent.save_path == paul_path and agent.engine.generation == 0 and Population.has_movement_edges(agent.engine.current()), "new fighter brain starts fresh at generation 0 with locomotion links")
+	agent.engine.generation = 3
+	agent.engine.champion = agent.engine.current().duplicate(true)
+	agent.engine.champion_score = 42.0
+	agent._save()
+	agent.engine.generation = 4
+	agent._save()
+	agent.engine.generation = 5
+	agent._save()
+	var paul_snapshot := agent.engine.snapshot()
+	check(Opponent._archive_paths(paul_path).size() == 1, "per-fighter brain retains only one latest backup")
+
+	check(agent.select_fighter_brain(Character.JIN), "select Jin fighter brain")
+	var jin_path := Opponent.fighter_save_path(Character.JIN, directory)
+	check(agent.save_path == jin_path and jin_path != paul_path and agent.engine.generation == 0, "second fighter gets its own independent brain")
+	agent.engine.generation = 7
+	agent._save()
+	var jin_snapshot := agent.engine.snapshot()
+	agent.fighter_selector.observe(Character.JIN, Character.PAUL, 0.5, 1.0)
+	agent._save_selector()
+
+	check(agent.select_fighter_brain(Character.PAUL) and agent.engine.generation == 5, "switching back restores cached Paul brain")
+
+	var reloaded := Opponent.new(true, 403, false)
+	reloaded.persistent = true
+	reloaded.arcade_training = true
+	reloaded.set_save_root(directory)
+	reloaded._load_selector()
+	check(reloaded.fighter_selector.completed == 1, "shared fighter selector reloads separately from fighter brains")
+	check(reloaded.select_fighter_brain(Character.PAUL) and reloaded.engine.snapshot() == paul_snapshot, "Paul brain reloads from its own file")
+	check(reloaded.select_fighter_brain(Character.JIN) and reloaded.engine.snapshot() == jin_snapshot, "Jin brain reloads from its own file")
+	check(not reloaded.peer_champion_for(Character.PAUL).is_empty(), "peer champion lookup loads another fighter's champion read-only")
+	check(FileAccess.get_file_as_bytes(legacy_shared) == shared_bytes, "legacy shared brain bytes remain untouched")
+
+	var brains_dir := Opponent.brains_directory(directory)
+	if DirAccess.dir_exists_absolute(brains_dir):
+		for name: String in DirAccess.get_files_at(brains_dir):
+			DirAccess.remove_absolute(brains_dir.path_join(name))
+		DirAccess.remove_absolute(brains_dir)
+	for name: String in DirAccess.get_files_at(directory):
+		DirAccess.remove_absolute(directory.path_join(name))
+	DirAccess.remove_absolute(directory)
