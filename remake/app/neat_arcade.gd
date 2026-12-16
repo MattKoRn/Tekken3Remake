@@ -297,9 +297,9 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 				var player := g.fight.fighters[0]
 				var enemy := g.fight.fighters[1]
 				loot.observe_combat(health_fraction(player.health, player.health_max), health_fraction(enemy.health, enemy.health_max))
-			agent.finish(g.fight)
-			loot.record_result(won, maxf(1.0, float(active_match_steps) / 60.0))
-			completed = true
+			completed = agent.finish(g.fight)
+			if completed and (agent.persistent or (loot.path.is_empty() and not loot.save_error)):
+				loot.record_result(won, maxf(1.0, float(active_match_steps) / 60.0))
 			_live = false
 		elif g.state != GameFlow.State.FIGHT or g.sub == MatchFlow.Sub.EXIT:
 			_live = false

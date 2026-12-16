@@ -21,6 +21,8 @@ func _initialize() -> void:
 	check(headless != null and headless.can_instantiate(), "headless entry point compiles")
 	var arcade_headless := load("res://app/neat_arcade_headless.gd") as GDScript
 	check(arcade_headless != null and arcade_headless.can_instantiate(), "headless Arcade entry point compiles")
+	var health_script := load("res://app/neat_checkpoint_health.gd") as GDScript
+	check(health_script != null and health_script.can_instantiate(), "read-only checkpoint inspector compiles")
 	check(RealtimeClock.remaining_usec(-1, 0) == 0, "first step can run immediately")
 	check(RealtimeClock.remaining_usec(100000, 100000) == 16667, "normal speed frame interval")
 	check(RealtimeClock.remaining_usec(100000, 110000) == 6667, "wait remaining frame time")
@@ -32,6 +34,10 @@ func _initialize() -> void:
 	check(Value.flag(true) and not Value.flag("true"), "strict boolean conversion")
 	_check_save_migration()
 	_check_controller()
+	_check_balance_events()
+	_check_corrupt_checkpoints()
+	_check_pending_recovery()
+	_check_polish()
 	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
@@ -149,6 +155,9 @@ func _check_arcade_curriculum() -> void:
 	agent.arcade_matches = 1
 	agent.arcade_difficulty = 0.6
 	check(is_equal_approx(agent.initial_arcade_difficulty(), 0.6), "existing Arcade curriculum retained")
+	check(is_equal_approx(Population.smooth_difficulty(0.6, 0.53, 0.5, 0.1, 0.03), 0.6), "difficulty deadband prevents jitter")
+	check(is_equal_approx(Population.smooth_difficulty(0.6, 1.0, 0.5, 0.1, 0.03), 0.63), "difficulty increase is bounded")
+	check(is_equal_approx(Population.smooth_difficulty(0.6, 0.0, 0.5, 0.1, 0.03), 0.57), "difficulty decrease is bounded")
 
 func _check_controller() -> void:
 	var agent := Opponent.new(true, 42, false)
@@ -180,6 +189,16 @@ func _check_controller() -> void:
 	fight.fight_clock += 1
 	agent.observe(fight)
 	check(agent.score > 12.0, "damage and counter-hit rewarded")
+	var counter_events := agent._counter_events
+	agent.pad(fight)
+	fight.fighters[0].health = 850
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._counter_events == counter_events, "same observed attack cannot farm counter-hit events")
+	agent._passive_frames = 120
+	var baseline := agent.match_fitness(fight)
+	agent._passive_frames = 10000
+	check(is_equal_approx(baseline - agent.match_fitness(fight), 12.0), "passive penalty is bounded")
 
 func _check_save_migration() -> void:
 	var base := OS.get_user_data_dir().path_join("neat_migration_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
@@ -517,6 +536,9 @@ func _check_revision_seven() -> void:
 	var prediction := model.features()
 	check(prediction[0] > 0.5 and prediction[5] > 0.8 and prediction[3] > 0.0, "predictor learns attack onset, motion and follow-up buckets")
 	check(untouched.features()[0] == 0.0, "opponent model is controller local")
+	untouched.observe(true, false, false, 1, 0.2, 0.0, 0)
+	untouched.observe(true, false, false, 1, 0.2, 0.0, 0, true)
+	check(untouched.transitions[9] > 0.0, "same-slot restart produces a transition")
 	model.break_sequence()
 	model.observe(false, false, false, 0, 0.2, 0.3, 30)
 	check(model.features()[0] > 0.5, "learned tendencies survive round boundaries")
@@ -559,6 +581,13 @@ func _check_revision_seven() -> void:
 		{"selection_metrics": PackedFloat32Array([0, 1, 0, 1, 1, 1])},
 		{"selection_metrics": PackedFloat32Array([0, 0, 0, 0, 0, 0])}]
 	check(Trial.pareto_fronts(ranked) == PackedInt32Array([0, 0, 1]), "distinct nondominated specialists survive ranking")
+	check(not Trial.dominates(PackedFloat32Array([1.0]), PackedFloat32Array()), "mismatched objective vectors rejected")
+	var chain: Array[Dictionary] = [
+		{"selection_metrics": PackedFloat32Array([0, 0, 0, 0, 0, 0])},
+		{"selection_metrics": PackedFloat32Array([1, 1, 1, 1, 1, 1])},
+		{"selection_metrics": PackedFloat32Array([0.5, 0.5, 0.5, 0.5, 0.5, 0.5])},
+		{"selection_metrics": PackedFloat32Array([1, 1, 1, 1, 1, 1])}]
+	check(Trial.pareto_fronts(chain) == PackedInt32Array([2, 0, 1, 0]), "Pareto sorting handles ties and multiple fronts")
 	p.generation = 3
 	p.matchup_reference = {1: [24, 0.0], 2: [24, 0.8]}
 	check(p.scheduled_pair(0) == Vector2i(0, 1), "frozen curriculum prioritizes hard matchup")
@@ -665,22 +694,294 @@ func _check_fighter_selection_checkpoint(selector: FighterSelector) -> void:
 	if file == null:
 		check(false, "previous brain fixture")
 		return
-	file.store_var({"version": 2, "engine": old.snapshot()}, false)
+	var raw := var_to_bytes({"version": 2, "engine": old.snapshot()})
+	file.store_32(Opponent.CHECKPOINT_MAGIC_V10)
+	file.store_32(raw.size())
+	file.store_buffer(raw.compress(FileAccess.COMPRESSION_ZSTD))
 	file.close()
 	var bytes := FileAccess.get_file_as_bytes(previous_path)
 	var agent := Opponent.new(true, 5, false)
 	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
 	agent.persistent = true
 	agent._load()
-	check(agent.persistent and agent.engine.snapshot() == old.snapshot(), "revision seven combat brain loaded intact")
+	check(agent.persistent and agent.engine.snapshot() == old.snapshot(), "prior combat brain loaded intact")
 	agent.fighter_selector = selector
 	agent._save()
-	check(FileAccess.get_file_as_bytes(previous_path) == bytes, "revision seven brain bytes unchanged")
+	check(FileAccess.get_file_as_bytes(previous_path) == bytes, "prior brain bytes unchanged")
+	var compressed_file := FileAccess.open(agent.save_path, FileAccess.READ)
+	if compressed_file == null:
+		check(false, "compressed checkpoint exists")
+	else:
+		check(compressed_file.get_32() == Opponent.CHECKPOINT_MAGIC, "new checkpoint uses bounded compressed format")
+		compressed_file.close()
 	var loaded := Opponent.new(true, 8, false)
 	loaded.save_path = agent.save_path
 	loaded.persistent = true
 	loaded._load()
 	check(loaded.persistent and loaded.fighter_selector.snapshot() == selector.snapshot() and loaded.engine.snapshot() == old.snapshot(), "fighter selector and combat brain resume together")
+	var original_digest := FileAccess.get_sha256(agent.save_path)
+	agent._save()
+	var backups: Array[String] = []
+	for name in DirAccess.get_files_at(directory):
+		if name.begins_with(Opponent.ACTIVE_SAVE_NAME + ".backup-"):
+			backups.append(directory.path_join(name))
+	check(backups.size() == 1 and agent.persistent, "second save creates unique archival backup")
+	if backups.size() == 1:
+		check(FileAccess.get_sha256(backups[0]) == original_digest, "backup preserves previous checkpoint bytes")
+	var pending_path := agent.save_path + ".tmp"
+	var pending := FileAccess.open(pending_path, FileAccess.WRITE)
+	if pending != null:
+		pending.store_string("unreviewed fixture")
+		pending.close()
+		var current_digest := FileAccess.get_sha256(agent.save_path)
+		agent._save()
+		check(not agent.persistent and FileAccess.get_file_as_string(pending_path) == "unreviewed fixture" and FileAccess.get_sha256(agent.save_path) == current_digest, "unreviewed pending checkpoint prevents overwrite")
+		DirAccess.remove_absolute(pending_path)
+	else:
+		check(false, "pending fixture creation")
 	DirAccess.remove_absolute(agent.save_path)
+	if backups.size() == 1:
+		var recovered := Opponent.new(true, 8, false)
+		recovered.save_path = agent.save_path
+		recovered.persistent = true
+		recovered._load()
+		check(not recovered.persistent and recovered.engine.snapshot() == old.snapshot(), "missing active checkpoint recovers backup read-only")
+	for backup in backups:
+		DirAccess.remove_absolute(backup)
 	DirAccess.remove_absolute(previous_path)
 	DirAccess.remove_absolute(directory)
+
+
+## Synthetic observations exercise causality without converted fight data.
+func _check_balance_events() -> void:
+	var agent := Opponent.new(true, 93, false)
+	var fight := FightState.new(FightTables.new(), RuleSet.original())
+	fight.round_state = RoundState.FIGHT
+	fight.fighter_distance = 1000
+	var me: FighterState = fight.fighters[agent.side]
+	var enemy: FighterState = fight.fighters[1 - agent.side]
+	for fighter in fight.fighters:
+		fighter.health_max = 1000
+		fighter.health = 1000
+	agent.begin_match()
+	agent.pad(fight)
+	me.attack = 1
+	me.cur_slot = 20
+	enemy.health = 900
+	enemy.in_reaction = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 0, "first hit cannot be a follow-up")
+	var once := agent.score
+	agent.observe(fight)
+	check(is_equal_approx(agent.score, once), "duplicate observe cannot repeat damage reward")
+	enemy.in_reaction = 0
+	agent.pad(fight)
+	me.cur_slot = 21
+	enemy.health = 800
+	enemy.in_reaction = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 0, "reaction caused by current hit is not a combo")
+	agent.pad(fight)
+	me.cur_slot = 22
+	enemy.health = 700
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 1, "new attack hits a previously reacting defender")
+	agent.pad(fight)
+	enemy.health = 650
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._combo_hits == 1, "multiple hits from same attack do not farm combo bonuses")
+	fight.fighter_distance = 2300
+	agent.pad(fight)
+	me.cur_slot = 23
+	enemy.health = 600
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._far_attempts == 0, "successful long-range attack is not a whiff")
+	agent.pad(fight)
+	me.cur_slot = 24
+	me.whiffed = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._far_attempts == 1, "far-started whiff counted once")
+	agent.pad(fight)
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._far_attempts == 1, "held whiff flag is not counted repeatedly")
+	# Punish must begin and land during an existing vulnerable recovery.
+	me.whiffed = 0
+	enemy.in_reaction = 0
+	enemy.recover_frames = 10
+	enemy.attack = 0
+	enemy.attack_pending = 0
+	agent.pad(fight)
+	me.cur_slot = 25
+	enemy.health = 500
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._punish_events == 1, "clean hit initiated in recovery earns punish credit")
+	agent.pad(fight)
+	enemy.health = 450
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._punish_events == 1, "same attack cannot farm punish events")
+
+	check(Opponent.release_held_buttons(PadState.SQUARE | PadState.TRIANGLE | PadState.RIGHT, PadState.SQUARE) == (PadState.TRIANGLE | PadState.RIGHT), "release preserves fresh face button and direction")
+	var prior_phase := agent._decision_left
+	fight.freeze = 1
+	check(agent.pad(fight) == 0 and agent._decision_left == prior_phase and agent._last_word == 0, "freeze emits neutral without advancing macro")
+	var passive := Opponent.new(true, 94, false)
+	passive.begin_match()
+	passive.frames = 100
+	passive._health_sum = 100.0
+	passive._approach_credit = 4.0
+	passive.score = 4.0
+	check(is_zero_approx(passive.match_fitness(fight)), "zero damage approach farming removed at match boundary")
+	var report := passive.match_report(fight)
+	var objectives: PackedFloat32Array = report["objectives"]
+	check(objectives[1] <= 0.350001 and objectives[2] <= 0.350001, "passive objectives bounded without damage")
+	passive._late_passive_frames = 10000
+	check(is_equal_approx(passive.match_fitness(fight), -8.0), "late trailing inactivity penalty is bounded")
+	passive._survival_credit = 3.0
+	passive.score += 3.0
+	check(is_equal_approx(passive.match_fitness(fight), -8.0), "zero damage survival farming removed")
+	passive._retreat_credit_frames = 10000
+	check(is_equal_approx(passive.match_fitness(fight), -13.0), "retreat shaping is bounded")
+	check(Opponent.moving_away(Vector2i.ZERO, Vector2i(-20, 0), Vector2i(100, 0)), "actual retreat detected")
+	check(not Opponent.moving_away(Vector2i.ZERO, Vector2i(20, 0), Vector2i(100, 0)), "approach not labelled retreat")
+	check(not Opponent.moving_away(Vector2i.ZERO, Vector2i(0, 20), Vector2i(100, 0)), "perpendicular movement not labelled retreat")
+	var ranges: Dictionary = {}
+	var key := Vector2i(3, 20)
+	Opponent.remember_reach(ranges, key, 1200)
+	check(Opponent.reach_limit(ranges, key) == 2000, "single hit does not establish reach")
+	Opponent.remember_reach(ranges, key, 1300)
+	check(Opponent.reach_limit(ranges, key) == 1700 and Opponent.reach_limit(ranges, Vector2i(4, 20)) == 2000, "reach is motion-bank and slot specific")
+	check(Trial.matchup_correction({1: [100, 0.0]}, 0, 1) > 0.0 and Trial.matchup_correction({1: [100, 1.0]}, 0, 1) < 0.0, "frozen matchup correction rewards harder opponents")
+	check(Trial.peer_correction(1000.0) == 0.0 and Trial.peer_correction(3000.0) == 15.0, "peer rating correction bounded")
+	var trainer := Population.new(8)
+	trainer.generation = 3
+	check(trainer.peer_for(0).is_empty() and trainer.peer_for(1).is_empty(), "periodic two-CPU benchmark prevents peer-only specialization")
+
+
+## All destructive fixture writes are confined to a unique synthetic directory.
+func _check_corrupt_checkpoints() -> void:
+	var directory := OS.get_user_data_dir().path_join("neat_corruption_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	if DirAccess.make_dir_recursive_absolute(directory) != OK:
+		check(false, "corruption fixture directory")
+		return
+	var agent := Opponent.new(true, 191, false)
+	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
+	agent.persistent = true
+	agent._save()
+	var original := FileAccess.get_file_as_bytes(agent.save_path)
+	if original.size() <= Opponent.CHECKPOINT_HEADER_BYTES:
+		check(false, "valid compressed fixture created")
+		return
+	check(Opponent._checkpoint_valid(agent.save_path), "valid checksummed fixture accepted")
+	var fixture := directory.path_join("corrupt.dat")
+	var damaged := original.duplicate()
+	damaged[damaged.size() - 1] = damaged[damaged.size() - 1] ^ 1
+	var cases: Array[PackedByteArray] = [original.slice(0, 4), original.slice(0, 20), original.slice(0, original.size() - 1), damaged]
+	var oversized := original.duplicate()
+	oversized.encode_u32(4, Opponent.MAX_SAVE_BYTES + 1)
+	cases.append(oversized)
+	for bytes in cases:
+		var file := FileAccess.open(fixture, FileAccess.WRITE)
+		if file == null:
+			check(false, "corruption fixture opened")
+			continue
+		file.store_buffer(bytes)
+		file.close()
+		check(not Opponent._checkpoint_valid(fixture), "truncated, oversized or checksum-damaged fixture rejected")
+		check(FileAccess.get_file_as_bytes(agent.save_path) == original, "corruption test never changes valid checkpoint")
+	# A corrupt active copy with a valid archived checkpoint must recover read-only.
+	var backup := agent.save_path + ".backup-1-1-1"
+	check(DirAccess.copy_absolute(agent.save_path, backup) == OK, "corruption recovery backup created")
+	var active := FileAccess.open(agent.save_path, FileAccess.WRITE)
+	if active != null:
+		active.store_buffer(damaged)
+		active.close()
+		var recovered := Opponent.new(true, 193, false)
+		recovered.save_path = agent.save_path
+		recovered.persistent = true
+		recovered._load()
+		check(not recovered.persistent and recovered.engine.snapshot() == agent.engine.snapshot(), "corrupt active recovers archived brain without enabling writes")
+		check(FileAccess.get_file_as_bytes(agent.save_path) == damaged and FileAccess.get_file_as_bytes(backup) == original, "recovery preserves corrupt and valid bytes")
+	else:
+		check(false, "corrupt active fixture opened")
+	for name in DirAccess.get_files_at(directory):
+		DirAccess.remove_absolute(directory.path_join(name))
+	DirAccess.remove_absolute(directory)
+
+
+func _check_pending_recovery() -> void:
+	var directory := OS.get_user_data_dir().path_join("neat_pending_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	if DirAccess.make_dir_recursive_absolute(directory) != OK:
+		check(false, "pending fixture directory")
+		return
+	var agent := Opponent.new(true, 277, false)
+	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
+	agent.persistent = true
+	agent.engine.generation = 5
+	agent._save()
+	var active_path := agent.save_path
+	var active_bytes := FileAccess.get_file_as_bytes(active_path)
+	var staging_path := directory.path_join("staging.dat")
+	agent.save_path = staging_path
+	agent.engine.generation = 6
+	agent._save()
+	var pending_path := active_path + ".tmp"
+	check(DirAccess.rename_absolute(staging_path, pending_path) == OK, "valid newer pending fixture")
+	var pending_bytes := FileAccess.get_file_as_bytes(pending_path)
+	var recovered := Opponent.new(true, 278, false)
+	recovered.save_path = active_path
+	recovered.persistent = true
+	recovered._load()
+	check(not recovered.persistent and recovered.engine.generation == 6, "newer valid pending progress selected read-only")
+	check(FileAccess.get_file_as_bytes(active_path) == active_bytes and FileAccess.get_file_as_bytes(pending_path) == pending_bytes, "pending recovery preserves both checkpoint files")
+	check(not Opponent.progress_at_least(Vector4i(5, 3, 2, 99), Vector4i(6, 0, 0, 0)), "older generation cannot supersede newer one")
+	check(Opponent.progress_at_least(Vector4i(6, 1, 0, 0), Vector4i(6, 0, 2, 99)), "cursor takes precedence over pending trial count")
+	check(not Opponent._metadata_valid({"skill": NAN}), "nonfinite checkpoint metadata rejected")
+	check(Opponent._metadata_valid({}), "legacy optional metadata remains compatible")
+	for name in DirAccess.get_files_at(directory):
+		DirAccess.remove_absolute(directory.path_join(name))
+	DirAccess.remove_absolute(directory)
+
+
+func _check_polish() -> void:
+	var move := Vector2i(4, 20)
+	check(Opponent.next_attack_repeat(move, move, 2) == 3, "repeat uses observed move identity")
+	check(Opponent.next_attack_repeat(move, Vector2i(5, 20), 20) == 1, "different motion bank resets streak")
+	check(Opponent.next_attack_repeat(move, move, 255) == 255, "move streak bounded")
+	check(is_equal_approx(Population.progress_difficulty(0.5, 0.8, 0.0, 0.1, 0.03), 0.5), "loss cannot raise difficulty despite smoothed prior wins")
+	check(is_equal_approx(Population.progress_difficulty(0.5, 0.2, 1.0, 0.1, 0.03), 0.5), "win cannot lower difficulty despite smoothed prior losses")
+	check(is_equal_approx(Population.progress_difficulty(0.5, 0.8, 0.5, 0.1, 0.03), 0.5), "draw leaves difficulty unchanged")
+	var bank: Array[Dictionary] = []
+	Trial.remember_combo(bank, {"actions": PackedInt32Array([5, 6]), "damage": 0.8})
+	Trial.remember_combo(bank, {"actions": PackedInt32Array([5, 6]), "damage": 0.2})
+	var combo: Dictionary = bank[0]
+	check(bank.size() == 1 and Value.integer(combo["samples"]) == 2 and is_equal_approx(Value.number(combo["damage"]), 0.8) and is_equal_approx(Value.number(combo["mean_damage"]), 0.5), "combo keeps peak and average observation")
+	check(Trial.combo_valid(combo) and not Trial.combo_valid({"actions": PackedInt32Array([5, 6]), "damage": 0.2, "mean_damage": 0.8}), "combo statistics validated")
+	var pop := Population.new(118)
+	var parent := pop.current()
+	var original := parent.duplicate(true)
+	var child := pop._gentle_offspring(parent)
+	var original_edges: Dictionary = original["edges"]
+	var child_edges: Dictionary = child["edges"]
+	var differences := 0
+	for key: int in original_edges:
+		var old_edge: Array = original_edges[key]
+		var new_edge: Array = child_edges[key]
+		if not is_equal_approx(Value.number(old_edge[2]), Value.number(new_edge[2])):
+			differences += 1
+		check(absf(Value.number(old_edge[2]) - Value.number(new_edge[2])) <= 0.200001 and old_edge[3] == new_edge[3], "gentle descendant preserves topology and bounds weight change")
+	check(parent == original and child_edges.size() == original_edges.size() and differences <= 4, "gentle descendant leaves parent unchanged")
+	var all_nodes := pop._nodes(original_edges)
+	var expected: Array[int] = []
+	for node: int in all_nodes:
+		if not Population._input_node(node):
+			expected.append(node)
+	check(pop._nodes(original_edges, false, true) == expected, "inference-only node ordering matches filtered original")

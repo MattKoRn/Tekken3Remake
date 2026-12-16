@@ -313,6 +313,8 @@ function Get-ImportCache([string]$ProjectPath) {
 function Test-ImportCurrent([string]$ProjectPath, [hashtable]$Inputs) {
     $cache = Get-ImportCache $ProjectPath
     if (-not $cache) { return $false }
+    $interrupted = Join-Path $ProjectPath '.godot\tekken_setup_import.inprogress'
+    if (Test-Path -LiteralPath $interrupted) { return $false }
     $stamp = Join-Path $ProjectPath '.godot\tekken_setup_import.key'
     if (Test-Path -LiteralPath $stamp -PathType Leaf) {
         return ((Get-Content -LiteralPath $stamp -Raw).Trim() -eq $Inputs.Key)
@@ -323,13 +325,46 @@ function Test-ImportCurrent([string]$ProjectPath, [hashtable]$Inputs) {
 }
 
 function Write-SetupKey([string]$Path, [string]$Key) {
-    Set-Content -LiteralPath $Path -Value $Key -Encoding Ascii
+    $tempKey = $Path + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($tempKey, $Key, [Text.Encoding]::ASCII)
+        if ([IO.File]::Exists($Path)) {
+            [IO.File]::Replace($tempKey, $Path, $null)
+        } else {
+            [IO.File]::Move($tempKey, $Path)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tempKey) { Remove-Item -LiteralPath $tempKey -Force }
+    }
 }
 
 
 # Launch the actual engine rather than relying on the console wrapper's exit
 # status. Use a project-local working directory, explicit compatibility mode,
 # and separate logs so Windows GUI executables cannot hide startup errors.
+function Show-NeatScriptChecks([string]$Executable, [string]$ProjectPath) {
+    Write-Host 'Checking NEAT script dependencies (parse only; no training or saves)...'
+    $scripts = @(
+        'core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd',
+        'core/ai/neat_fighter_context.gd','core/ai/neat_opponent_model.gd','core/ai/neat_fighter_selector.gd',
+        'app/neat_realtime_clock.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_checkpoint_health.gd','app/neat_arcade.gd',
+        'presentation/screens/neat_loot_view.gd','app/game.gd','app/neat_arcade_headless.gd','app/neat_headless.gd',
+        'core/combat/combat.gd','core/fight/fight_state.gd','core/fight/fight_simulation.gd',
+        'platform/save_store.gd','app/dev_options.gd','tests/neat_smoke.gd','tests/neat_loot_smoke.gd'
+    )
+    $failures = 0
+    foreach ($script in $scripts) {
+        $phase = 'check-' + [IO.Path]::GetFileNameWithoutExtension($script)
+        $check = Invoke-GodotSetup $Executable $ProjectPath $phase ('--check-only --script res://' + $script)
+        if ($check.ExitCode -ne 0 -or $check.ScriptFailure) {
+            $failures++
+            Write-Warning "Failing dependency: $script. Log: $($check.Log)"
+            if ($failures -ge 4) { break }
+        }
+    }
+    if ($failures -eq 0) { Write-Host 'Individual parser checks passed; review the original failing runtime log.' }
+}
+
 function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$Phase, [string]$Arguments) {
     $logDir = Join-Path $root '.tools\setup-logs'
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
@@ -356,7 +391,7 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
         $stderr = $process.StandardError.ReadToEndAsync()
         # Asset imports on slow computers may take a long time; wait for the
         # actual process to finish, not a detached console launcher.
-        if ($Phase -eq 'smoke' -or $Phase.StartsWith('check-')) {
+        if ($Phase -eq 'smoke' -or $Phase.EndsWith('-smoke') -or $Phase.StartsWith('check-')) {
             if (-not $process.WaitForExit(120000)) {
                 $process.Kill()
                 throw "Godot $Phase timed out after 120 seconds."
@@ -381,13 +416,17 @@ function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$P
     }
     $combined = @($output,$errors,$engineText) -join [Environment]::NewLine
     # A script parse failure is fatal even when the editor reports exit 0.
-    $scriptFailure = $combined -match '(?im)(?:SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|GDScript.*compilation failed)'
+    $scriptFailure = $combined -match '(?im)(?:SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|GDScript.*compilation failed|Compile Error:|Warning treated as error)'
     if ($exitCode -ne 0 -or $scriptFailure) {
-        Write-Warning "Godot $Phase returned $exitCode. Logs: $prefix.*.log"
+        if ($scriptFailure -and $exitCode -eq 0) {
+            Write-Warning "Godot $Phase reported script errors despite exit code 0. Logs: $prefix.*.log"
+        } else {
+            Write-Warning "Godot $Phase returned $exitCode. Logs: $prefix.*.log"
+        }
         if ($scriptFailure) {
             # Show the first parser errors with their source locations. The last
             # lines of an import often contain only cascading dependent errors.
-            $scriptLines = @($combined -split '\r?\n' | Where-Object { $_ -match '(?i)SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|\bat:\s' } | Select-Object -Unique -First 60)
+            $scriptLines = @($combined -split '\r?\n' | Where-Object { $_ -match '(?i)SCRIPT ERROR:|Parse Error:|Failed to load script|Failed to compile|Compile Error:|Warning treated as error|\bat:\s' } | Select-Object -Unique -First 60)
             foreach ($line in $scriptLines) { Write-Host $line }
         } else {
             $tail = @($combined -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -Last 35)
@@ -443,6 +482,12 @@ if ($SelfTest) {
         $key = Join-Path $fakeCache 'tekken_setup_import.key'
         Write-SetupKey $key $inputs.Key
         if (-not (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine))) { throw 'Unchanged import regression' }
+        $pending = Join-Path $fakeCache 'tekken_setup_import.inprogress'
+        Write-SetupKey $pending 'interrupted fixture'
+        if (Test-ImportCurrent $fakeProject $inputs) { throw 'Interrupted import incorrectly adopted' }
+        Remove-Item -LiteralPath $pending
+        Write-SetupKey $key $inputs.Key
+        if (-not (Test-ImportCurrent $fakeProject $inputs)) { throw 'Atomic key replacement regression' }
         Add-Content -LiteralPath $fakeScript -Value '# changed'
         if (Test-ImportCurrent $fakeProject (Get-ImportInputs $fakeProject $fakeEngine)) { throw 'Changed script did not invalidate import' }
         Remove-Item -LiteralPath (Join-Path $fakeCache 'global_script_class_cache.cfg')
@@ -506,24 +551,19 @@ try {
     $inputs = Get-ImportInputs $project $godot
     $importKey = Join-Path $project '.godot\tekken_setup_import.key'
     $testKey = Join-Path $project '.godot\tekken_setup_smoke.key'
+    $importPending = Join-Path $project '.godot\tekken_setup_import.inprogress'
     $didImport = $false
     if ($ForceImport -or $converted -or -not (Test-ImportCurrent $project $inputs)) {
         Write-Host 'Importing changed or missing assets and scripts in Godot...'
+        New-Item -ItemType Directory -Path (Join-Path $project '.godot') -Force | Out-Null
+        Write-SetupKey $importPending $inputs.Key
         foreach ($keyFile in @($importKey,$testKey)) {
             if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
         }
         $result = Invoke-GodotSetup $godot $project 'import' '--editor --import'
         if ($result.ExitCode -ne 0 -or $result.ScriptFailure -or -not (Get-ImportCache $project)) {
             if ($result.ScriptFailure) {
-                Write-Host 'Checking NEAT script dependencies individually (parse only; no training or saves)...'
-                foreach ($script in @('core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_arcade.gd','presentation/screens/neat_loot_view.gd','app/game.gd','app/neat_arcade_headless.gd','app/neat_headless.gd','core/combat/combat.gd','core/fight/fight_state.gd','core/fight/fight_simulation.gd','platform/save_store.gd','app/dev_options.gd','tests/neat_smoke.gd','tests/neat_loot_smoke.gd')) {
-                    $phase = 'check-' + [IO.Path]::GetFileNameWithoutExtension($script)
-                    $check = Invoke-GodotSetup $godot $project $phase ('--check-only --script res://' + $script)
-                    if ($check.ExitCode -ne 0 -or $check.ScriptFailure) {
-                        Write-Warning "First failing dependency: $script. Log: $($check.Log)"
-                        break
-                    }
-                }
+                Show-NeatScriptChecks $godot $project
             }
             throw "Godot import failed or cache is incomplete (exit $($result.ExitCode)). See $($result.Log) and companion stdout/stderr logs. Converted ROM data has been retained."
         }
@@ -533,6 +573,7 @@ try {
         Write-Host 'Godot import cache is current; skipping editor import.'
     }
     Write-SetupKey $importKey $inputs.Key
+    if ($didImport -and (Test-Path -LiteralPath $importPending)) { Remove-Item -LiteralPath $importPending -Force }
 
     $tested = $false
     if (-not $didImport -and (Test-Path -LiteralPath $testKey -PathType Leaf)) {
@@ -542,11 +583,13 @@ try {
         Write-Host 'Running the NEAT engine smoke test for this project version...'
         $test = Invoke-GodotSetup $godot $project 'smoke' '--script res://tests/neat_smoke.gd'
         if ($test.ExitCode -ne 0 -or $test.ScriptFailure -or $test.Output -notmatch 'NEAT smoke checks passed') {
+            if ($test.ScriptFailure) { Show-NeatScriptChecks $godot $project }
             throw "NEAT smoke test failed (exit $($test.ExitCode)); shortcuts were not updated. See $($test.Log) and companion stdout/stderr logs."
         }
         Write-Host 'Running the NEAT loot smoke test for this project version...'
         $lootTest = Invoke-GodotSetup $godot $project 'loot-smoke' '--script res://tests/neat_loot_smoke.gd'
         if ($lootTest.ExitCode -ne 0 -or $lootTest.ScriptFailure -or $lootTest.Output -notmatch 'NEAT loot smoke: 0 failures') {
+            if ($lootTest.ScriptFailure) { Show-NeatScriptChecks $godot $project }
             throw "NEAT loot smoke test failed (exit $($lootTest.ExitCode)); shortcuts were not updated. See $($lootTest.Log) and companion stdout/stderr logs."
         }
         Write-SetupKey $testKey $inputs.Key
@@ -566,7 +609,8 @@ try {
         @{ Name = 'Tekken 3 NEAT Arcade Auto-Play'; Mode = ' -Graphical' },
         @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Mode = '' },
         @{ Name = 'Tekken 3 NEAT Competitive Training'; Mode = ' -Competitive' },
-        @{ Name = 'Tekken 3 NEAT Stop Training'; Mode = ' -Stop' }
+        @{ Name = 'Tekken 3 NEAT Stop Training'; Mode = ' -Stop' },
+        @{ Name = 'Tekken 3 NEAT Checkpoint Recovery'; Mode = ' -Recovery' }
     )
     foreach ($link in $links) {
         $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
@@ -576,6 +620,10 @@ try {
         $shortcut.WorkingDirectory = $project
         $shortcut.IconLocation = $godot + ',0'
         $shortcut.Save()
+        $verified = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
+        if ($verified.TargetPath -ine $scriptHost -or $verified.Arguments -ne ($launchArguments + $link.Mode)) {
+            throw "Shortcut verification failed: $($link.Name). Setup can be safely retried."
+        }
     }
     # Remove only old shortcuts created for this installation, not links belonging
     # to another copy of the project or unrelated desktop items.
@@ -588,7 +636,7 @@ try {
             }
         }
     }
-    Write-Host 'Setup complete. Arcade, Headless, Competitive and Stop Training shortcuts refreshed (no runtime terminal).'
+    Write-Host 'Setup complete. Arcade, Headless, Competitive, Stop Training and Checkpoint Recovery shortcuts refreshed (no runtime terminal).'
     if (-not $NoLaunch) {
         Write-Host 'Starting autonomous NEAT Arcade with hidden supervisor...'
         Start-Process -FilePath $scriptHost -ArgumentList ($launchArguments + ' -Graphical') -WorkingDirectory $project

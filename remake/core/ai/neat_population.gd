@@ -80,14 +80,15 @@ var ranks: Dictionary = {}
 var next_node := FIRST_HIDDEN
 var next_mark := 0
 
-func _init(seed_value: int = 1) -> void:
+func _init(seed_value: int = 1, seed_population: bool = true) -> void:
 	rng.seed = seed_value
 	for n in FIRST_HIDDEN:
 		ranks[n] = 0.0 if n < INPUTS else 1.0
 	for i in EXTRA_INPUTS:
 		ranks[EXTRA_INPUT_BASE + i] = 0.0
-	for i in SIZE:
-		population.append(_fresh_genome())
+	if seed_population:
+		for i in SIZE:
+			population.append(_fresh_genome())
 
 static func _input_node(n: int) -> bool:
 	return n < INPUTS or (n >= EXTRA_INPUT_BASE and n < EXTRA_INPUT_BASE + EXTRA_INPUTS)
@@ -164,7 +165,7 @@ func _seed_prediction(genome: Dictionary) -> void:
 ## Stable, generation-frozen opponents: current peers and previous generation archive.
 ## Never use the live champion, which can change during a parallel worker batch.
 func peer_for(trial_index: int) -> Dictionary:
-	if trial_index == 0:
+	if trial_index == 0 or (trial_index == 1 and generation % 4 == 3):
 		return {}
 	if trial_index == 2:
 		if generation % 3 == 2 and not style_map.is_empty():
@@ -197,6 +198,21 @@ func peer_for(trial_index: int) -> Dictionary:
 	if anchor == cursor:
 		anchor = (anchor + 1) % n
 	return population[anchor].duplicate(true)
+
+## Deadband prevents tiny fluctuations around the target from changing difficulty.
+static func smooth_difficulty(current_value: float, observed: float, target: float, gain: float, limit: float) -> float:
+	var error := clampf(observed, 0.0, 1.0) - target
+	var excess := maxf(0.0, absf(error) - 0.05)
+	return clampf(current_value + clampf(signf(error) * excess * gain, -limit, limit), 0.0, 1.0)
+
+## The smoothed signal cannot move difficulty opposite to the latest result.
+static func progress_difficulty(current_value: float, observed: float, outcome: float, gain: float, limit: float) -> float:
+	var candidate := smooth_difficulty(current_value, observed, 0.5, gain, limit)
+	if outcome > 0.5:
+		return maxf(current_value, candidate)
+	if outcome < 0.5:
+		return minf(current_value, candidate)
+	return current_value
 
 func curriculum_parameters(trial_index: int) -> Vector2i:
 	var d := clampf(curriculum + float(trial_index) * 0.08, 0.0, 1.0)
@@ -259,17 +275,22 @@ func _mark(a: int, b: int) -> int:
 		next_mark += 1
 	return Value.integer(marks[key])
 
-func _nodes(edges: Dictionary, include_all_inputs: bool = false) -> Array[int]:
+func _nodes(edges: Dictionary, include_all_inputs: bool = false, outputs_only: bool = false) -> Array[int]:
 	var nodes: Array[int] = []
-	for n in FIRST_HIDDEN:
+	var seen: Dictionary = {}
+	for n in range(INPUTS if outputs_only else 0, FIRST_HIDDEN):
 		nodes.append(n)
-	if include_all_inputs:
+		seen[n] = true
+	if include_all_inputs and not outputs_only:
 		for i in EXTRA_INPUTS:
-			nodes.append(EXTRA_INPUT_BASE + i)
+			var node := EXTRA_INPUT_BASE + i
+			nodes.append(node)
+			seen[node] = true
 	for item: Array in edges.values():
 		for n: int in [Value.integer(item[0]), Value.integer(item[1])]:
-			if not nodes.has(n):
+			if not seen.has(n) and (not outputs_only or not _input_node(n)):
 				nodes.append(n)
+				seen[n] = true
 	nodes.sort_custom(func(a: int, b: int) -> bool:
 		var ra := Value.number(ranks[a])
 		var rb := Value.number(ranks[b])
@@ -354,22 +375,29 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 		values[n] = features[n]
 	for i in EXTRA_INPUTS:
 		values[EXTRA_INPUT_BASE + i] = features[INPUTS + i] if INPUTS + i < features.size() else 0.0
-	for n in _nodes(edges):
-		if _input_node(n):
-			continue
+	# Input activations are already populated; only evaluate computational nodes.
+	for n: int in _nodes(edges, false, true):
 		var total := 0.0
 		var gene: Array = genes.get(n, [0, 0.0, 1.0, 0.0])
 		var attention := Value.number(gene[6]) if gene.size() == 7 else 0.0
-		for e: Array in (incoming.get(n, []) as Array):
+		var plastic_inputs: Array[Array] = []
+		var node_edges: Array = incoming.get(n, [])
+		for e: Array in node_edges:
 			var a := Value.integer(e[0])
 			var activation := Value.number(values.get(a, 0.0)) if Value.number(ranks[a]) < Value.number(ranks[n]) else Value.number(memory.get(a, 0.0))
-			var key := "%d:%d" % [a, n]
-			var trace := Value.number(traces.get(key, 0.0)) if edge_rate(genome, e) != 0.0 else 0.0
+			var trace := 0.0
+			var rate := edge_rate(genome, e)
+			var key := ""
+			if rate != 0.0:
+				key = "%d:%d" % [a, n]
+				trace = Value.number(traces.get(key, 0.0))
 			if attention != 0.0 and _input_node(a):
 				var index := a if a < INPUTS else INPUTS + a - EXTRA_INPUT_BASE
 				var m := sensor_module(index)
 				activation *= clampf(1.0 + attention * (focus[m] - 0.5 + 0.5 * module_signal[m]), 0.25, 1.75)
 			total += activation * (Value.number(e[2]) + trace)
+			if rate != 0.0:
+				plastic_inputs.append([key, rate * activation])
 		if n < FIRST_HIDDEN and module_mix > 0.0:
 			var m := action_module(n - INPUTS)
 			total += module_mix * (module_signal[m] + 0.25 * module_signal[4])
@@ -384,18 +412,9 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 				next_slow[n] = lerpf(output, prior, decay)
 				output = lerpf(output, prior, decay * (1.0 - absf(output)))
 		values[n] = output
-		for e: Array in (incoming.get(n, []) as Array):
-			var rate := edge_rate(genome, e)
-			if rate == 0.0:
-				continue
-			var a := Value.integer(e[0])
-			var pre := Value.number(values.get(a, 0.0)) if Value.number(ranks[a]) < Value.number(ranks[n]) else Value.number(memory.get(a, 0.0))
-			if attention != 0.0 and _input_node(a):
-				var index := a if a < INPUTS else INPUTS + a - EXTRA_INPUT_BASE
-				var m := sensor_module(index)
-				pre *= clampf(1.0 + attention * (focus[m] - 0.5 + 0.5 * module_signal[m]), 0.25, 1.75)
-			var key := "%d:%d" % [a, n]
-			var signal_value := rate * pre * output * gate
+		for item: Array in plastic_inputs:
+			var key: String = item[0]
+			var signal_value := Value.number(item[1]) * output * gate
 			next_traces[key] = clampf(0.92 * Value.number(traces.get(key, 0.0)) + (1.0 - mix) * signal_value, -0.5, 0.5)
 			if mix > 0.0:
 				eligibility[key] = clampf(signal_value, -0.16, 0.16)
@@ -418,9 +437,9 @@ func _mutate(genome: Dictionary) -> void:
 			genome[key] = clampf(Value.number(genome.get(key, 1.0)) * exp(rng.randfn(0.0, 0.20)), 0.25, 3.0)
 	if rng.randf() < 0.25:
 		genome["module_mix"] = clampf(Value.number(genome.get("module_mix", 0.0)) + rng.randfn(0.0, 0.15), 0.0, 1.0)
-	var local_rate := mutation_scale * Value.number(genome.get("mutation_rate", 1.0))
-	var growth := mutation_scale * Value.number(genome.get("growth_rate", 1.0))
-	var sigma := mutation_scale * Value.number(genome.get("weight_sigma", 1.0))
+	var local_rate := clampf(mutation_scale * Value.number(genome.get("mutation_rate", 1.0)), 0.25, 2.0)
+	var growth := clampf(mutation_scale * Value.number(genome.get("growth_rate", 1.0)), 0.25, 2.5)
+	var sigma := clampf(mutation_scale * Value.number(genome.get("weight_sigma", 1.0)), 0.25, 1.8)
 	if rng.randf() < 0.25:
 		genome["plasticity"] = clampf(Value.number(genome.get("plasticity", 0.0)) + rng.randfn(0.0, 0.015 * mutation_scale), -PLASTIC_LIMIT, PLASTIC_LIMIT)
 	if rng.randf() < 0.25:
@@ -456,12 +475,13 @@ func _mutate(genome: Dictionary) -> void:
 			e.append(edge_rate(genome, e))
 		if rng.randf() < 0.20:
 			e[4] = clampf(Value.number(e[4]) + rng.randfn(0.0, 0.012 * mutation_scale), -PLASTIC_LIMIT, PLASTIC_LIMIT)
-		if rng.randf() < minf(0.98, 0.85 * local_rate):
-			if rng.randf() < minf(0.20, 0.035 * local_rate):
+		if rng.randf() < minf(0.85, 0.60 * local_rate):
+			if rng.randf() < minf(0.08, 0.025 * local_rate):
 				e[2] = rng.randf_range(-2.0, 2.0)
 			else:
-				e[2] = clampf(Value.number(e[2]) + rng.randfn(0.0, 0.35 * sigma), -5.0, 5.0)
-		if rng.randf() < minf(0.20, 0.02 * local_rate):
+				var shift := clampf(rng.randfn(0.0, 0.30 * sigma), -0.75, 0.75)
+				e[2] = clampf(Value.number(e[2]) + shift, -5.0, 5.0)
+		if rng.randf() < minf(0.045, 0.012 * local_rate):
 			e[3] = not Value.flag(e[3])
 	if edges.size() < edge_budget and rng.randf() < minf(0.65, 0.25 * growth):
 		var nodes := _nodes(edges, true)
@@ -688,7 +708,7 @@ func record_trial(report: Dictionary) -> bool:
 		return true
 	var descriptor := PackedFloat32Array()
 	var descriptor_size := Trial.DESCRIPTOR_SIZE
-	for r in pending_trials:
+	for r: Dictionary in pending_trials:
 		descriptor_size = mini(descriptor_size, (r["descriptor"] as PackedFloat32Array).size())
 	descriptor.resize(descriptor_size)
 	var objectives := PackedFloat32Array()
@@ -698,13 +718,16 @@ func record_trial(report: Dictionary) -> bool:
 	var candidates: Dictionary = {}
 	var win_rate := 0.0
 	var worst_outcome := 1.0
-	for r in pending_trials:
+	for r: Dictionary in pending_trials:
 		var outcome := Value.number(r.get("outcome", 0.5))
 		win_rate += outcome / float(Trial.MATCHES)
 		worst_outcome = minf(worst_outcome, outcome)
 		var adjusted := Value.number(r["score"])
 		if not Value.flag(r.get("peer", false)):
 			adjusted += Trial.correction(difficulty_reference, Value.integer(r["group"]), Value.integer(r["level"]))
+			adjusted += Trial.matchup_correction(matchup_reference, Value.integer(r["character"]), Value.integer(r.get("opponent", -1), -1))
+		elif r.has("peer_elo"):
+			adjusted += Trial.peer_correction(Value.number(r["peer_elo"], ELO_INITIAL))
 		total += adjusted
 		worst = minf(worst, adjusted)
 		var behavior: PackedFloat32Array = r["descriptor"]
@@ -822,7 +845,7 @@ func _prune(genome: Dictionary) -> void:
 func _specialist(index: int) -> Dictionary:
 	var best_genome: Dictionary = {}
 	var best_metric := -1.0
-	for genome in population:
+	for genome: Dictionary in population:
 		var objectives: PackedFloat32Array = genome.get("objectives", PackedFloat32Array())
 		if objectives.size() == Trial.OBJECTIVES and objectives[index] > best_metric:
 			best_genome = genome
@@ -832,11 +855,11 @@ func _specialist(index: int) -> Dictionary:
 func _update_behavior_archives() -> void:
 	var ranked: Array[Dictionary] = []
 	var generation_behaviors: Array[PackedFloat32Array] = []
-	for genome in population:
+	for genome: Dictionary in population:
 		var behavior: PackedFloat32Array = genome.get("descriptor", PackedFloat32Array())
 		if Trial.descriptor_valid(behavior):
 			generation_behaviors.append(behavior)
-	for genome in population:
+	for genome: Dictionary in population:
 		var descriptor: PackedFloat32Array = genome.get("descriptor", PackedFloat32Array())
 		if Trial.descriptor_valid(descriptor):
 			ranked.append({"descriptor": descriptor, "novelty": Trial.novelty(descriptor, novelty_history) + Trial.novelty(descriptor, generation_behaviors)})
@@ -853,7 +876,7 @@ func _update_behavior_archives() -> void:
 			break
 		var descriptor: PackedFloat32Array = item["descriptor"]
 		var distinct := true
-		for other in novelty_history:
+		for other: PackedFloat32Array in novelty_history:
 			if Trial.distance(descriptor, other) < 0.025:
 				distinct = false
 				break
@@ -873,6 +896,27 @@ func _offspring_seed(genome: Dictionary) -> Dictionary:
 		"elo": Value.number(genome.get("elo_next", rating(genome))), "node_genes": (genome.get("node_genes", {}) as Dictionary).duplicate(true)}
 
 ## Select a strong exemplar for each emergent style, not scripted policies.
+## One conservative descendant retains all topology and traits; only a small
+## number of enabled weights move. Never mutate the parent or its archive.
+func _gentle_offspring(parent: Dictionary) -> Dictionary:
+	var child := _offspring_seed(parent)
+	var edges: Dictionary = child["edges"]
+	var enabled: Array[int] = []
+	for mark: int in edges:
+		var edge: Array = edges[mark]
+		if Value.flag(edge[3]):
+			enabled.append(mark)
+	for i in mini(4, enabled.size()):
+		var index := rng.randi_range(i, enabled.size() - 1)
+		var mark := enabled[index]
+		enabled[index] = enabled[i]
+		enabled[i] = mark
+		var edge: Array = edges[mark]
+		var weight := Value.number(edge[2])
+		if absf(weight) <= 5.0:
+			edge[2] = clampf(weight + clampf(rng.randfn(0.0, 0.08), -0.2, 0.2), -5.0, 5.0)
+	return child
+
 func _style_elite(style: int) -> Dictionary:
 	var best_genome: Dictionary = {}
 	var best_metric := -INF
@@ -917,7 +961,7 @@ func _evolve() -> void:
 	if champion.has("elo_next"):
 		champion["elo"] = champion["elo_next"]
 		champion.erase("elo_next")
-	for genome in population:
+	for genome: Dictionary in population:
 		if genome.has("elo_next"):
 			genome["elo"] = genome["elo_next"]
 			genome.erase("elo_next")
@@ -935,7 +979,8 @@ func _evolve() -> void:
 	# Only CPU outcomes change the curriculum, once per completed generation.
 	if curriculum_count > 0:
 		var win_rate := curriculum_sum / float(curriculum_count)
-		curriculum = clampf(curriculum + clampf((win_rate - 0.55) * 0.18, -0.06, 0.08), 0.0, 1.0)
+		var confidence := minf(1.0, float(curriculum_count) / 8.0)
+		curriculum = smooth_difficulty(curriculum, win_rate, 0.55, 0.15 * confidence, 0.04)
 	curriculum_sum = 0.0
 	curriculum_count = 0
 	var offense := _specialist(0)
@@ -954,7 +999,7 @@ func _evolve() -> void:
 			target_size = mini(MAX_SIZE, target_size + 8)
 	mutation_scale = clampf(0.85 + Value.number(stagnation) * 0.18, 0.85, 2.5)
 	var species: Array[Array] = []
-	for genome in population:
+	for genome: Dictionary in population:
 		var closest := -1
 		var nearest := threshold
 		for i in species.size():
@@ -974,39 +1019,56 @@ func _evolve() -> void:
 	mutation_scale = clampf(mutation_scale + maxf(0.0, float(target_species - species_count)) * 0.07, 0.85, 2.5)
 	var worst_genome: Dictionary = population[population.size() - 1]
 	var floor_score := Value.number(worst_genome["score"])
+	var score_span := maxf(1.0, best_score - floor_score)
 	var weights := PackedFloat32Array()
 	var total := 0.0
-	for group in species:
+	for group: Array in species:
 		var weight := 0.0
 		group.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 			var ra := Value.integer(a.get("pareto_rank", 0))
 			var rb := Value.integer(b.get("pareto_rank", 0))
 			return Value.number(a["score"]) > Value.number(b["score"]) if ra == rb else ra < rb)
 		for member: Dictionary in group:
-			weight += (Value.number(member["score"]) - floor_score + 0.01) / (1.0 + float(Value.integer(member.get("pareto_rank", 0))))
-		weight /= Value.number(group.size())
+			var quality := clampf((Value.number(member["score"]) - floor_score) / score_span, 0.0, 1.0)
+			weight += (0.10 + sqrt(quality)) / (1.0 + float(Value.integer(member.get("pareto_rank", 0))))
+		weight /= float(group.size())
+		# Small species retain a bounded chance to reproduce even at low fitness.
+		weight = maxf(0.08, weight)
 		total += weight
 		weights.append(total)
 	var next: Array[Dictionary] = []
 	var elite := _offspring_seed(population[0])
 	next.append(elite)
 	# Preserve the global champion and distinct species elites, with a bounded quota.
-	if not champion.is_empty() and _distance(champion, elite) > 0.001:
+	if not champion.is_empty():
 		var preserved := _offspring_seed(champion)
-		next.append(preserved)
-	for i in range(1, mini(species.size(), maxi(2, floori(float(target_size) / 3.0)))):
-		var species_elite := _offspring_seed(species[i][0] as Dictionary)
-		next.append(species_elite)
+		if preserved != elite:
+			next.append(preserved)
+	var elite_limit := maxi(2, floori(float(target_size) / 3.0))
+	# Rotate through species when the budget cannot retain them all. Group zero
+	# may have a Pareto specialist different from the scalar champion.
+	for offset in species.size():
+		if next.size() >= elite_limit:
+			break
+		var index := (generation + offset) % species.size()
+		var candidate: Dictionary = species[index][0] as Dictionary
+		var distinct := true
+		for kept: Dictionary in next:
+			if _distance(candidate, kept) < 0.001:
+				distinct = false
+				break
+		if distinct:
+			next.append(_offspring_seed(candidate))
 	# Co-evolve specialist elites within the shared innovation registry.
 	for specialist: Dictionary in [offense, defense, survival, _style_elite(0), _style_elite(1), _style_elite(2)]:
 		if specialist.is_empty():
 			continue
 		var distinct := true
-		for kept in next:
+		for kept: Dictionary in next:
 			if _distance(specialist, kept) < 0.001:
 				distinct = false
 				break
-		if distinct:
+		if distinct and next.size() < target_size - maxi(2, floori(float(target_size) / 4.0)):
 			next.append(_offspring_seed(specialist))
 	# Every fourth stagnant generation, inject fresh structures and an archive seed.
 	if (stagnation > 0 and stagnation % 4 == 0) or (stagnation >= 2 and species_count <= 2):
@@ -1014,9 +1076,20 @@ func _evolve() -> void:
 		for i in mini(maxi(2, floori(float(target_size) / 8.0)), maxi(0, target_size - next.size() - 1)):
 			next.append(_fresh_genome())
 		if not archive.is_empty() and next.size() < target_size:
-			var revived := _offspring_seed(archive[rng.randi_range(0, archive.size() - 1)])
+			# Prefer an archived policy far from the current elite; keep the
+			# archived original intact and mutate only the revived copy.
+			var donor_index := 0
+			var farthest := -1.0
+			for i in archive.size():
+				var separation := _distance(archive[i], elite)
+				if separation > farthest:
+					farthest = separation
+					donor_index = i
+			var revived := _offspring_seed(archive[donor_index])
 			_mutate(revived)
 			next.append(revived)
+	if next.size() < target_size:
+		next.append(_gentle_offspring(champion if not champion.is_empty() else elite))
 	var donors := character_archive.keys()
 	donors.sort()
 	var cells := style_map.keys()
@@ -1026,8 +1099,10 @@ func _evolve() -> void:
 		var index := 0
 		while index < weights.size() - 1 and draw > weights[index]:
 			index += 1
-		var group := species[index]
-		var pool := maxi(1, ceili(Value.number(group.size()) * 0.5))
+		var group: Array = species[index]
+		var pool := maxi(1, ceili(float(group.size()) * 0.5))
+		if stagnation >= 4:
+			pool = maxi(pool, ceili(float(group.size()) * 0.75))
 		var a: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		var b: Dictionary = group[rng.randi_range(0, pool - 1)] as Dictionary
 		# Rare inter-species mating explores new combinations without removing elites.
@@ -1281,7 +1356,7 @@ func restore(data: Dictionary) -> bool:
 		# population. Old checkpoints with a full graph can acquire links later.
 		if revision < 2 and not champion.is_empty():
 			population[0] = champion.duplicate(true)
-		for genome in population:
+		for genome: Dictionary in population:
 			genome["score"] = 0.0
 			genome.erase("objectives")
 			genome.erase("descriptor")

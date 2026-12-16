@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory=$true)][string]$SaveFolder,
     [switch]$Competitive,
     [switch]$Graphical,
+    [switch]$Recovery,
     [switch]$Stop
 )
 $ErrorActionPreference = 'Stop'
@@ -64,7 +65,44 @@ try {
     } catch {
         Write-Warning 'Could not inspect old direct launches; the refreshed shortcut lock is active.'
     }
-    # Only this session's token can stop it. No checkpoint or loot data is read.
+    # Preflight runs only read-only checkpoint inspection. Stop is handled above.
+    if (-not (Test-Path -LiteralPath $Godot -PathType Leaf)) { throw 'Godot executable missing. Run Setup.bat -NoLaunch.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $Project 'project.godot') -PathType Leaf)) { throw 'Game project missing. Run Setup.bat -NoLaunch.' }
+    if (-not $Recovery) {
+        $cache = Join-Path $Project '.godot'
+        $importKey = Join-Path $cache 'tekken_setup_import.key'
+        $smokeKey = Join-Path $cache 'tekken_setup_smoke.key'
+        if ((Test-Path -LiteralPath (Join-Path $cache 'tekken_setup_import.inprogress')) -or
+            -not (Test-Path -LiteralPath $importKey -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $smokeKey -PathType Leaf)) { throw 'Installation has not completed validation. Run Setup.bat -NoLaunch.' }
+        $expected = [IO.File]::ReadAllText($importKey).Trim()
+        if ($expected -notmatch '^[0-9A-Fa-f]{64}$' -or $expected -ne [IO.File]::ReadAllText($smokeKey).Trim()) { throw 'Installation validation stamps disagree. Run Setup.bat -NoLaunch.' }
+        $manifest = Join-Path $Project 'imported\manifest.json'
+        if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw 'Converted game manifest missing. Run Setup.bat -NoLaunch.' }
+        $verifiedAt = (Get-Item -LiteralPath $smokeKey).LastWriteTimeUtc
+        $changed = Get-ChildItem -LiteralPath $Project -Recurse -File -Filter '*.gd' | Where-Object {
+            $_.FullName -notlike "$cache\*" -and $_.LastWriteTimeUtc -gt $verifiedAt
+        } | Select-Object -First 1
+        if ($changed -or (Get-Item -LiteralPath (Join-Path $Project 'project.godot')).LastWriteTimeUtc -gt $verifiedAt) { throw 'Scripts changed after validation. Run Setup.bat -NoLaunch.' }
+    }
+    $healthLog = Join-Path $logFolder ('checkpoint-health-' + [Guid]::NewGuid().ToString('N') + '.log')
+    $healthArgs = @('--headless','--path','.','--rendering-method','gl_compatibility','--quit-after','120','--log-file',$healthLog,'--script','res://app/neat_checkpoint_health.gd','--',"--neat-save-dir=$SaveFolder")
+    if (-not $Recovery) { $healthArgs += '--neat-health-only' }
+    $ErrorActionPreference = 'Continue'
+    $healthOutput = @(& $Godot @healthArgs 2>&1 | ForEach-Object { "$_" })
+    $healthCode = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $healthText = $healthOutput -join [Environment]::NewLine
+    $outputLog = $healthLog + '.output.log'
+    [IO.File]::WriteAllText($outputLog, $healthText)
+    $healthOK = ($healthCode -eq 0 -and $healthText -match 'NEAT_HEALTH_OK:' -and $healthText -notmatch 'SCRIPT ERROR:|Parse Error:|Compile Error:')
+    if ($Recovery -or -not $healthOK) {
+        $report = if (Test-Path -LiteralPath $healthLog -PathType Leaf) { $healthLog } else { $outputLog }
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\notepad.exe') -ArgumentList ('"' + $report + '"')
+        Show-Notice ("Checkpoint inspection " + $(if ($healthOK) { 'completed.' } else { 'blocked training.' }) + "`nNo brain files changed.`nReport: " + $report) $(if ($healthOK) { 64 } else { 48 })
+        exit $(if ($healthOK) { 0 } else { 2 })
+    }
+    # Only this session's token can stop it.
     $token = [Guid]::NewGuid().ToString('N')
     $stopFile = Join-Path $logFolder ('stop-' + $token + '.request')
     [IO.File]::WriteAllText($controlPath, $token)
@@ -97,6 +135,14 @@ try {
         & $Godot @arguments 2>&1 | ForEach-Object { Write-Host $_ }
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
+        # Godot may return zero despite fatal GDScript load errors.
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            $fatal = Select-String -LiteralPath $log -Pattern 'SCRIPT ERROR:.*Parse Error|Parse Error:|Compile Error:|Failed to load script|Failed to compile' -Quiet
+            if ($fatal) {
+                $code = 2
+                Write-Host 'Script compilation failure: automatic restart disabled.'
+            }
+        }
         if ((Test-Path -LiteralPath $stopFile -PathType Leaf) -or $code -eq 0 -or $code -eq 2 -or $code -eq -1073741510 -or $code -eq 3221225786 -or -not $supervise) { break }
         if (((Get-Date) - $started).TotalMinutes -ge 10) { $failures = 0 }
         $failures++

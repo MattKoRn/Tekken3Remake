@@ -42,7 +42,13 @@ static func combo_valid(raw: Variant) -> bool:
 	var damage := Value.number(c.get("damage"), NAN)
 	if a.size() < 2 or a.size() > MAX_COMBO_LENGTH or not is_finite(damage) or damage <= 0.0 or damage > 2.0:
 		return false
-	for action in a:
+	if c.has("samples") and (not c["samples"] is int or Value.integer(c["samples"]) < 1 or Value.integer(c["samples"]) > 32):
+		return false
+	if c.has("mean_damage"):
+		var mean := Value.number(c["mean_damage"], NAN)
+		if not is_finite(mean) or mean <= 0.0 or mean > damage:
+			return false
+	for action: int in a:
 		if action < 0 or action >= ACTIONS:
 			return false
 	return true
@@ -127,6 +133,19 @@ static func correction(reference: Dictionary, group: int, level: int) -> float:
 	var empirical := total / float(maxi(1, count)) - Value.number(bucket[1])
 	return clampf(lerpf(prior, empirical, float(n) / float(n + 12)), -35.0, 35.0)
 
+## Use only frozen matchup history, shrunk toward even odds. Sparse or
+## absent observations contribute no large correction.
+static func matchup_correction(reference: Dictionary, own: int, enemy: int) -> float:
+	if own < 0 or enemy < 0 or own >= ROSTER_SIZE or enemy >= ROSTER_SIZE:
+		return 0.0
+	var entry: Array = reference.get(own * ROSTER_SIZE + enemy, [0, 0.5])
+	var count := Value.integer(entry[0])
+	var estimate := (Value.number(entry[1]) * float(count) + 6.0) / float(count + 12)
+	return clampf((0.5 - estimate) * 24.0, -12.0, 12.0)
+
+static func peer_correction(elo: float) -> float:
+	return clampf((elo - 1000.0) * 0.025, -15.0, 15.0)
+
 static func distance(a: PackedFloat32Array, b: PackedFloat32Array) -> float:
 	var total := 0.0
 	for i in ACTIONS:
@@ -152,18 +171,34 @@ static func novelty(descriptor: PackedFloat32Array, history: Array) -> float:
 		total += distances[i]
 	return total / float(n)
 
+## Retain the historical peak and a bounded mean of confirmed observations.
+## Counts represent observed evidence, not a measured success probability.
+static func combo_quality(combo: Dictionary) -> float:
+	var peak := Value.number(combo["damage"])
+	var mean := Value.number(combo.get("mean_damage", peak))
+	var count := Value.integer(combo.get("samples", 1))
+	return (0.35 * peak + 0.65 * mean) * lerpf(0.85, 1.0, minf(1.0, float(count) / 4.0))
+
 static func remember_combo(bank: Array, candidate: Dictionary) -> void:
 	if not combo_valid(candidate):
 		return
 	for i in bank.size():
 		var existing: Dictionary = bank[i]
 		if existing["actions"] == candidate["actions"]:
-			if Value.number(candidate["damage"]) > Value.number(existing["damage"]):
-				bank[i] = candidate.duplicate(true)
-			bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["damage"]) > Value.number(b["damage"]))
+			var merged := existing.duplicate(true)
+			var old_peak := Value.number(existing["damage"])
+			var new_peak := Value.number(candidate["damage"])
+			var old_count := Value.integer(existing.get("samples", 1))
+			var new_count := Value.integer(candidate.get("samples", 1))
+			var alpha := float(new_count) / float(old_count + new_count)
+			merged["damage"] = maxf(old_peak, new_peak)
+			merged["mean_damage"] = minf(Value.number(merged["damage"]), lerpf(Value.number(existing.get("mean_damage", old_peak)), Value.number(candidate.get("mean_damage", new_peak)), alpha))
+			merged["samples"] = mini(32, old_count + new_count)
+			bank[i] = merged
+			bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return combo_quality(a) > combo_quality(b))
 			return
 	bank.append(candidate.duplicate(true))
-	bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["damage"]) > Value.number(b["damage"]))
+	bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return combo_quality(a) > combo_quality(b))
 	if bank.size() > COMBO_LIMIT:
 		bank.pop_back()
 
@@ -186,6 +221,8 @@ static func matchups_valid(raw: Variant, limit: int = ROSTER_SIZE * ROSTER_SIZE)
 	return true
 
 static func dominates(a: PackedFloat32Array, b: PackedFloat32Array) -> bool:
+	if a.size() != b.size() or a.is_empty():
+		return false
 	var strict := false
 	for i in a.size():
 		if a[i] < b[i]:
@@ -199,25 +236,45 @@ static func dominates(a: PackedFloat32Array, b: PackedFloat32Array) -> bool:
 static func pareto_fronts(genomes: Array[Dictionary]) -> PackedInt32Array:
 	var result := PackedInt32Array()
 	result.resize(genomes.size())
+	# Narrow each validated Dictionary value once before typed comparisons.
+	var metrics: Array[PackedFloat32Array] = []
 	for genome in genomes:
-		if not vector_valid(genome.get("selection_metrics"), 6):
+		var raw: Variant = genome.get("selection_metrics")
+		if not vector_valid(raw, 6):
 			return result
-	var remaining: Array[int] = []
-	for i in genomes.size():
-		remaining.append(i)
+		metrics.append(raw as PackedFloat32Array)
+	# Compare each pair once; peel fronts using domination counts.
+	var counts := PackedInt32Array()
+	counts.resize(metrics.size())
+	var outgoing: Array[PackedInt32Array] = []
+	for i in metrics.size():
+		outgoing.append(PackedInt32Array())
+	for i in metrics.size():
+		for j in range(i + 1, metrics.size()):
+			if dominates(metrics[i], metrics[j]):
+				var targets: PackedInt32Array = outgoing[i]
+				targets.append(j)
+				outgoing[i] = targets
+				counts[j] += 1
+			elif dominates(metrics[j], metrics[i]):
+				var targets: PackedInt32Array = outgoing[j]
+				targets.append(i)
+				outgoing[j] = targets
+				counts[i] += 1
+	var front: Array[int] = []
+	for i in metrics.size():
+		if counts[i] == 0:
+			front.append(i)
 	var rank := 0
-	while not remaining.is_empty():
-		var front: Array[int] = []
-		for i in remaining:
-			var dominated := false
-			for j in remaining:
-				if i != j and dominates(genomes[j]["selection_metrics"], genomes[i]["selection_metrics"]):
-					dominated = true
-					break
-			if not dominated:
-				front.append(i)
+	while not front.is_empty():
+		var next: Array[int] = []
 		for i in front:
 			result[i] = rank
-			remaining.erase(i)
+			var targets: PackedInt32Array = outgoing[i]
+			for j in targets:
+				counts[j] -= 1
+				if counts[j] == 0:
+					next.append(j)
+		front = next
 		rank += 1
 	return result

@@ -40,6 +40,23 @@ func _run() -> void:
 	for draw in 1000:
 		stage_counts[level_low.offline_reward_stage(stage_weights)] += 1
 	check(stage_counts[0] > stage_counts[9] and stage_counts[9] > 0, "reward difficulty RNG favors more frequently defeated enemies")
+	# Batch maxima must consider both difficulty and the random power factor.
+	var single_sampler := Loot.new(9701)
+	var batch_sampler := Loot.new(9701)
+	var bands := PackedFloat64Array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+	var single_total := 0.0
+	var batch_total := 0.0
+	var high_bound := batch_sampler.offline_reward_base(9, 0.0) + Loot.log10(1.4)
+	for draw in 128:
+		single_total += single_sampler.offline_group_power(bands, 0.0, 0.0, 0, 1)
+		var maximum := batch_sampler.offline_group_power(bands, 0.0, 0.0, 0, 64)
+		check(maximum <= high_bound + 0.00000001, "offline maximum cannot exceed actual reward support")
+		batch_total += maximum
+	check(batch_total > single_total + 30.0, "large batches capture harder victories as well as higher factors")
+	var one_band := PackedFloat64Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+	var extreme_maximum := batch_sampler.offline_group_power(one_band, 2.0, 0.75, 5, 1000)
+	var extreme_upper := batch_sampler.offline_reward_base(9, 2.0) + 0.75 + Loot.log10(1.4 * Loot.RARITY_FACTORS[5])
+	check(extreme_maximum <= extreme_upper + 0.00000001 and extreme_maximum > extreme_upper - 0.02, "single-band world boss maximum respects power and rarity")
 	var level_copy := Loot.new(9202)
 	check(level_copy._restore(level_high._snapshot()) and level_copy.experience == level_high.experience and Loot.rpg_level(level_copy.experience) == Loot.rpg_level(level_high.experience), "existing XP and derived level survive restore")
 	var no_win_xp := Loot.new(9203)
@@ -56,6 +73,11 @@ func _run() -> void:
 	# Equipment levels are derived from power; no item migration or ceiling.
 	check(Loot.item_level_text(0.0) == "1" and Loot.item_level_text(0.25) == "11", "item level tracks log power")
 	check(Loot.item_level_text(1000.0) == "40001" and Loot.item_level_text(1.0e300).length() > 0, "uncapped item levels format safely")
+	check(Loot.power_change_text(1.0, 1.0) == "UNCHANGED", "neutral offline power is not displayed as a gain")
+	check(Loot.power_change_text(0.0, Loot.log10(2.0)) == "2.00X" and Loot.power_change_text(Loot.log10(2.0), 0.0) == "1/2.00X", "offline power changes use true multiplicative ratios")
+	check(Loot.power_change_text(0.0, Loot.log10(1.001)) == "+0.10%" and Loot.power_change_text(0.0, Loot.log10(0.999)) == "-0.10%", "small power changes use signed percentages")
+	check(Loot.power_change_text(0.0, 1.0e-10) == "+<0.01%" and Loot.power_change_text(0.0, -1.0e-10) == "-<0.01%", "tiny representable changes are not mislabeled unchanged")
+	check(Loot.power_change_text(0.0, INF) == "?", "nonfinite power change remains unknown")
 	var signature := Loot.new(9301)
 	signature.quiet = true
 	var basic_mask := (1 << Loot.BASE_AFFIX_COUNT) - 1
@@ -148,6 +170,12 @@ func _run() -> void:
 	var cost := rpg.craft_cost(0)
 	var old_power := rpg.gear[0]
 	check(rpg.craft(0) and rpg.gear[0] > old_power and rpg.materials == 102 - cost, "craft preserves gear and charges materials")
+	check(rpg.spending_samples == 1 and rpg.spend_ema > 0.0, "manual craft records real spending")
+	var starter_salvage := Loot.new(9500)
+	starter_salvage.quiet = true
+	check(starter_salvage.offer(0, 1.0) and starter_salvage.materials == 0, "bare starter slot grants no phantom salvage")
+	starter_salvage.gear_set[1] = 0
+	check(starter_salvage.offer(1, 1.0) and starter_salvage.materials == 1, "displaced zero-power set item credits salvage")
 	check(rpg.offer(1, 1.0, 2, 2, 64, 0), "second set item")
 	var bonus := Loot.profile(rpg.gear, rpg.gear_affix, rpg.gear_bonus, rpg.gear_set)
 	check(bonus[0] > Loot.stats(rpg.gear, rpg.gear_affix)[0] and bonus[5] > 0 and bonus[6] > 0, "set and combat affixes")
@@ -159,6 +187,30 @@ func _run() -> void:
 	first_drop.quiet = true
 	first_drop.record_result(true, 60.0)
 	check(first_drop.rarity_drops[0] + first_drop.rarity_drops[1] + first_drop.rarity_drops[2] + first_drop.rarity_drops[3] + first_drop.rarity_drops[4] + first_drop.rarity_drops[5] + first_drop.rarity_drops[6] >= 1, "first real victory yields a drop")
+	check(first_drop.reward_summary.begins_with("WIN |") and first_drop.reward_summary.contains(" | LV "), "reward summary shows outcome and XP progress with a drop")
+	var loss_summary := Loot.new(9034)
+	loss_summary.quiet = true
+	loss_summary.boss = true
+	loss_summary.add_materials(12)
+	loss_summary.record_result(false, 60.0)
+	check(loss_summary.reward_summary.begins_with("BOSS LOSS |") and loss_summary.crafted == 1 and not loss_summary.reward_summary.contains(" | LV "), "loss summary identifies outcome even when automation spends")
+	check(loss_summary.reward_summary.contains("MATS +0/-12"), "spending-only summary shows actual material flow")
+	var relief_spend := Loot.new(9970)
+	relief_spend.quiet = true
+	relief_spend.loss_streak = Loot.DROUGHT_INTERVAL - 1
+	relief_spend.add_materials(11)
+	relief_spend.record_result(false, 60.0)
+	check(relief_spend.materials == 0 and relief_spend.drought_materials == 1 and relief_spend.auto_crafted == 1, "loss relief can be immediately reinvested")
+	check(relief_spend.reward_summary.contains("MATS +1/-12") and relief_spend.spending_samples == 1, "summary separates credited relief from automatic spending")
+	var full_bank := Loot.new(9971)
+	full_bank.quiet = true
+	full_bank.materials = Loot.MATERIAL_LIMIT
+	full_bank.gear.fill(1.0e20)
+	full_bank.gear_rarity.fill(6)
+	full_bank.gear_bonus.fill(2047)
+	full_bank.loss_streak = Loot.DROUGHT_INTERVAL - 1
+	full_bank.record_result(false, 60.0)
+	check(full_bank.materials == Loot.MATERIAL_LIMIT and full_bank.drought_materials == 0 and full_bank.reward_summary == "LOSS | NO DROP", "uncredited relief at full bank is not advertised as earnings")
 	var dry_drop := Loot.new(8002)
 	dry_drop.quiet = true
 	dry_drop.live_matches = 10
@@ -179,6 +231,16 @@ func _run() -> void:
 	# Force the independent next notice outside the priority window.
 	visible_drop.notification_tick = -10000
 	check(not visible_drop.offer(0, 0.0) and visible_drop.notification_serial == 2 and visible_drop.history[0].begins_with("SALVAGED"), "common salvage has a notice and history")
+	var offline_notice := Loot.new(9910)
+	offline_notice.notify("LIVE TEST", 6)
+	var prior_notice_serial := offline_notice.notification_serial
+	offline_notice.add_materials(600)
+	var offline_notice_report := offline_notice.offline(86400 * 30)
+	check(Value.integer(offline_notice_report.get("wins", 0), 0) > 0 and Value.integer(offline_notice_report.get("drops", 0), 0) > 0, "offline notice fixture earns rewards")
+	check(offline_notice.notification_serial == prior_notice_serial and offline_notice.notification_text == "LIVE TEST", "offline rewards preserve existing live notice")
+	check(not offline_notice.suppress_live_notice and not offline_notice.history.is_empty(), "offline notice suppression restores state and retains history")
+	offline_notice.notify("NEW LIVE TEST", 6)
+	check(offline_notice.notification_serial == prior_notice_serial + 1, "live notices resume after offline processing")
 	rpg.boss = false
 	check(rpg.roll_drop(0.0, 2, true), "pity upgrades weakest slot")
 	var saved := rpg._snapshot()
@@ -198,6 +260,12 @@ func _run() -> void:
 	craft_only.add_materials(12)
 	craft_only.automate()
 	check(craft_only.auto_crafted == 1 and craft_only.materials == 0, "automatic crafting spends exactly once")
+	check(craft_only.spending_samples == 0, "automation alone does not double-count spending")
+	var live_spend := Loot.new(9501)
+	live_spend.quiet = true
+	live_spend.add_materials(12)
+	live_spend.record_result(false, 60.0)
+	check(live_spend.auto_crafted == 1 and live_spend.spending_samples == 1 and live_spend.spend_ema > 0.0, "live automation records aggregate spending once")
 	var build := Loot.new(31)
 	check(build.offer(0, 1.0, 0, 3, 1, 0), "first set piece")
 	check(build.offer(1, 1.0, 2, 3, 4, 0), "second set piece")
@@ -206,6 +274,64 @@ func _run() -> void:
 	promote.offer(0, 1.0, 0, 2, 33, 0)
 	promote.add_materials(promote.fusion_cost(0))
 	check(promote.fuse(0) and promote.gear_rarity[0] == 3 and promote.gear_set[0] == 0 and (promote.gear_bonus[0] & 33) == 33, "fusion retains set and affixes")
+	# Fusion never spends a promotion on an entirely redundant roll when an
+	# eligible affix is missing. Existing bits and rarity floors are retained.
+	var fusion_bonus := Loot.new(9032)
+	fusion_bonus.quiet = true
+	for draw in 40:
+		var mask := fusion_bonus.fusion_mask(63, 3)
+		check(mask == 127, "redundant fusion rolls unlock the last eligible base affix")
+		check(fusion_bonus.fusion_mask(127, 3) == 127, "full base pool cannot gain an ineligible signature")
+		var legendary_mask := fusion_bonus.fusion_mask(127, 4)
+		check((legendary_mask & 127) == 127 and (legendary_mask & ~127) != 0, "legendary promotion preserves base affixes and adds signature")
+	var fusion_preview := Loot.new(9901)
+	fusion_preview.quiet = true
+	fusion_preview.gear_rarity[0] = 3
+	fusion_preview.gear_bonus[0] = 127
+	fusion_preview.add_materials(200)
+	var fusion_base := Loot.profile(fusion_preview.gear, fusion_preview.gear_affix, fusion_preview.gear_bonus, fusion_preview.gear_set)
+	var promotion_power := Loot.log10(Loot.RARITY_FACTORS[4] / Loot.RARITY_FACTORS[3])
+	var power_only := fusion_preview.item_score(0, promotion_power, fusion_preview.gear_affix[0], 4, 127, -1, fusion_base)
+	var fusion_rng := fusion_preview.rng.state
+	check(fusion_preview.fusion_preview_gain(0, promotion_power, 4, fusion_base) > power_only, "fusion preview values new signature eligibility")
+	fusion_preview.gear_bonus[0] = 0
+	var signature_base := Loot.profile(fusion_preview.gear, fusion_preview.gear_affix, fusion_preview.gear_bonus, fusion_preview.gear_set)
+	var signature_sum := 0.0
+	for bit in range(Loot.BASE_AFFIX_COUNT, Loot.BONUS_NAMES.size()):
+		signature_sum += fusion_preview.item_score(0, promotion_power, fusion_preview.gear_affix[0], 4, 1 << bit, -1, signature_base)
+	check(is_equal_approx(fusion_preview.fusion_preview_gain(0, promotion_power, 4, signature_base), signature_sum / float(Loot.BONUS_NAMES.size() - Loot.BASE_AFFIX_COUNT)), "legendary preview accounts for guaranteed new signature even when base affixes are missing")
+	fusion_preview.gear_bonus[0] = 127
+	check(fusion_preview.best_fusion_slot() >= 0 and fusion_preview.rng.state == fusion_rng and fusion_preview.materials == 200 and fusion_preview.gear_bonus[0] == 127, "fusion selection is non-mutating and RNG-free")
+	fusion_preview.save_error = true
+	check(fusion_preview.best_fusion_slot() == -1, "failed save disables fusion selection")
+	var craft_guard := Loot.new(9033)
+	craft_guard.quiet = true
+	craft_guard.add_materials(100)
+	check(craft_guard.can_craft(0) and not craft_guard.can_craft(-1) and not craft_guard.can_craft(Loot.SLOTS.size()), "craft eligibility checks slot boundaries")
+	craft_guard.gear[0] = 1.0e20
+	check(not craft_guard.craft_can_improve(0) and not craft_guard.can_craft(0) and not craft_guard.craft(0) and craft_guard.materials == 100, "unrepresentable craft is disabled and never charges")
+	craft_guard.save_error = true
+	var saved_priority := craft_guard.priority
+	craft_guard.cycle_priority()
+	check(craft_guard.priority == saved_priority and not craft_guard.can_craft(1), "save errors block priority changes and manual crafting")
+	var capped_divine := Loot.new(9920)
+	capped_divine.quiet = true
+	capped_divine.gear.fill(1.0e20)
+	capped_divine.gear_rarity.fill(6)
+	capped_divine.gear_bonus.fill(2047)
+	# Leave only a useful chance affix missing; the power increment is
+	# too small to represent, but chance is still an independent stat.
+	capped_divine.gear_bonus[0] = 2047 & ~(1 << 5)
+	capped_divine.add_materials(100)
+	var capped_before := capped_divine.gear[0]
+	var capped_cost := capped_divine.craft_cost(0)
+	check(capped_divine.craft_power(0) == capped_before and capped_divine.craft_affix_preview(0) == "CHANCE", "Divine affix-only preview at precision limit")
+	check(capped_divine.best_craft_slot() == 0 and capped_divine.craft_efficiency(0) > 0.0, "automation can choose useful affix-only craft")
+	# Seed the milestone to isolate the craft history from a milestone notice.
+	capped_divine.power_milestone = floorf(Loot.mean_power(capped_divine.gear))
+	check(capped_divine.craft(0) and capped_divine.gear[0] == capped_before and capped_divine.gear_bonus[0] == 2047 and capped_divine.materials == 100 - capped_cost, "affix-only craft adds advertised bit and charges once")
+	check(capped_divine.history[0] == "DIVINE AFFIX HEAD +CHANCE", "affix-only history identifies the actual awarded stat")
+	check(not capped_divine.can_craft(0) and not capped_divine.craft(0) and capped_divine.materials == 100 - capped_cost, "fully unlocked precision-limited item cannot charge again")
 	var prior_rate := auto.recent_win_rate
 	auto.record_result(false)
 	check(auto.recent_win_rate < prior_rate and auto.live_drop_chance() >= Loot.LIVE_DROP_CHANCE, "adaptive reward and performance")
@@ -226,8 +352,30 @@ func _run() -> void:
 		pity.gear_rarity[slot] = 6
 		pity.gear_bonus[slot] = 127
 		pity.gear_set[slot] = 0
+	var tie_pity := Loot.new(9043)
+	tie_pity.quiet = true
+	tie_pity.gear.fill(1.0)
+	tie_pity.gear_rarity.fill(3)
+	tie_pity.gear_rarity[4] = 2
+	tie_pity.gear_rarity[5] = 2
+	tie_pity.gear_bonus[4] = 1
+	check(tie_pity.weakest_slot() == 5 and tie_pity.slot_is_weaker(5, 4), "equal-power catchup favors lower tier and fewer affixes")
+	check(tie_pity.roll_drop(1.0, 2, true) and tie_pity.gear[5] > 1.0 and tie_pity.gear[0] == 1.0, "pity targets the weaker tied slot")
+	tie_pity.gear[0] = 0.5
+	check(tie_pity.weakest_slot() == 0, "actual power takes priority over rarity ties")
+	# A retained Mythic tier must roll Mythic metadata, even when the
+	# random rarity is only Rare. Previously these items got no signatures.
+	for seed_index in 12:
+		var retained_pity := Loot.new(9400 + seed_index)
+		retained_pity.quiet = true
+		retained_pity.gear.fill(2.0)
+		retained_pity.gear[0] = 1.0
+		retained_pity.gear_rarity[0] = 5
+		retained_pity.gear_bonus[0] = 1
+		check(retained_pity.roll_drop(1.0, 2, true, false), "high-tier pity equips")
+		check(retained_pity.gear_rarity[0] >= 5 and (retained_pity.gear_bonus[0] & 1) != 0 and Loot._bit_count(retained_pity.gear_bonus[0] & ~127) == 2, "retained Mythic pity rolls two signature affixes")
 	var before_pity := pity.gear[0]
-	check(pity.roll_drop(0.0, 2, true) and pity.gear[0] > before_pity and pity.gear_bonus[0] == 127 and pity.gear_set[0] == 0, "pity is representable and preserves max-tier metadata")
+	check(pity.roll_drop(0.0, 2, true) and pity.gear[0] > before_pity and (pity.gear_bonus[0] & 127) == 127 and Loot._bit_count(pity.gear_bonus[0] & ~127) == 2 and pity.gear_rarity[0] == 6 and pity.gear_set[0] == 0, "pity preserves max-tier metadata and adds natural signatures")
 	var small := Loot.new(45)
 	check(not small.offer(0, 0.00001, 0, 1), "ignore negligible rarity-only swaps")
 	check(Loot.count_add(Loot.COUNTER_LIMIT - 1, 100) == Loot.COUNTER_LIMIT, "bounded counter arithmetic")
@@ -252,6 +400,7 @@ func _run() -> void:
 	fixture.last_seen = int(Time.get_unix_time_from_system()) + 3600
 	check(SaveStore.write_text(test_path, JSON.stringify(fixture._snapshot(), "", true, true)), "write old synthetic save")
 	fixture.gear[0] = 2.0
+	fixture.add_materials(600)
 	fixture.pending = {"wins": 10, "drops": 1, "upgrades": 1, "discarded": 0, "after": 2.0}
 	# JSON decodes numeric fields as floats; compare the serialized representation,
 	# not the original in-memory Dictionary with integer Variants.
@@ -266,6 +415,7 @@ func _run() -> void:
 	var recovered := Loot.new(47, test_dir)
 	check(not recovered.save_error, "recover complete newer transaction without save error")
 	check(recovered.gear[0] == 2.0, "recover newer transaction equipment")
+	check(recovered.materials == 600 and recovered.crafted == 0 and recovered.fused == 0, "clock rollback load never spends banked materials")
 	if expected_pending is Dictionary:
 		var expected_report: Dictionary = expected_pending
 		check(recovered.pending == expected_report, "recover complete newer transaction report")
@@ -274,7 +424,7 @@ func _run() -> void:
 	check(Value.integer(recovered.pending.get("wins"), -1) == 10 and Value.integer(recovered.pending.get("drops"), -1) == 1 and Value.integer(recovered.pending.get("upgrades"), -1) == 1 and Value.integer(recovered.pending.get("discarded"), -1) == 0 and Value.number(recovered.pending.get("after"), NAN) == 2.0, "recovered reward values unchanged")
 	check(not FileAccess.file_exists(test_path + ".tmp"), "temporary transaction finalized")
 	var reopened := Loot.new(48, test_dir)
-	check(not reopened.save_error and reopened.pending == recovered.pending and reopened.gear == recovered.gear, "reopen does not duplicate pending rewards")
+	check(not reopened.save_error and reopened.pending == recovered.pending and reopened.gear == recovered.gear and reopened.materials == 600, "reopen does not duplicate rewards or spend materials")
 	# Remove only these explicitly named synthetic loot fixtures.
 	for extension: String in [".tmp", ".pre-rpg.bak", ".pre-auto.bak", ".pre-reforge.bak"]:
 		if FileAccess.file_exists(test_path + extension):
@@ -322,14 +472,67 @@ func _run() -> void:
 	divine.gear_bonus[0] = 32
 	divine.add_materials(divine.craft_cost(0))
 	check(divine.craft(0) and is_equal_approx(divine.gear[0], Loot.log10(1.25)) and divine.gear_set[0] == 0 and divine.gear_bonus[0] == 33, "divine craft preserves and extends affixes")
+	check(divine.history[0] == "DIVINE CRAFT HEAD +HP", "normal Divine craft history names the added affix")
 	divine.gear[1] = 10.0
 	check(divine.slot_weight(0, Loot.mean_power(divine.gear)) > divine.slot_weight(1, Loot.mean_power(divine.gear)), "lagging slot preference")
 	var carry := Loot.new(52)
 	carry.quiet = true
 	carry.match_seconds = 120.0
+	var idle_report := Loot.new(9041)
+	idle_report.quiet = true
+	idle_report.merge_report(idle_report.offline(240))
+	check(idle_report.pending.is_empty() and is_equal_approx(idle_report.offline_win_carry, 0.5), "short restart saves partial progress without empty popup")
+	var idle_copy := Loot.new(9042)
+	check(idle_copy._restore(idle_report._snapshot()) and is_equal_approx(idle_copy.offline_win_carry, 0.5), "silent offline progress survives save roundtrip")
+	idle_copy.merge_report({"seconds": 480, "wins": 0, "losses": 1})
+	check(not idle_copy.pending.is_empty(), "loss-only offline results remain visible")
+	idle_copy.merge_report({"seconds": 15, "wins": 0, "losses": 0, "penalty_remaining": 285})
+	check(Value.integer(idle_copy.pending["seconds"], 0) == 495 and Value.integer(idle_copy.pending["losses"], 0) == 1 and Value.integer(idle_copy.pending["penalty_remaining"], 0) == 285, "short claim updates existing unacknowledged report")
+	var report_merge := Loot.new(9401)
+	report_merge.quiet = true
+	report_merge.merge_report({"wins": 2, "losses": 1, "materials_earned": 5, "materials_spent": 1, "slot": 0, "best": 2.0, "best_tier": 2})
+	report_merge.merge_report({"wins": 1, "losses": 0, "slot": 1, "best": 2.0, "best_tier": 4, "offline_sim_partial": true})
+	check(Value.flag(report_merge.pending.get("materials_partial", false)) and Value.flag(report_merge.pending.get("offline_sim_partial", false)), "incomplete incoming reports cannot invent full totals")
+	check(Value.integer(report_merge.pending["slot"], -1) == 1 and Value.integer(report_merge.pending["best_tier"], -1) == 4, "equal-power report prefers rarer drop")
+	report_merge.merge_report({"wins": 1, "losses": 0, "materials_earned": 1, "materials_spent": 0, "slot": 2, "best": 1.9, "best_tier": 6})
+	check(Value.integer(report_merge.pending["slot"], -1) == 1 and Value.flag(report_merge.pending.get("materials_partial", false)) and Value.flag(report_merge.pending.get("offline_sim_partial", false)), "stronger power wins and partial flags stay sticky")
+	report_merge.merge_report({"wins": 2, "losses": 1, "elite_wins": 1, "elite_losses": 0, "world_wins": 0, "world_losses": 1})
+	check(Loot.has_boss_breakdown(report_merge.pending) and Value.flag(report_merge.pending.get("boss_breakdown_partial", false)) and Value.integer(report_merge.pending["elite_wins"], -1) == 1, "legacy report keeps known boss counts marked partial")
+	report_merge.merge_report({"wins": 0, "losses": 1, "penalty_seconds": 300, "penalty_paid": 0, "penalty_remaining": 300})
+	check(Value.flag(report_merge.pending.get("penalty_partial", false)) and Value.integer(report_merge.pending["penalty_seconds"], -1) == 300, "legacy report labels known penalty without inventing missing totals")
+	var report_copy := Loot.new(9402)
+	check(report_copy._restore(report_merge._snapshot()) and report_copy.pending == report_merge.pending, "merged report metadata survives restore")
+	var full_penalty := Loot.new(9950)
+	full_penalty.merge_report({"losses": 1, "penalty_seconds": 300})
+	full_penalty.merge_report({"losses": 1, "penalty_seconds": 300})
+	check(not Value.flag(full_penalty.pending.get("penalty_partial", false)) and Value.integer(full_penalty.pending["penalty_seconds"], -1) == 600, "complete penalty reports remain complete")
+	var stage_edges := PackedFloat64Array([0.0, 2.0, 0.0, 3.0, 0.0])
+	check(Loot.offline_stage_for_draw(stage_edges, 0.0) == 1 and Loot.offline_stage_for_draw(stage_edges, 2.0) == 3 and Loot.offline_stage_for_draw(stage_edges, 5.0) == 3, "weighted difficulty boundaries never select zero-weight bands")
+	check(Loot.offline_stage_for_draw(stage_edges, 1.999) == 1 and Loot.offline_stage_for_draw(stage_edges, 4.999) == 3, "weighted difficulty intervals retain their probabilities")
 	var first := carry.offline_schedule(240, 1.0, 480)
 	var second := carry.offline_schedule(240, 1.0, 480)
 	check(Value.integer(first["wins"], -1) == 0 and Value.integer(second["wins"], -1) == 1 and is_zero_approx(carry.offline_win_carry), "fractional offline fight time carries")
+	var locked := Loot.new(9801)
+	locked.quiet = true
+	locked.offline_schedule(240, 1.0, 480)
+	locked.match_seconds = 240.0
+	var locked_copy := Loot.new(9802)
+	check(locked_copy._restore(locked._snapshot()) and locked_copy.offline_carry_duration == 480 and locked_copy.offline_fight_remaining() == 240, "partial fight duration survives changed live speed and restore")
+	var almost := locked_copy.offline_schedule(239, 1.0, 960)
+	check(Value.integer(almost["wins"], -1) == 0 and locked_copy.offline_fight_remaining() == 1, "slower new fights cannot erase elapsed seconds")
+	var finished := locked_copy.offline_schedule(961, 1.0, 960)
+	check(Value.integer(finished["wins"], -1) == 2 and locked_copy.offline_carry_duration == 0, "new fight duration applies after the unfinished fight")
+	var faster := Loot.new(9803)
+	faster.offline_schedule(700, 1.0, 960)
+	var faster_loss := faster.offline_schedule(260, 0.0, 480)
+	check(Value.integer(faster_loss["losses"], -1) == 1 and faster.offline_penalty_remaining == 300 and faster.offline_carry_duration == 0, "faster new fights preserve old duration and loss cooldown")
+	var legacy_duration := locked._snapshot()
+	legacy_duration["automation"].erase("offline_carry_duration")
+	check(locked_copy._restore(legacy_duration) and locked_copy.offline_carry_duration == 960 and locked_copy.offline_fight_remaining() == 480, "legacy carry uses saved fight estimate")
+	var bad_duration := locked._snapshot()
+	bad_duration["automation"]["offline_carry_duration"] = 479
+	var stable_duration := locked_copy._snapshot()
+	check(not locked_copy._restore(bad_duration) and locked_copy._snapshot() == stable_duration, "invalid locked fight duration rejected transactionally")
 	var penalty := Loot.new(8200)
 	penalty.quiet = true
 	var lost := penalty.offline_schedule(480, 0.0, 480)
@@ -433,6 +636,29 @@ func _run() -> void:
 	check(reforge_test.gear[0] == 2.0 and reforge_test.gear_affix[0] == 0 and reforge_test.gear_rarity[0] == 2 and reforge_test.gear_set[0] == 0 and (reforge_test.gear_bonus[0] & 1) == 1, "reforge retains all original gear metadata")
 	check(reforge_test.materials == before_reforge - reforge_price and reforge_test.reforged == 1, "reforge exact cost and count")
 	check(not reforge_test.reforge(0, bit), "duplicate affix cannot charge materials")
+	check(reforge_test.spending_samples == 1 and reforge_test.spend_ema > 0.0, "only successful manual reforge records spending")
+	# Natural Rare–Mythic drops each have room for one useful reforge.
+	for tier in range(2, 6):
+		var natural := Loot.new(9100 + tier)
+		natural.quiet = true
+		natural.gear_rarity[0] = tier
+		natural.gear_bonus[0] = natural.roll_bonus(tier)
+		natural.add_materials(100)
+		var original_mask := natural.gear_bonus[0]
+		var natural_cost := natural.reforge_cost(0)
+		var natural_bit := natural.reforge_bit(0)
+		check(natural_cost < Loot.MATERIAL_LIMIT and natural_bit >= 0, "naturally rolled gear can reforge")
+		check(natural.reforge(0, natural_bit) and (natural.gear_bonus[0] & original_mask) == original_mask, "reforge preserves naturally rolled affixes")
+		check(natural.reforge_cost(0) == Loot.MATERIAL_LIMIT and natural.materials == 100 - natural_cost, "reforge cap and exact cost after extra affix")
+	# A minor downgrade must not erase a valuable tier, but a substantial gain may.
+	var retention := Loot.new(9106)
+	retention.quiet = true
+	retention.gear[0] = 1.0
+	retention.gear_rarity[0] = 5
+	check(retention.item_score(0, 1.0, retention.gear_affix[0], 0, 0, -1) < 0.0, "rarity downgrade has a bounded penalty")
+	check(retention.item_score(0, 1.0, retention.gear_affix[0], 6, 0, -1) == 0.0, "rarity alone does not equip")
+	check(not retention.offer(0, 1.01, retention.gear_affix[0], 0), "minor common drop cannot erase mythic tier")
+	check(retention.offer(0, 2.0, retention.gear_affix[0], 0), "large combat improvement can still replace higher tier")
 	var reforge_auto := Loot.new(102)
 	reforge_auto.quiet = true
 	reforge_auto.gear_rarity.fill(2)
@@ -447,8 +673,35 @@ func _run() -> void:
 	pity_adaptive.recent_win_rate = 0.0
 	pity_adaptive.dry_matches = 40
 	check(pity_adaptive.pity_target() == Loot.MIN_PITY_WINS and pity_adaptive.offline_pity_target() == 150, "losing drought receives earlier pity")
+	pity_adaptive.offline_dry_wins = 149
+	check(not pity_adaptive.offline_pity_due() and pity_adaptive.offline_pity_text() == "149/150", "offline pity progress below threshold")
+	pity_adaptive.offline_dry_wins = 151
+	check(pity_adaptive.offline_pity_due() and pity_adaptive.offline_pity_text() == "150/150 READY", "offline pity readiness clamps display only")
+	var earned_pity := Loot.new(9960)
+	earned_pity.quiet = true
+	earned_pity.recent_win_rate = 0.0
+	earned_pity.offline_dry_wins = 150
+	earned_pity.record_result(true, 60.0)
+	check(earned_pity.offline_pity_target() > 150 and earned_pity.offline_pity_due() and earned_pity.offline_pity_text() == "150/150 READY", "live victory cannot revoke earned offline pity")
+	var earned_copy := Loot.new(9961)
+	check(earned_copy._restore(earned_pity._snapshot()) and earned_copy.offline_pity_due(), "earned offline pity survives restore")
+	var invalid_latch := earned_pity._snapshot()
+	invalid_latch["automation"]["offline_pity_latched"] = "true"
+	check(not earned_copy._restore(invalid_latch) and earned_copy.offline_pity_due(), "invalid pity latch rejected transactionally")
+	earned_copy.quiet = true
+	earned_copy.gear.fill(100.0)
+	var earned_report := earned_copy.offline(86400 * 2)
+	check(Value.integer(earned_report["wins"], 0) > 0 and Value.integer(earned_report["upgrades"], 0) > 0 and not earned_copy.offline_pity_latched and earned_copy.offline_dry_wins == 0, "offline equipment upgrade clears earned readiness")
+	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT / 2
+	check(is_equal_approx(pity_adaptive.pity_progress(), 0.5), "pity progress includes completed matches without wins")
 	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT
-	check(pity_adaptive.pity_due(), "match drought pity due on next victory")
+	check(pity_adaptive.pity_due() and pity_adaptive.pity_progress() == 1.0, "match drought pity due on next victory")
+	var pity_routes := Loot.new(9931)
+	pity_routes.dry_wins = pity_routes.pity_target()
+	check(pity_routes.pity_wins_due() and not pity_routes.pity_matches_due() and pity_routes.pity_due(), "win-only pity route independently ready")
+	pity_routes.dry_wins = 0
+	pity_routes.dry_matches = Loot.PITY_MATCH_LIMIT
+	check(not pity_routes.pity_wins_due() and pity_routes.pity_matches_due() and pity_routes.pity_due(), "match-only pity route independently ready")
 	pity_adaptive.record_result(false)
 	check(pity_adaptive.live_pity_rewards == 0 and pity_adaptive.live_wins == 0, "loss does not award pity")
 	var parity := Loot.new(104)
@@ -458,6 +711,21 @@ func _run() -> void:
 	var symmetric := Loot.new(105)
 	var complement := Loot.new(105)
 	check(symmetric.binomial(100000, 0.99) + complement.binomial(100000, 1.0 - 0.99) == 100000, "binomial complement for rare failures")
+	var sparse := Loot.new(9940)
+	var sparse_sum := 0.0
+	var sparse_square_sum := 0.0
+	for trial in 4000:
+		var successes := sparse.binomial(1200, 0.02)
+		check(successes >= 0 and successes <= 1200, "sparse binomial stays inside trial count")
+		sparse_sum += float(successes)
+		sparse_square_sum += float(successes * successes)
+	var sparse_mean := sparse_sum / 4000.0
+	var sparse_variance := sparse_square_sum / 4000.0 - sparse_mean * sparse_mean
+	check(absf(sparse_mean - 24.0) < 0.6 and absf(sparse_variance - 23.52) < 2.5, "sparse binomial mean and variance match configured probability")
+	var sparse_high := Loot.new(9941)
+	var sparse_low := Loot.new(9941)
+	check(sparse_high.binomial(100000, 0.9999) + sparse_low.binomial(100000, 1.0 - 0.9999) == 100000, "rare failure complement uses sparse sampler")
+	check(sparse.binomial(100000, 1.0e-20) == 0, "tiny probability avoids overflowing gap conversion")
 	check(Arcade.watchdog_dwell_next(12, false, true) == 12 and Arcade.watchdog_dwell_next(12, true, false) == 0 and Arcade.watchdog_dwell_next(12, false, false) == 13, "watchdog phase dwell tracks transitions and pause")
 	var reforge_copy := Loot.new(106)
 	check(reforge_copy._restore(reforge_test._snapshot()) and reforge_copy._snapshot() == reforge_test._snapshot(), "reforge counters and gear roundtrip")
@@ -490,6 +758,12 @@ func _run() -> void:
 	set_test.quiet = true
 	set_test.gear_set[0] = 1
 	check(set_test.preferred_set(1) == 1 and set_test.preferred_set(0) == -1, "set goal excludes replaced piece")
+	var set_threshold := Loot.new(9930)
+	set_threshold.gear_set = PackedInt32Array([0, 0, 0, 0, 0, 0, 1, -1])
+	check(set_threshold.preferred_set(7) == 1, "one-piece threshold beats a larger set two pieces away")
+	set_threshold.gear_set = PackedInt32Array([0, 0, 0, 1, -1, -1, -1, -1])
+	check(set_threshold.preferred_set(7) == 0, "equally close thresholds favor the larger set")
+	check(set_threshold.preferred_set(0) == 1, "replacing a piece accounts for its removal before targeting")
 	var set_rolls := 0
 	var matching := 0
 	for i in 1000:
@@ -599,9 +873,25 @@ func _run() -> void:
 		if generated & 4:
 			selected_affixes += 1
 	check(selected_affixes > 430, "manual affix specialization statistically favored")
+	var additive_bias := Loot.new(9601)
+	additive_bias.quiet = true
+	additive_bias.priority = 2 # DEF already retained; HP is the next useful base bit.
+	var added_hp := 0
+	for draw in 1000:
+		var additive_mask := additive_bias.roll_player_bonus(2, 4)
+		check(Loot._bit_count(additive_mask) == 2, "additive specialization preserves base roll count")
+		if additive_mask & 1:
+			added_hp += 1
+	check(added_hp > 430, "additive bias favors a missing affix instead of retained DEF")
+	for draw in 40:
+		var signature_mask := additive_bias.roll_player_bonus(5, 127)
+		check(Loot._bit_count(signature_mask & 127) == 3 and Loot._bit_count(signature_mask & ~127) == 2, "fully unlocked base pool keeps natural signature rolls")
 	scaling_test.gear_rarity[1] = 6
 	scaling_test.gear_bonus[1] = 1
 	check(scaling_test.craft_mask(1) == 5 and scaling_test.gear_bonus[1] == 1, "divine preview adds preferred bit without mutation")
+	var preview_rng := scaling_test.rng.state
+	check(scaling_test.craft_affix_preview(1) == "DEF" and scaling_test.craft_affix_preview(0).is_empty() and scaling_test.craft_affix_preview(-1).is_empty(), "craft preview names the actual next affix only")
+	check(scaling_test.rng.state == preview_rng and scaling_test.gear_bonus[1] == 1, "craft preview does not consume RNG or mutate equipment")
 	scaling_test.economy_samples = 20
 	scaling_test.income_ema = Loot.ECONOMY_TARGET
 	var prior_reserve := scaling_test.reserve_fraction()
@@ -650,6 +940,10 @@ func _check_popup() -> void:
 	# The fixture is memory-only: no HUD assets, saves or neural agents.
 	popup_view.call("setup", null, null, popup_fixture)
 	check(popup_view.visible and not popup_fixture.pending.is_empty(), "offline popup starts open")
+	popup_fixture.notify("OLD NOTICE", 6)
+	popup_fixture.notification_tick = Time.get_ticks_msec() - 5000
+	popup_view.call("_process", 0.0)
+	check(Value.number(popup_view.get("notice_alpha"), -1.0) == 0.0, "expired notice is not restarted by late rendering")
 	var layout_result: Variant = popup_view.call("native_layout_ok")
 	check(Value.flag(layout_result), "native glyph fit includes full final glyph and stays inside cell")
 	popup_view.call("_process", 120.0)
@@ -664,6 +958,8 @@ func _check_popup() -> void:
 	var consumed: Variant = popup_view.call("handle", continue_key)
 	check(Value.flag(consumed), "offline continue input consumed")
 	check(not popup_view.visible and popup_fixture.pending.is_empty(), "manual continue acknowledges offline report")
+	popup_view.call("_process", 0.0)
+	check(Value.number(popup_view.get("notice_alpha"), -1.0) == 0.0, "expired notice stays hidden after closing report")
 	popup_host.free()
 
 ## In-memory integration fixture. No converted ROM, neural agent or disk save.

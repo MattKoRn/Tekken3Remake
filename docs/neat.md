@@ -326,3 +326,194 @@ untouched. The existing Setup.bat and shortcuts work without a new installer.
 Smoke tests cover distinct enemy counters, continuous exploration, learning
 reversal after sample-count saturation, invalid weight rejection, persistence,
 and byte-for-byte preservation of the previous checkpoint.
+
+
+### Revision 9: stability, balance and checkpoint protection
+
+The writable checkpoint is now `neat_population_v9.dat`. Revision 8, revision 7 and legacy
+checkpoint files are imported read-only, retaining the existing population, champion,
+generation, pending trials, innovation registry and fighter selector when present.
+Before each subsequent save, the serialized pending checkpoint is validated, and the
+previous active file is copied to a unique `.backup-<timestamp>-<pid>-<ticks>` archive
+and SHA-256 checked. Existing archives are never rotated or deleted by the trainer.
+A failed write, unreadable active checkpoint or existing pending file is preserved.
+If a backup is recovered, training persistence is disabled until the user reviews
+the files manually. Do not run multiple trainers against the same directory.
+
+These archives can consume substantial disk space during unattended training.
+Move reviewed archives to a separate safe location if necessary; never delete the
+only known-good checkpoint. The trainer does not automatically prune them.
+
+Damage and win rewards remain unchanged. Repeated-action counter, punish and combo
+bonuses diminish after two repeats, match defense credit is capped at 8 and approach
+credit at 4. Unproductive inactivity while free to act incurs a capped 12-point
+penalty after a 120-frame allowance; forced recovery, hit reactions and imminent
+attacks are excluded. Existing evaluations are retained, so fitness comparisons
+across the transition are approximate. No win-rate improvement is asserted.
+
+Offspring mutation rate, growth and weight perturbation are bounded to limit
+destructive high-stagnation changes; champions and existing weights are retained.
+Node collection uses set-style membership, Pareto fronts compare each pair once,
+and headless VS reuses its input buffer. Simulation remains at normal 60 Hz speed.
+A held face button release no longer clears a newly pressed independent button.
+
+Setup.bat still installs dependencies and creates the existing desktop shortcuts;
+all smoke-test phases now time out rather than hanging indefinitely and parse
+errors with a zero process exit code receive explicit diagnostics. The NEAT
+smoke suite includes archive integrity, pending-file protection, read-only
+recovery, capped passive penalties and tied Pareto fronts. Run `Setup.bat -NoLaunch`
+after updating to validate imports and both smoke suites without starting training.
+
+
+### Revision 10: checkpoint compression and combat attribution
+
+The current writable checkpoint is `neat_population_v10.dat`. All earlier files, including
+v9 backups, remain untouched. New files store a format marker, bounded expanded byte count
+and Zstandard-compressed serialized Variant (no objects). The decoder accepts historical
+uncompressed checkpoints, rejects truncated or oversized input, and still validates the
+restored population and fighter selector before replacing any active checkpoint. Existing
+migration staging files are never reused; backup copies are checked with SHA-256. Recovery
+from a pending or archived prior checkpoint is read-only until manually reviewed. Compression
+reduces future backup size but backups still accumulate and are never automatically pruned.
+
+Fitness no longer pays the approach bonus for a zero-damage match. Defense and health
+objectives are scaled by damage dealt per round, with a 35% floor, so passive specialists
+cannot receive full objective credit merely by running out the timer. Block bonuses require
+a nearby attack; a dodge proxy also requires observed distance change. Range penalties apply
+to actual whiffs from attacks that began outside 2000 distance units (0.15 each, capped at 6),
+not to every held input or to successful long-range attacks. These are heuristic distances,
+not exact per-character reach data.
+
+The controller associates combo rewards with observed attack starts and changes of move slot.
+A follow-up requires prior reaction or airborne state, a distinct attack, clean damage and
+the existing time window. Blocked hits and taking damage break chains. Multi-hit damage from
+a single attack does not grant separate combo bonuses. Delayed hits still use the observed
+starting action rather than a later policy choice. This attribution is conservative, not a
+frame-perfect attack identity tracker. Paused or frozen frames emit neutral and preserve
+macro timing; the held-button release helper retains newly pressed independent buttons.
+
+Species reproduction uses normalized square-root fitness with a minimum weight. Elite
+selection rotates when species outnumber slots, and stagnant generations broaden the parent
+pool and preferentially revive the most genetically distinct archived policy as a mutated copy.
+Existing brain contents and historical evaluation scores are retained; new fitness scores are
+not strictly comparable with old scores.
+
+The Windows installer now diagnoses up to four failing dependencies on either import or smoke
+test parser failure. The native script uses isolated test directories, excludes population
+files, and supports NEAT_LOG_DIR for retained logs. GitHub Actions attempts to upload these
+diagnostics even on failure. Synthetic regression cases cover the compressed format, combo
+causality, long-range whiffs, input edges and passive objectives. Run Setup.bat -NoLaunch to
+validate locally before launching training. No successful native Godot run or actual gameplay
+benchmark is implied by this change.
+
+
+### Revision 11: checkpoint integrity and conservative training balance
+
+The new writable checkpoint is `neat_population_v11.dat`. The v11 envelope uses a
+distinct magic, expanded-byte count and SHA-256 of the Zstandard payload. A mismatch is
+rejected before decompression; decoded state is still shape-validated. The v10 compressed
+and legacy uncompressed decoders remain supported. All v10 and older files and archives
+are retained, and recovery from pending or archived data remains read-only. The checksum
+detects accidental corruption, not deliberate modification by a party who can rewrite the
+checksum. Synthetic tests cover a valid compressed v10 import, truncated headers, truncated
+payloads, bit flips, excessive expanded size, read-only backup recovery and unchanged
+fixture bytes. No actual training brain is used in those tests.
+
+Fitness correction now includes a bounded, shrunk estimate from frozen matchup history
+(up to 12 points) for CPU trials and frozen peer Elo (up to 15 points) for self-play.
+Existing matchup history may mix CPU and peer observations; these corrections are heuristic,
+not a controlled estimate of fighter or difficulty advantage. Every fourth generation has
+two CPU trials instead of one. Earlier fitness values, pending reports and champion weights
+are preserved; cross-version fitness comparisons are therefore approximate.
+
+Range shaping learns a bounded, match-local maximum successful startup distance for the
+actual motion bank and move slot; at least two distinct clean attacks are required before
+using the estimate. Unknown attacks retain the 2000-unit fallback; learned reach includes
+a 400-unit margin. This is empirical startup reach, not a full hitbox calculation, and is not
+persisted. Punish credit requires the attack to start and hit during observed enemy recovery
+or whiff vulnerability, with no simultaneous damage and at most one reward per attack.
+Late inactivity while trailing in a timed round incurs up to 8 additional points after
+60 qualifying frames; leading and infinite-time situations avoid that additional penalty.
+A pre-step observation is consumed once to avoid duplicate damage rewards.
+
+Offspring weight perturbations are capped at 0.75 per incremental mutation; maximum
+weight-change and toggle probabilities are reduced. The inference loop reuses computed
+plastic-edge input values, while validation probes no longer seed a random population
+before restoring a checkpoint. These reduce redundant work, but no runtime benchmark
+has been performed. Windows setup writes cache keys via temporary files and records an
+in-progress marker before import, so a partially completed import cannot be adopted as
+current on retry. The marker is removed only after a successful import and key write.
+ROM data and brain files are not removed.
+
+Native smoke verification remains blocked if CI logs are unavailable. The added regression
+cases must be run in Godot; run `Setup.bat -NoLaunch` locally before starting training.
+
+
+### Revision 11 maintenance: recovery, causal observations and diagnostics
+
+No checkpoint format change is required. Existing v11 active checkpoints remain in place
+and every normal save archives and SHA-256 verifies the previous active contents before
+replacement. If both active and pending files decode, a pending checkpoint is selected
+read-only when its generation, genome cursor, pending trial count and Arcade match count
+are at least as advanced (in that priority order). Both files remain untouched. Older or
+invalid pending data does not supersede valid active progress. Invalid scalar metadata
+is rejected before restoring the engine. Competitive training stops on unsafe persistence
+at startup or after a report, rather than continuing unsaved. No automatic promotion,
+reset or backup pruning occurs.
+
+Training shaping removes survival bonuses for zero-damage matches and caps penalties
+for retreat while free to act and not leading. A new move-frame cycle identifies same-slot
+attack restarts. Recovered opponents and simultaneous damage terminate combo chains;
+match completion is deduplicated. Predictor onset estimates are shrunk for sparse
+observations without changing input channel count. Difficulty uses a five-percentage-point
+deadband and smaller bounded steps. Global champions receive an exact, independent elite
+copy when their inherited policy differs from the generation elite, rather than relying
+on an approximate genetic-distance threshold. Existing scores remain unchanged.
+
+Competitive headless training accepts `--neat-profile` after the Godot `--` separator.
+It reports measured neural inference milliseconds per decision and checkpoint milliseconds
+per completed report; profiling uses one worker for attribution. Peer and worker
+initialization skips unused random population seeding. This instrumentation is opt-in,
+not a measured performance improvement. Launcher parse errors stop automatic restart,
+and setup verifies saved shortcut targets and arguments before launch.
+
+Regression fixtures use isolated synthetic data, never the user's brain files.
+Native Godot compilation and Windows installer execution still require actual runtime
+validation. Run `Setup.bat -NoLaunch` and inspect the original Godot diagnostic log
+if it fails.
+
+
+### Revision 11 maintenance: recovery inspection and combat/evolution polish
+
+No checkpoint version bump. Setup adds **Tekken 3 NEAT Checkpoint Recovery** to the
+desktop. It opens a read-only report identifying the selected compatible checkpoint,
+generation, cursor, pending trials, Arcade matches and up to 12 recent filenames.
+It never migrates, promotes, edits or removes a checkpoint. Other files are listed,
+not individually validated. Launchers validate installation stamps, changed scripts
+and the converted manifest, then run the read-only preflight under the existing
+exclusive session lock. A blocked preflight prevents training. Unrecognized
+checkpoint revisions and interrupted migration staging files fail closed rather
+than starting a fresh population. Existing files require manual review in that case.
+
+Counter-hit shaping is paid once per observed attack and excludes guarded hits and
+trades. Confirmed defensive openings can yield a capped follow-up bonus within
+24 frames (maximum 6 points per match). Actual repeated move identity is the
+motion bank plus move slot, independent of neural input choice; empty repeated
+attack penalties apply per whiff, not per held frame. Raw damage rewards remain.
+Combo records preserve the highest observed damage and add optional bounded
+sample/mean metadata; ranking uses both peak and mean. Evidence counts are
+aggregated observations, not a calibrated combo success rate. Old combo records
+without metadata remain valid. The existing four-entry archive limit remains.
+
+Each generation with space receives one gently perturbed champion descendant
+(up to four enabled weight changes, each at most 0.2), preserving the parent and
+ordinary elite policies. Difficulty cannot rise after a loss or fall after a win
+merely because its moving average lags. Draws do not change it. Sparse CPU
+generation samples produce smaller curriculum adjustments. Inference sorts only
+computational nodes rather than input nodes already populated. No measured
+speedup or win-rate claim is made.
+
+Run Setup.bat -NoLaunch after pulling. CI compilation remains unverified where
+logs are unavailable; new native test cases cover recovery entry compilation,
+move identity, combo statistics, difficulty direction, gentle offspring and
+inference ordering.

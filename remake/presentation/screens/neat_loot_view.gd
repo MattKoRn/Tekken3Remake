@@ -17,7 +17,7 @@ var notice_alpha := 0.0
 var notice_text := ""
 var notice_tier := 0
 var notice_serial := 0
-var notice_start := 0
+var notice_start := -1
 const NOTICE_MS := 3200
 const PANEL := Native.PANEL
 const CARD := Native.CARD
@@ -57,12 +57,14 @@ func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
 	if notice_serial != loot.notification_serial:
 		notice_serial = loot.notification_serial
-		notice_start = now
+		# Age notices from the actual event rather than from the first
+		# rendered frame, which can be delayed by menus or a stalled frame.
+		notice_start = loot.notification_tick
 		notice_text = loot.notification_text
 		notice_tier = clampi(loot.notification_tier, 0, RARITY_COLORS.size() - 1)
 	var elapsed := now - notice_start
 	var previous := notice_alpha
-	notice_alpha = 0.0 if notice_start == 0 or elapsed >= NOTICE_MS or visible else clampf(minf(float(elapsed) / 160.0, float(NOTICE_MS - elapsed) / 250.0), 0.0, 1.0)
+	notice_alpha = 0.0 if notice_start < 0 or elapsed >= NOTICE_MS or visible else clampf(minf(float(elapsed) / 160.0, float(NOTICE_MS - elapsed) / 250.0), 0.0, 1.0)
 	if previous != notice_alpha or notice_alpha > 0.0:
 		live_canvas.queue_redraw()
 
@@ -271,11 +273,11 @@ func _draw_equipment() -> void:
 	var other := loot.gear if opponent_page else loot.enemy
 	var difference := items[selected_slot] - other[selected_slot]
 	var comparison := "VS EVEN"
-	if absf(difference) > 0.00001:
-		if absf(difference) < 0.30:
+	if difference != 0.0:
+		if absf(difference) >= Loot.log10(1.005) and absf(difference) < 0.30:
 			comparison = "%+.1f%% VS" % ((pow(10.0, difference) - 1.0) * 100.0)
 		else:
-			comparison = ("+" if difference > 0.0 else "-") + Loot.format_power(absf(difference)) + "X VS"
+			comparison = Loot.power_change_text(other[selected_slot], items[selected_slot]) + " VS"
 	_bevel(24, 262, 320, 42, ROW)
 	_label(detail, 31, 264, 172, 16, 12, RARITY_COLORS[tiers[selected_slot]])
 	_label(comparison, 209, 264, 127, 16, 11, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
@@ -302,19 +304,41 @@ func _draw_equipment() -> void:
 	var counts := Loot.set_counts(sets)
 	_label("SETS: IRON %s   FURY %s   SPIRIT %s" % [_set_progress(counts[0]), _set_progress(counts[1]), _set_progress(counts[2])], 24, 362, 320, 15, 10, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	var cost := loot.craft_cost(selected_slot)
-	var craft_ready := not opponent_page and loot.materials >= cost and not loot.save_error
+	var craft_ready := not opponent_page and loot.can_craft(selected_slot)
 	if not opponent_page:
-		var progress := 1.0 if loot.pity_due() else clampf(float(loot.dry_wins) / float(loot.pity_target()), 0.0, 1.0)
-		_label("PITY %d/%d" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target()], 24, 379, 92, 12, 10, MUTED)
+		var progress := loot.pity_progress()
+		var pity_label := "PITY READY" if loot.pity_due() else ("PITY %d%%" % floori(progress * 100.0))
+		_label(pity_label, 24, 379, 92, 12, 10, GOLD if loot.pity_due() else MUTED)
 		fill(119, 384, 225, 3, ROW)
 		fill(119, 384, 225 * progress, 3, GOLD if loot.pity_due() else ACCENT)
 		_label("MATS " + str(loot.materials), 24, 392, 150, 13, 10)
 		var reserve := loot.fusion_reserve()
-		var budget := "FUSION READY" if reserve < Loot.MATERIAL_LIMIT and loot.materials >= reserve else ("SAVE " + str(maxi(0, reserve - loot.materials)) if reserve < Loot.MATERIAL_LIMIT and not loot.budget_allows(1, reserve) else "RESERVE %d%%" % roundi(loot.reserve_fraction() * 100.0))
-		_label(budget, 182, 392, 162, 13, 10, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+		var budget := "NO FUSION AVAILABLE"
+		if reserve < Loot.MATERIAL_LIMIT:
+			if loot.materials >= reserve:
+				budget = "FUSION READY"
+			elif not loot.budget_allows(1, reserve):
+				budget = "SAVE " + str(maxi(0, reserve - loot.materials))
+			else:
+				budget = "RESERVE %d%%" % roundi(loot.reserve_fraction() * 100.0)
+		_label("SAVE ERROR" if loot.save_error else budget, 182, 392, 162, 13, 10, GOLD if loot.save_error else MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	else:
 		_label("Temporary gear for the current opponent", 24, 379, 320, 23, 11, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
-	_button(CRAFT_BUTTON, ("C  +%d%% / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), cost] if craft_ready else "NEED " + str(cost) + " MATS") if not opponent_page else "OPPONENT GEAR", craft_ready)
+	var craft_label := "OPPONENT GEAR"
+	if not opponent_page:
+		if loot.save_error:
+			craft_label = "SAVE ERROR"
+		elif not loot.craft_can_improve(selected_slot):
+			craft_label = "POWER LIMIT"
+		elif not craft_ready:
+			craft_label = "NEED " + str(maxi(0, cost - loot.materials)) + " MORE MATS"
+		else:
+			var next_affix := loot.craft_affix_preview(selected_slot)
+			if loot.craft_power(selected_slot) == loot.gear[selected_slot]:
+				craft_label = "C " + next_affix + " / " + str(cost)
+			else:
+				craft_label = "C +%d%%%s / %d" % [roundi((loot.craft_factor(selected_slot) - 1.0) * 100.0), " " + next_affix if not next_affix.is_empty() else "", cost]
+	_button(CRAFT_BUTTON, craft_label, craft_ready)
 	_button(SWITCH_BUTTON, "TAB  YOUR GEAR" if opponent_page else "TAB  OPPONENT")
 	_label("P: " + (("AUTO " + loot.strategy_name()) if loot.priority < 0 else Loot.AFFINITIES[loot.priority]) + "   UP/DOWN: SLOT", 24, 436, 320, 13, 10, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	_label("SAVE ERROR" if loot.save_error else "U: CLOSE    H: HISTORY", 24, 450, 320, 13, 11, GOLD if loot.save_error else ACCENT, HORIZONTAL_ALIGNMENT_CENTER)
@@ -328,7 +352,8 @@ func _draw_history() -> void:
 	_header("NEAT / UPGRADES", "Loot history", "Lifetime rewards and recent equipment changes")
 	_pair("EQUIPPED / SALVAGED", "%d / %d" % [loot.equipped, loot.discarded], 89)
 	_pair("CRAFT / FUSE / REFORGE", "%d / %d / %d" % [loot.crafted, loot.fused, loot.reforged], 107)
-	_pair("PITY WINS", "%d/%d%s" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target(), " DUE" if loot.pity_due() else ""], 125)
+	_pair("PITY WINS", "%d/%d%s" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target(), " DUE" if loot.pity_wins_due() else ""], 125, 24, 156)
+	_pair("PITY MATCHES", "%d/%d%s" % [mini(loot.dry_matches, Loot.PITY_MATCH_LIMIT), Loot.PITY_MATCH_LIMIT, " DUE" if loot.pity_matches_due() else ""], 125, 188, 156)
 	_pair("LEVEL / NEXT", Loot.rpg_level_text(loot.experience) + " / " + Loot.rpg_progress_text(loot.experience), 143, 24, 156)
 	_pair("TOTAL XP", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 143, 188, 156)
 	_section("RARITY TOTALS", 164)
@@ -339,7 +364,8 @@ func _draw_history() -> void:
 		_label(Loot.RARITIES[i], 32, y, 148, 15, 11, RARITY_COLORS[i])
 		_label(str(loot.rarity_drops[i]), 188, y, 148, 15, 11, INK, HORIZONTAL_ALIGNMENT_RIGHT)
 	_label("PITY %d / LOSS %d / RELIEF %d" % [loot.live_pity_rewards, loot.loss_streak, loot.drought_materials], 24, 296, 320, 15, 10, MUTED)
-	_label("OFFLINE ELITE %d / WORLD %d" % [loot.offline_elite_wins, loot.offline_world_wins], 24, 314, 320, 15, 10, GOLD)
+	_pair("OFFLINE PITY", loot.offline_pity_text(), 314, 24, 156)
+	_pair("ELITE / WORLD", "%d / %d" % [loot.offline_elite_wins, loot.offline_world_wins], 314, 188, 156)
 	_section("RECENT ACTIVITY", 330)
 	for i in mini(6, loot.history.size()):
 		var y := 348 + 16 * i
@@ -355,13 +381,15 @@ func _draw_report() -> void:
 	var subtitle := "Time away: " + Loot.elapsed_text(Value.integer(d.get("seconds", 0), 0))
 	if Value.integer(d.get("penalty_remaining", 0), 0) > 0:
 		subtitle += " | COOLDOWN: %ds" % Value.integer(d["penalty_remaining"], 0)
+	elif loot.offline_win_carry > 0.0:
+		subtitle += " | NEXT FIGHT: %ds" % loot.offline_fight_remaining()
 	_header("NEAT / OFFLINE PROGRESS", "Welcome back", subtitle)
 	var before_power := Value.number(d.get("before", 0.0), 0.0)
 	var after_power := Value.number(d.get("after", 0.0), 0.0)
 	_metric("POWER BEFORE", Loot.format_power(before_power), 24, 90, 156)
 	_metric("POWER AFTER", Loot.format_power(after_power), 188, 90, 156, GOLD)
 	var power_gain := after_power - before_power
-	_label("Power change: " + ("+" if power_gain >= 0.0 else "-") + Loot.format_power(absf(power_gain)) + "X", 24, 128, 320, 16, 12, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
+	_label("Power change: " + Loot.power_change_text(before_power, after_power), 24, 128, 320, 16, 12, GOLD if power_gain > 0.0 else MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	var earnings_heading := "EARNINGS"
 	if d.has("xp_before") and d.has("xp_after"):
 		earnings_heading += " / LV " + Loot.rpg_level_text(Value.number(d["xp_before"], -1.0)) + " TO " + Loot.rpg_level_text(Value.number(d["xp_after"], -1.0))
@@ -371,10 +399,10 @@ func _draw_report() -> void:
 	var loss_label := "WINS / NEW LOSSES" if Value.flag(d.get("offline_sim_partial", false)) else "WINS / LOSSES"
 	_metric(loss_label if has_losses else "ESTIMATED WINS", _report_count(d, "wins") + (" / " + _report_count(d, "losses") if has_losses else ""), 24, 164, 156)
 	_metric("EXPERIENCE", "0" if xp < 0.0 else Loot.format_power(xp), 188, 164, 156)
-	_metric("EQUIPMENT FOUND", _report_count(d, "drops"), 24, 204, 156)
+	_metric("DROPS FOUND", _report_count(d, "drops"), 24, 204, 156)
 	_metric("AUTO EQUIPPED", _report_count(d, "upgrades"), 188, 204, 156, ACCENT)
 	_pair("SALVAGED", _report_count(d, "discarded"), 242, 24, 156)
-	_pair("RARE DROPS", _report_count(d, "rare_drops"), 242, 188, 156)
+	_pair("RARE+ DROPS", _report_count(d, "rare_drops"), 242, 188, 156)
 	_section("UPGRADES & MATERIALS", 262)
 	_pair("CRAFTED", _report_count(d, "crafts"), 279, 24, 156)
 	_pair("FUSED", _report_count(d, "fusions"), 279, 188, 156)
@@ -382,22 +410,23 @@ func _draw_report() -> void:
 	_pair("BOSS / PITY", _report_count(d, "boss_drops") + " / " + _report_count(d, "pity_rewards"), 297, 188, 156)
 	_pair("NET MATERIALS", _report_count(d, "materials"), 315, 24, 156)
 	if d.has("penalty_seconds"):
-		_pair("LOSS PENALTY", Loot.elapsed_text(Value.integer(d["penalty_seconds"], 0)), 315, 188, 156)
+		_pair("KNOWN PENALTY" if Value.flag(d.get("penalty_partial", false)) else "LOSS PENALTY", Loot.elapsed_text(Value.integer(d["penalty_seconds"], 0)), 315, 188, 156)
 	if d.has("materials_earned") and d.has("materials_spent") and not Value.flag(d.get("materials_partial", false)):
 		_pair("EARNED", _report_count(d, "materials_earned"), 333, 24, 156)
 		_pair("SPENT", _report_count(d, "materials_spent"), 333, 188, 156)
 	else:
-		_label("Legacy report: gross materials unavailable", 24, 333, 320, 17, 10, MUTED)
-	if d.has("elite_wins") and d.has("world_wins"):
-		_section("ELITE W/L " + _report_count(d, "elite_wins") + "/" + _report_count(d, "elite_losses") + " | WORLD W/L " + _report_count(d, "world_wins") + "/" + _report_count(d, "world_losses"), 354)
+		_label("Gross material totals incomplete", 24, 333, 320, 17, 10, MUTED)
+	if Loot.has_boss_breakdown(d):
+		var prefix := "KNOWN " if Value.flag(d.get("boss_breakdown_partial", false)) else ""
+		_section(prefix + "ELITE W/L " + _report_count(d, "elite_wins") + "/" + _report_count(d, "elite_losses") + " | WORLD W/L " + _report_count(d, "world_wins") + "/" + _report_count(d, "world_losses"), 354)
 	else:
-		_section("BEST EQUIPMENT", 354)
+		_section("BEST DROP FOUND", 354)
 	var slot := Value.integer(d.get("slot", -1), -1)
 	_bevel(24, 372, 320, 38, CARD)
 	if slot >= 0 and slot < Loot.SLOTS.size():
 		var tier := clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)
 		fill(24, 372, 3, 38, RARITY_COLORS[tier])
-		_label(Loot.RARITIES[tier] + " / " + Loot.SLOTS[slot] + " / ILV " + Loot.item_level_text(Value.number(d.get("best", 0.0), 0.0)), 32, 374, 304, 15, 12, RARITY_COLORS[tier])
+		_label("FOUND: " + Loot.RARITIES[tier] + " / " + Loot.SLOTS[slot] + " / ILV " + Loot.item_level_text(Value.number(d.get("best", 0.0), 0.0)), 32, 374, 304, 15, 12, RARITY_COLORS[tier])
 		_label(Loot.format_power(Value.number(d.get("best", 0.0), 0.0)), 32, 390, 304, 17, 14)
 	else:
 		_label("No equipment found", 32, 372, 304, 38, 12, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
