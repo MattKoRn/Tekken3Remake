@@ -330,6 +330,29 @@ function Write-SetupKey([string]$Path, [string]$Key) {
 # Launch the actual engine rather than relying on the console wrapper's exit
 # status. Use a project-local working directory, explicit compatibility mode,
 # and separate logs so Windows GUI executables cannot hide startup errors.
+function Show-NeatScriptChecks([string]$Executable, [string]$ProjectPath) {
+    Write-Host 'Checking NEAT script dependencies (parse only; no training or saves)...'
+    $scripts = @(
+        'core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd',
+        'core/ai/neat_fighter_context.gd','core/ai/neat_opponent_model.gd','core/ai/neat_fighter_selector.gd',
+        'app/neat_realtime_clock.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_arcade.gd',
+        'presentation/screens/neat_loot_view.gd','app/game.gd','app/neat_arcade_headless.gd','app/neat_headless.gd',
+        'core/combat/combat.gd','core/fight/fight_state.gd','core/fight/fight_simulation.gd',
+        'platform/save_store.gd','app/dev_options.gd','tests/neat_smoke.gd','tests/neat_loot_smoke.gd'
+    )
+    $failures = 0
+    foreach ($script in $scripts) {
+        $phase = 'check-' + [IO.Path]::GetFileNameWithoutExtension($script)
+        $check = Invoke-GodotSetup $Executable $ProjectPath $phase ('--check-only --script res://' + $script)
+        if ($check.ExitCode -ne 0 -or $check.ScriptFailure) {
+            $failures++
+            Write-Warning "Failing dependency: $script. Log: $($check.Log)"
+            if ($failures -ge 4) { break }
+        }
+    }
+    if ($failures -eq 0) { Write-Host 'Individual parser checks passed; review the original failing runtime log.' }
+}
+
 function Invoke-GodotSetup([string]$Executable, [string]$ProjectPath, [string]$Phase, [string]$Arguments) {
     $logDir = Join-Path $root '.tools\setup-logs'
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
@@ -519,15 +542,7 @@ try {
         $result = Invoke-GodotSetup $godot $project 'import' '--editor --import'
         if ($result.ExitCode -ne 0 -or $result.ScriptFailure -or -not (Get-ImportCache $project)) {
             if ($result.ScriptFailure) {
-                Write-Host 'Checking NEAT script dependencies individually (parse only; no training or saves)...'
-                foreach ($script in @('core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_arcade.gd','presentation/screens/neat_loot_view.gd','app/game.gd','app/neat_arcade_headless.gd','app/neat_headless.gd','core/combat/combat.gd','core/fight/fight_state.gd','core/fight/fight_simulation.gd','platform/save_store.gd','app/dev_options.gd','tests/neat_smoke.gd','tests/neat_loot_smoke.gd')) {
-                    $phase = 'check-' + [IO.Path]::GetFileNameWithoutExtension($script)
-                    $check = Invoke-GodotSetup $godot $project $phase ('--check-only --script res://' + $script)
-                    if ($check.ExitCode -ne 0 -or $check.ScriptFailure) {
-                        Write-Warning "First failing dependency: $script. Log: $($check.Log)"
-                        break
-                    }
-                }
+                Show-NeatScriptChecks $godot $project
             }
             throw "Godot import failed or cache is incomplete (exit $($result.ExitCode)). See $($result.Log) and companion stdout/stderr logs. Converted ROM data has been retained."
         }
@@ -546,11 +561,13 @@ try {
         Write-Host 'Running the NEAT engine smoke test for this project version...'
         $test = Invoke-GodotSetup $godot $project 'smoke' '--script res://tests/neat_smoke.gd'
         if ($test.ExitCode -ne 0 -or $test.ScriptFailure -or $test.Output -notmatch 'NEAT smoke checks passed') {
+            if ($test.ScriptFailure) { Show-NeatScriptChecks $godot $project }
             throw "NEAT smoke test failed (exit $($test.ExitCode)); shortcuts were not updated. See $($test.Log) and companion stdout/stderr logs."
         }
         Write-Host 'Running the NEAT loot smoke test for this project version...'
         $lootTest = Invoke-GodotSetup $godot $project 'loot-smoke' '--script res://tests/neat_loot_smoke.gd'
         if ($lootTest.ExitCode -ne 0 -or $lootTest.ScriptFailure -or $lootTest.Output -notmatch 'NEAT loot smoke: 0 failures') {
+            if ($lootTest.ScriptFailure) { Show-NeatScriptChecks $godot $project }
             throw "NEAT loot smoke test failed (exit $($lootTest.ExitCode)); shortcuts were not updated. See $($lootTest.Log) and companion stdout/stderr logs."
         }
         Write-SetupKey $testKey $inputs.Key
