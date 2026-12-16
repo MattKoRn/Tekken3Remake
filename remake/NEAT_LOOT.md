@@ -216,6 +216,11 @@ difficulty and uniform random power factor using 32 bounded inverse-CDF steps.
 This avoids undervaluing harder victories in long absences without adding drops
 or exceeding their possible power. Small groups sample individual rolls. After 150–200 accumulated estimated
 wins with no upgrade (based on actual recent win rate), one pity reward is attempted.
+Earned offline pity readiness is latched before and after live win-rate updates,
+so a rising target cannot revoke it. An offline equipment upgrade clears the
+latch and drought together; failed attempts remain ready. The optional boolean
+is persisted in existing version-2 loot saves; older saves default to unlatched
+and retain their original drought and current adaptive eligibility.
 Offline slot assignment uses fixed start-of-claim catch-up weights. Complement
 sampling improves rare-failure accuracy for large binomial probabilities. Sparse
 large batches use geometric gaps between successes rather than a Poisson

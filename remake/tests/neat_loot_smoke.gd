@@ -660,6 +660,21 @@ func _run() -> void:
 	check(not pity_adaptive.offline_pity_due() and pity_adaptive.offline_pity_text() == "149/150", "offline pity progress below threshold")
 	pity_adaptive.offline_dry_wins = 151
 	check(pity_adaptive.offline_pity_due() and pity_adaptive.offline_pity_text() == "150/150 READY", "offline pity readiness clamps display only")
+	var earned_pity := Loot.new(9960)
+	earned_pity.quiet = true
+	earned_pity.recent_win_rate = 0.0
+	earned_pity.offline_dry_wins = 150
+	earned_pity.record_result(true, 60.0)
+	check(earned_pity.offline_pity_target() > 150 and earned_pity.offline_pity_due() and earned_pity.offline_pity_text() == "150/150 READY", "live victory cannot revoke earned offline pity")
+	var earned_copy := Loot.new(9961)
+	check(earned_copy._restore(earned_pity._snapshot()) and earned_copy.offline_pity_due(), "earned offline pity survives restore")
+	var invalid_latch := earned_pity._snapshot()
+	invalid_latch["automation"]["offline_pity_latched"] = "true"
+	check(not earned_copy._restore(invalid_latch) and earned_copy.offline_pity_due(), "invalid pity latch rejected transactionally")
+	earned_copy.quiet = true
+	earned_copy.gear.fill(100.0)
+	var earned_report := earned_copy.offline(86400 * 2)
+	check(Value.integer(earned_report["wins"], 0) > 0 and Value.integer(earned_report["upgrades"], 0) > 0 and not earned_copy.offline_pity_latched and earned_copy.offline_dry_wins == 0, "offline equipment upgrade clears earned readiness")
 	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT / 2
 	check(is_equal_approx(pity_adaptive.pity_progress(), 0.5), "pity progress includes completed matches without wins")
 	pity_adaptive.dry_matches = Loot.PITY_MATCH_LIMIT

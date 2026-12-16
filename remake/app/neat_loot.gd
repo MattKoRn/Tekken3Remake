@@ -52,6 +52,7 @@ var offline_win_carry := 0.0 # Legacy key retained; fraction of the unfinished o
 var offline_carry_duration := 0 # Duration locked when that fight started.
 var offline_penalty_remaining := 0
 var offline_dry_wins := 0
+var offline_pity_latched := false # Earned readiness survives live win-rate changes.
 var notification_serial := 0
 var suppress_live_notice := false # Offline rewards have their own report.
 var notification_text := ""
@@ -750,10 +751,13 @@ func offline_pity_target() -> int:
 	return OFFLINE_PITY_WINS - roundi(clampf(0.5 - recent_win_rate, 0.0, 0.5) * 100.0)
 
 func offline_pity_due() -> bool:
-	return offline_dry_wins >= offline_pity_target()
+	return offline_pity_latched or offline_dry_wins >= offline_pity_target()
 
 func offline_pity_text() -> String:
-	return "%d/%d%s" % [mini(offline_dry_wins, offline_pity_target()), offline_pity_target(), " READY" if offline_pity_due() else ""]
+	# A live win can raise the adaptive target after readiness was earned.
+	# Show the earned threshold rather than an apparently incomplete meter.
+	var target := mini(offline_pity_target(), offline_dry_wins) if offline_pity_latched else offline_pity_target()
+	return "%d/%d%s" % [mini(offline_dry_wins, target), target, " READY" if offline_pity_due() else ""]
 
 func live_drop_chance() -> float:
 	# Bounded assistance for losing runs and prolonged upgrade droughts.
@@ -1338,7 +1342,10 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 	match_seconds = lerpf(match_seconds, clampf(elapsed, 10.0, 1800.0), 0.15)
 	live_matches = count_add(live_matches, 1)
 	dry_matches = count_add(dry_matches, 1)
+	# Preserve earned offline pity before live performance moves its target.
+	offline_pity_latched = offline_pity_due()
 	recent_win_rate = lerpf(recent_win_rate, 1.0 if won else 0.0, 0.05)
+	offline_pity_latched = offline_pity_due()
 	if boss:
 		boss_matches = count_add(boss_matches, 1)
 		boss_win_rate = lerpf(boss_win_rate, 1.0 if won else 0.0, 0.08)
@@ -1402,7 +1409,7 @@ func record_result(won: bool, active_seconds: float = -1.0) -> void:
 		announce("NEAT loot: " + reward_summary + " | live matches %d wins %d" % [live_matches, live_wins])
 	heartbeat(true)
 
-## Exact small samples, efficient Poisson/normal approximation for huge absences.
+## Exact small and sparse samples, normal approximation for dense large batches.
 ## No frame replay, no brain evaluations, and no maximum offline duration.
 func binomial(n: int, p: float) -> int:
 	if n <= 0 or p <= 0.0:
@@ -1738,7 +1745,8 @@ func offline(seconds: int) -> Dictionary:
 			discarded = count_add(discarded, count - 1)
 			add_materials(salvage - (1 + tier))
 	var pity := 0
-	if wins > 0 and offline_pity_due() and upgrades == 0:
+	offline_pity_latched = offline_pity_due()
+	if wins > 0 and offline_pity_latched and upgrades == 0:
 		var slot := weakest_slot()
 		if roll_drop(average, 2, true, false):
 			pity = 1
@@ -1752,6 +1760,7 @@ func offline(seconds: int) -> Dictionary:
 			rare_drops += 1
 	if upgrades > 0:
 		offline_dry_wins = 0
+		offline_pity_latched = false
 	var materials_earned := materials - materials_before
 	offline_materials_earned = count_add(offline_materials_earned, materials_earned)
 	var bank_before_auto := materials
@@ -1839,7 +1848,7 @@ func heartbeat(force: bool = false) -> void:
 func _snapshot() -> Dictionary:
 	return {"version": 2, "automation": {"fused": fused, "auto_crafted": auto_crafted,
 		"recent_win_rate": recent_win_rate, "offline_boss_wins": offline_boss_wins, "offline_elite_wins": offline_elite_wins, "offline_world_wins": offline_world_wins, "offline_pity_rewards": offline_pity_rewards,
-		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_carry_duration": offline_carry_duration, "offline_penalty_remaining": offline_penalty_remaining, "offline_dry_wins": offline_dry_wins,
+		"boss_matches": boss_matches, "boss_win_rate": boss_win_rate, "offline_win_carry": offline_win_carry, "offline_carry_duration": offline_carry_duration, "offline_penalty_remaining": offline_penalty_remaining, "offline_dry_wins": offline_dry_wins, "offline_pity_latched": offline_pity_latched,
 		"income_ema": income_ema, "economy_samples": economy_samples, "power_milestone": power_milestone, "offline_materials_earned": offline_materials_earned,
 		"dry_matches": dry_matches, "live_pity_rewards": live_pity_rewards, "reforged": reforged,
 		"budget_spends": budget_spends, "loss_streak": loss_streak, "drought_materials": drought_materials,
@@ -1995,6 +2004,9 @@ func _restore(data: Dictionary) -> bool:
 	if restored_penalty < 0 or restored_penalty > OFFLINE_LOSS_PENALTY:
 		return false
 	var restored_offline_dry := _exact_integer(auto.get("offline_dry_wins", 0), -1)
+	var restored_pity_latch: Variant = auto.get("offline_pity_latched", false)
+	if not restored_pity_latch is bool or (Value.flag(restored_pity_latch) and restored_offline_dry < OFFLINE_PITY_WINS - 50):
+		return false
 	if restored_boss_matches < 0 or restored_offline_dry < 0 or not is_finite(restored_boss_rate) or restored_boss_rate < 0.0 or restored_boss_rate > 1.0 or not is_finite(restored_carry) or restored_carry < 0.0 or restored_carry >= 1.0:
 		return false
 	# Older documents contain the fraction but not its original duration.
@@ -2051,6 +2063,7 @@ func _restore(data: Dictionary) -> bool:
 	offline_carry_duration = restored_carry_duration
 	offline_penalty_remaining = restored_penalty
 	offline_dry_wins = restored_offline_dry
+	offline_pity_latched = Value.flag(restored_pity_latch)
 	fused = restored_fused
 	auto_crafted = restored_auto_crafts
 	recent_win_rate = restored_rate
