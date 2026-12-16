@@ -253,19 +253,19 @@ func _draw_equipment() -> void:
 	if not opponent_page:
 		subtitle = "LV " + Loot.rpg_level_text(loot.experience) + " / " + Loot.rpg_progress_text(loot.experience) + " XP / Gear " + Loot.format_power(Loot.mean_power(items))
 	_header("NEAT / UPGRADES", "Boss equipment" if opponent_page and loot.boss else ("Opponent gear" if opponent_page else "Your equipment"), subtitle)
-	_label("SLOT / AFFINITY", 30, 87, 180, 15, 10, MUTED)
+	_label("SLOT / AFFINITY / ILV", 30, 87, 180, 15, 10, MUTED)
 	_label("POWER", 222, 87, 114, 15, 10, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	for i in Loot.SLOTS.size():
 		var y := 104 + 19 * i
 		var tint := RARITY_COLORS[tiers[i]]
 		fill(24, y, 320, 18, Native.SELECT if i == selected_slot else CARD)
 		fill(24, y, 3, 18, tint)
-		var slot_name := Loot.SLOTS[i] + " / " + Loot.AFFINITIES[affinities[i]]
+		var slot_name := Loot.SLOTS[i] + " / " + Loot.AFFINITIES[affinities[i]] + " / " + Loot.item_level_text(items[i])
 		if not opponent_page and i == loot.weakest_slot():
 			slot_name += " *"
 		_label(slot_name, 32, y, 180, 18, 12)
 		_label(Loot.format_power(items[i]), 218, y, 118, 18, 12, tint, HORIZONTAL_ALIGNMENT_RIGHT)
-	var detail := Loot.RARITIES[tiers[selected_slot]]
+	var detail := Loot.RARITIES[tiers[selected_slot]] + " ILV " + Loot.item_level_text(items[selected_slot])
 	if sets[selected_slot] >= 0:
 		detail += " / " + Loot.SETS[sets[selected_slot]]
 	var other := loot.gear if opponent_page else loot.enemy
@@ -283,9 +283,11 @@ func _draw_equipment() -> void:
 	for bit in Loot.BONUS_NAMES.size():
 		if masks[selected_slot] & (1 << bit):
 			names.append(Loot.BONUS_NAMES[bit])
-	_label("AFFIX %d/7: " % names.size() + ("NONE" if names.is_empty() else " / ".join(PackedStringArray(names))), 31, 281, 305, 14, 10, INK)
-	for bit in Loot.BONUS_NAMES.size():
-		fill(32 + bit * 44, 298, 40, 2, RARITY_COLORS[tiers[selected_slot]] if masks[selected_slot] & (1 << bit) else Color(0.20, 0.25, 0.32))
+	_label("AFFIX %d/%d: " % [names.size(), Loot.affix_pool_size(tiers[selected_slot])] + ("NONE" if names.is_empty() else " / ".join(PackedStringArray(names))), 31, 281, 305, 14, 10, INK)
+	var pool := Loot.affix_pool_size(tiers[selected_slot])
+	var segment := 308.0 / float(pool)
+	for bit in pool:
+		fill(32.0 + float(bit) * segment, 298, segment - 3.0, 2, RARITY_COLORS[tiers[selected_slot]] if masks[selected_slot] & (1 << bit) else Color(0.20, 0.25, 0.32))
 	# Show combat-effective modifiers, not astronomical stored item power.
 	var stat := loot.effective_profile(opponent_page)
 	var opposing := loot.effective_profile(not opponent_page)
@@ -337,9 +339,10 @@ func _draw_history() -> void:
 		_label(Loot.RARITIES[i], 32, y, 148, 15, 11, RARITY_COLORS[i])
 		_label(str(loot.rarity_drops[i]), 188, y, 148, 15, 11, INK, HORIZONTAL_ALIGNMENT_RIGHT)
 	_label("PITY %d / LOSS %d / RELIEF %d" % [loot.live_pity_rewards, loot.loss_streak, loot.drought_materials], 24, 296, 320, 15, 10, MUTED)
-	_section("RECENT ACTIVITY", 314)
-	for i in mini(7, loot.history.size()):
-		var y := 332 + 16 * i
+	_label("OFFLINE ELITE %d / WORLD %d" % [loot.offline_elite_wins, loot.offline_world_wins], 24, 314, 320, 15, 10, GOLD)
+	_section("RECENT ACTIVITY", 330)
+	for i in mini(6, loot.history.size()):
+		var y := 348 + 16 * i
 		fill(24, y, 320, 15, CARD)
 		_label(loot.history[i], 31, y, 306, 15, 11)
 	_label("H: BACK    U: CLOSE    TAB: SWITCH", 24, 449, 320, 14, 11, ACCENT, HORIZONTAL_ALIGNMENT_CENTER)
@@ -385,13 +388,16 @@ func _draw_report() -> void:
 		_pair("SPENT", _report_count(d, "materials_spent"), 333, 188, 156)
 	else:
 		_label("Legacy report: gross materials unavailable", 24, 333, 320, 17, 10, MUTED)
-	_section("BEST EQUIPMENT", 354)
+	if d.has("elite_wins") and d.has("world_wins"):
+		_section("ELITE W/L " + _report_count(d, "elite_wins") + "/" + _report_count(d, "elite_losses") + " | WORLD W/L " + _report_count(d, "world_wins") + "/" + _report_count(d, "world_losses"), 354)
+	else:
+		_section("BEST EQUIPMENT", 354)
 	var slot := Value.integer(d.get("slot", -1), -1)
 	_bevel(24, 372, 320, 38, CARD)
 	if slot >= 0 and slot < Loot.SLOTS.size():
 		var tier := clampi(Value.integer(d.get("best_tier", 0), 0), 0, Loot.RARITIES.size() - 1)
 		fill(24, 372, 3, 38, RARITY_COLORS[tier])
-		_label(Loot.RARITIES[tier] + " / " + Loot.SLOTS[slot], 32, 374, 304, 15, 12, RARITY_COLORS[tier])
+		_label(Loot.RARITIES[tier] + " / " + Loot.SLOTS[slot] + " / ILV " + Loot.item_level_text(Value.number(d.get("best", 0.0), 0.0)), 32, 374, 304, 15, 12, RARITY_COLORS[tier])
 		_label(Loot.format_power(Value.number(d.get("best", 0.0), 0.0)), 32, 390, 304, 17, 14)
 	else:
 		_label("No equipment found", 32, 372, 304, 38, 12, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
