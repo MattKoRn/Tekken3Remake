@@ -405,3 +405,45 @@ diagnostics even on failure. Synthetic regression cases cover the compressed for
 causality, long-range whiffs, input edges and passive objectives. Run Setup.bat -NoLaunch to
 validate locally before launching training. No successful native Godot run or actual gameplay
 benchmark is implied by this change.
+
+
+### Revision 11: checkpoint integrity and conservative training balance
+
+The new writable checkpoint is `neat_population_v11.dat`. The v11 envelope uses a
+distinct magic, expanded-byte count and SHA-256 of the Zstandard payload. A mismatch is
+rejected before decompression; decoded state is still shape-validated. The v10 compressed
+and legacy uncompressed decoders remain supported. All v10 and older files and archives
+are retained, and recovery from pending or archived data remains read-only. The checksum
+detects accidental corruption, not deliberate modification by a party who can rewrite the
+checksum. Synthetic tests cover a valid compressed v10 import, truncated headers, truncated
+payloads, bit flips, excessive expanded size, read-only backup recovery and unchanged
+fixture bytes. No actual training brain is used in those tests.
+
+Fitness correction now includes a bounded, shrunk estimate from frozen matchup history
+(up to 12 points) for CPU trials and frozen peer Elo (up to 15 points) for self-play.
+Existing matchup history may mix CPU and peer observations; these corrections are heuristic,
+not a controlled estimate of fighter or difficulty advantage. Every fourth generation has
+two CPU trials instead of one. Earlier fitness values, pending reports and champion weights
+are preserved; cross-version fitness comparisons are therefore approximate.
+
+Range shaping learns a bounded, match-local maximum successful startup distance for the
+actual motion bank and move slot; at least two distinct clean attacks are required before
+using the estimate. Unknown attacks retain the 2000-unit fallback; learned reach includes
+a 400-unit margin. This is empirical startup reach, not a full hitbox calculation, and is not
+persisted. Punish credit requires the attack to start and hit during observed enemy recovery
+or whiff vulnerability, with no simultaneous damage and at most one reward per attack.
+Late inactivity while trailing in a timed round incurs up to 8 additional points after
+60 qualifying frames; leading and infinite-time situations avoid that additional penalty.
+A pre-step observation is consumed once to avoid duplicate damage rewards.
+
+Offspring weight perturbations are capped at 0.75 per incremental mutation; maximum
+weight-change and toggle probabilities are reduced. The inference loop reuses computed
+plastic-edge input values, while validation probes no longer seed a random population
+before restoring a checkpoint. These reduce redundant work, but no runtime benchmark
+has been performed. Windows setup writes cache keys via temporary files and records an
+in-progress marker before import, so a partially completed import cannot be adopted as
+current on retry. The marker is removed only after a successful import and key write.
+ROM data and brain files are not removed.
+
+Native smoke verification remains blocked if CI logs are unavailable. The added regression
+cases must be run in Godot; run `Setup.bat -NoLaunch` locally before starting training.

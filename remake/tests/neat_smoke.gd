@@ -795,6 +795,24 @@ func _check_balance_events() -> void:
 	fight.fight_clock += 1
 	agent.observe(fight)
 	check(agent._far_attempts == 1, "held whiff flag is not counted repeatedly")
+	# Punish must begin and land during an existing vulnerable recovery.
+	me.whiffed = 0
+	enemy.in_reaction = 0
+	enemy.recover_frames = 10
+	enemy.attack = 0
+	enemy.attack_pending = 0
+	agent.pad(fight)
+	me.cur_slot = 25
+	enemy.health = 500
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._punish_events == 1, "clean hit initiated in recovery earns punish credit")
+	agent.pad(fight)
+	enemy.health = 450
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._punish_events == 1, "same attack cannot farm punish events")
+
 	check(Opponent.release_held_buttons(PadState.SQUARE | PadState.TRIANGLE | PadState.RIGHT, PadState.SQUARE) == (PadState.TRIANGLE | PadState.RIGHT), "release preserves fresh face button and direction")
 	var prior_phase := agent._decision_left
 	fight.freeze = 1
