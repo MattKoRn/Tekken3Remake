@@ -192,7 +192,10 @@ pity drought carries across claims. Reports include simulated losses, total
 penalty charged, time paid and any remaining cooldown; old reports do not invent losses.
 Rarity counts/salvage are aggregated by slot and rarity; up to three representative
 maxima per group improve affix/set selection while bounding work independently of
-duration. Small groups sample individual rolls. After 150–200 accumulated estimated
+duration. Each multi-item maximum samples the joint distribution of victorious
+difficulty and uniform random power factor using 32 bounded inverse-CDF steps.
+This avoids undervaluing harder victories in long absences without adding drops
+or exceeding their possible power. Small groups sample individual rolls. After 150–200 accumulated estimated
 wins with no upgrade (based on actual recent win rate), one pity reward is attempted.
 Offline slot assignment uses fixed start-of-claim catch-up weights. Complement
 sampling improves rare-failure accuracy for large binomial probabilities; empty

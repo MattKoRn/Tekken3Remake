@@ -395,7 +395,7 @@ func _draw_report() -> void:
 	_metric("EQUIPMENT FOUND", _report_count(d, "drops"), 24, 204, 156)
 	_metric("AUTO EQUIPPED", _report_count(d, "upgrades"), 188, 204, 156, ACCENT)
 	_pair("SALVAGED", _report_count(d, "discarded"), 242, 24, 156)
-	_pair("RARE DROPS", _report_count(d, "rare_drops"), 242, 188, 156)
+	_pair("RARE+ DROPS", _report_count(d, "rare_drops"), 242, 188, 156)
 	_section("UPGRADES & MATERIALS", 262)
 	_pair("CRAFTED", _report_count(d, "crafts"), 279, 24, 156)
 	_pair("FUSED", _report_count(d, "fusions"), 279, 188, 156)

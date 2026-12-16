@@ -1405,6 +1405,40 @@ func offline_reward_stage(weights: PackedFloat64Array) -> int:
 			return stage
 	return weights.size() - 1
 
+## Maximum of a group of independent (difficulty, uniform power factor)
+## rolls. Invert the one-drop mixture CDF at U^(1/n), rather than pairing a
+## maximum factor with a single random difficulty. Work stays bounded.
+func offline_group_power(weights: PackedFloat64Array, level_power: float, extra: float, tier: int, count: int) -> float:
+	if count <= 1:
+		var factor := rng.randf_range(0.7, 1.4) * RARITY_FACTORS[tier]
+		return maxf(0.0, offline_reward_base(offline_reward_stage(weights), level_power) + extra + log10(factor))
+	var target := pow(rng.randf(), 1.0 / float(count))
+	var offsets := PackedFloat64Array()
+	var rarity_log := log10(RARITY_FACTORS[tier])
+	var total := offline_weight_sum(weights)
+	var lower := INF
+	var upper := -INF
+	for stage in weights.size():
+		# Solve in small offsets to retain precision at extreme RPG levels.
+		var offset := offline_reward_base(stage, 0.0) + rarity_log
+		offsets.append(offset)
+		if weights[stage] > 0.0:
+			lower = minf(lower, offset + log10(0.7))
+			upper = maxf(upper, offset + log10(1.4))
+	if total <= 0.0:
+		return maxf(0.0, level_power + extra + rarity_log)
+	for iteration in 32:
+		var mid := (lower + upper) * 0.5
+		var cumulative := 0.0
+		for stage in weights.size():
+			var factor := pow(10.0, mid - offsets[stage])
+			cumulative += weights[stage] * clampf((factor - 0.7) / 0.7, 0.0, 1.0)
+		if cumulative < target * total:
+			lower = mid
+		else:
+			upper = mid
+	return maxf(0.0, level_power + extra + (lower + upper) * 0.5)
+
 static func offline_xp_factor(weights: PackedFloat64Array) -> float:
 	var total := 0.0
 	for stage in weights.size():
@@ -1565,9 +1599,7 @@ func offline(seconds: int) -> Dictionary:
 					groups = 1
 				for group in groups:
 					var group_size := number / groups + (1 if group < number % groups else 0)
-					var factor := (0.7 + 0.7 * pow(rng.randf(), 1.0 / float(group_size))) * RARITY_FACTORS[tier]
-					var difficulty := offline_reward_stage(class_weights)
-					var power := maxf(0.0, offline_reward_base(difficulty, level_power) + extra + log10(factor))
+					var power := offline_group_power(class_weights, level_power, extra, tier, group_size)
 					var affinity := rng.randi_range(0, AFFINITIES.size() - 1)
 					var mask := roll_player_bonus(tier)
 					var set_id := roll_player_set(slot, tier)

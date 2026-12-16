@@ -40,6 +40,23 @@ func _run() -> void:
 	for draw in 1000:
 		stage_counts[level_low.offline_reward_stage(stage_weights)] += 1
 	check(stage_counts[0] > stage_counts[9] and stage_counts[9] > 0, "reward difficulty RNG favors more frequently defeated enemies")
+	# Batch maxima must consider both difficulty and the random power factor.
+	var single_sampler := Loot.new(9701)
+	var batch_sampler := Loot.new(9701)
+	var bands := PackedFloat64Array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+	var single_total := 0.0
+	var batch_total := 0.0
+	var high_bound := batch_sampler.offline_reward_base(9, 0.0) + Loot.log10(1.4)
+	for draw in 128:
+		single_total += single_sampler.offline_group_power(bands, 0.0, 0.0, 0, 1)
+		var maximum := batch_sampler.offline_group_power(bands, 0.0, 0.0, 0, 64)
+		check(maximum <= high_bound + 0.00000001, "offline maximum cannot exceed actual reward support")
+		batch_total += maximum
+	check(batch_total > single_total + 30.0, "large batches capture harder victories as well as higher factors")
+	var one_band := PackedFloat64Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+	var extreme_maximum := batch_sampler.offline_group_power(one_band, 2.0, 0.75, 5, 1000)
+	var extreme_upper := batch_sampler.offline_reward_base(9, 2.0) + 0.75 + Loot.log10(1.4 * Loot.RARITY_FACTORS[5])
+	check(extreme_maximum <= extreme_upper + 0.00000001 and extreme_maximum > extreme_upper - 0.02, "single-band world boss maximum respects power and rarity")
 	var level_copy := Loot.new(9202)
 	check(level_copy._restore(level_high._snapshot()) and level_copy.experience == level_high.experience and Loot.rpg_level(level_copy.experience) == Loot.rpg_level(level_high.experience), "existing XP and derived level survive restore")
 	var no_win_xp := Loot.new(9203)
