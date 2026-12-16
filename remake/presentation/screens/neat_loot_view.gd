@@ -249,7 +249,10 @@ func _draw_equipment() -> void:
 	var tiers := loot.enemy_rarity if opponent_page else loot.gear_rarity
 	var masks := loot.enemy_bonus if opponent_page else loot.gear_bonus
 	var sets := loot.enemy_set if opponent_page else loot.gear_set
-	_header("NEAT / UPGRADES", "Boss equipment" if opponent_page and loot.boss else ("Opponent gear" if opponent_page else "Your equipment"), "Gear: " + Loot.format_power(Loot.mean_power(items)) + " / Stage %d" % (loot.encounter_stage + 1))
+	var subtitle := "Gear: " + Loot.format_power(Loot.mean_power(items)) + " / Stage %d" % (loot.encounter_stage + 1)
+	if not opponent_page:
+		subtitle = "LV " + Loot.rpg_level_text(loot.experience) + " / " + Loot.rpg_progress_text(loot.experience) + " XP / Gear " + Loot.format_power(Loot.mean_power(items))
+	_header("NEAT / UPGRADES", "Boss equipment" if opponent_page and loot.boss else ("Opponent gear" if opponent_page else "Your equipment"), subtitle)
 	_label("SLOT / AFFINITY", 30, 87, 180, 15, 10, MUTED)
 	_label("POWER", 222, 87, 114, 15, 10, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	for i in Loot.SLOTS.size():
@@ -324,7 +327,8 @@ func _draw_history() -> void:
 	_pair("EQUIPPED / SALVAGED", "%d / %d" % [loot.equipped, loot.discarded], 89)
 	_pair("CRAFT / FUSE / REFORGE", "%d / %d / %d" % [loot.crafted, loot.fused, loot.reforged], 107)
 	_pair("PITY WINS", "%d/%d%s" % [mini(loot.dry_wins, loot.pity_target()), loot.pity_target(), " DUE" if loot.pity_due() else ""], 125)
-	_pair("EXPERIENCE", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 143)
+	_pair("LEVEL / NEXT", Loot.rpg_level_text(loot.experience) + " / " + Loot.rpg_progress_text(loot.experience), 143, 24, 156)
+	_pair("TOTAL XP", "0" if loot.experience < 0.0 else Loot.format_power(loot.experience), 143, 188, 156)
 	_section("RARITY TOTALS", 164)
 	for i in Loot.RARITIES.size():
 		var y := 182 + 16 * i
@@ -355,7 +359,10 @@ func _draw_report() -> void:
 	_metric("POWER AFTER", Loot.format_power(after_power), 188, 90, 156, GOLD)
 	var power_gain := after_power - before_power
 	_label("Power change: " + ("+" if power_gain >= 0.0 else "-") + Loot.format_power(absf(power_gain)) + "X", 24, 128, 320, 16, 12, GOLD, HORIZONTAL_ALIGNMENT_CENTER)
-	_section("EARNINGS", 146)
+	var earnings_heading := "EARNINGS"
+	if d.has("xp_before") and d.has("xp_after"):
+		earnings_heading += " / LV " + Loot.rpg_level_text(Value.number(d["xp_before"], -1.0)) + " TO " + Loot.rpg_level_text(Value.number(d["xp_after"], -1.0))
+	_section(earnings_heading, 146)
 	var xp := Value.number(d.get("xp", -1.0), -1.0)
 	var has_losses := d.has("losses")
 	var loss_label := "WINS / NEW LOSSES" if Value.flag(d.get("offline_sim_partial", false)) else "WINS / LOSSES"
