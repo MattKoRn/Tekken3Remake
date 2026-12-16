@@ -199,9 +199,13 @@ static func dominates(a: PackedFloat32Array, b: PackedFloat32Array) -> bool:
 static func pareto_fronts(genomes: Array[Dictionary]) -> PackedInt32Array:
 	var result := PackedInt32Array()
 	result.resize(genomes.size())
+	# Narrow each validated Dictionary value once before typed comparisons.
+	var metrics: Array[PackedFloat32Array] = []
 	for genome in genomes:
-		if not vector_valid(genome.get("selection_metrics"), 6):
+		var raw: Variant = genome.get("selection_metrics")
+		if not vector_valid(raw, 6):
 			return result
+		metrics.append(raw as PackedFloat32Array)
 	var remaining: Array[int] = []
 	for i in genomes.size():
 		remaining.append(i)
@@ -211,7 +215,7 @@ static func pareto_fronts(genomes: Array[Dictionary]) -> PackedInt32Array:
 		for i in remaining:
 			var dominated := false
 			for j in remaining:
-				if i != j and dominates(genomes[j]["selection_metrics"], genomes[i]["selection_metrics"]):
+				if i != j and dominates(metrics[j], metrics[i]):
 					dominated = true
 					break
 			if not dominated:

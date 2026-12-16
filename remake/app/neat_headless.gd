@@ -115,7 +115,8 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 			report["peer"] = peer != null
 			if peer != null:
 				report["peer_elo"] = Population.rating(peer_genome)
-				var cell := Population.style_cell(peer_genome.get("descriptor", PackedFloat32Array()))
+				var peer_descriptor: PackedFloat32Array = peer_genome.get("descriptor", PackedFloat32Array()) as PackedFloat32Array
+				var cell := Population.style_cell(peer_descriptor)
 				if cell >= 0:
 					report["peer_style"] = cell
 			return report
