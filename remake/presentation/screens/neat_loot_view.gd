@@ -17,7 +17,7 @@ var notice_alpha := 0.0
 var notice_text := ""
 var notice_tier := 0
 var notice_serial := 0
-var notice_start := 0
+var notice_start := -1
 const NOTICE_MS := 3200
 const PANEL := Native.PANEL
 const CARD := Native.CARD
@@ -64,7 +64,7 @@ func _process(_delta: float) -> void:
 		notice_tier = clampi(loot.notification_tier, 0, RARITY_COLORS.size() - 1)
 	var elapsed := now - notice_start
 	var previous := notice_alpha
-	notice_alpha = 0.0 if notice_start == 0 or elapsed >= NOTICE_MS or visible else clampf(minf(float(elapsed) / 160.0, float(NOTICE_MS - elapsed) / 250.0), 0.0, 1.0)
+	notice_alpha = 0.0 if notice_start < 0 or elapsed >= NOTICE_MS or visible else clampf(minf(float(elapsed) / 160.0, float(NOTICE_MS - elapsed) / 250.0), 0.0, 1.0)
 	if previous != notice_alpha or notice_alpha > 0.0:
 		live_canvas.queue_redraw()
 

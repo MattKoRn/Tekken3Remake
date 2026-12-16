@@ -19,10 +19,29 @@ fi
 # An isolated copy prevents importing over the user's project cache.
 # No imported ROM data or runtime save data is copied.
 scratch="$(mktemp -d)"
-trap 'rm -rf -- "$scratch"' EXIT
-log_dir="${NEAT_LOG_DIR:-$scratch/logs}"
-mkdir -p "$log_dir"
-log_dir="$(realpath "$log_dir")"
+# Keep diagnostics outside the disposable project on failures, even when
+# the caller did not explicitly configure NEAT_LOG_DIR.
+log_dir=""
+auto_logs=0
+cleanup() {
+  local status=$?
+  rm -rf -- "$scratch"
+  if [[ -n "$log_dir" ]]; then
+    if [[ "$status" -eq 0 && "$auto_logs" -eq 1 ]]; then
+      rm -rf -- "$log_dir"
+    elif [[ "$status" -ne 0 ]]; then
+      echo "Native diagnostics retained at: $log_dir" >&2
+    fi
+  fi
+}
+trap cleanup EXIT
+if [[ -n "${NEAT_LOG_DIR:-}" ]]; then
+  mkdir -p "$NEAT_LOG_DIR"
+  log_dir="$(realpath "$NEAT_LOG_DIR")"
+else
+  log_dir="$(mktemp -d "${TMPDIR:-/tmp}/neat-native-logs.XXXXXXXX")"
+  auto_logs=1
+fi
 mkdir -p "$scratch/project" "$scratch/home" "$scratch/data" "$scratch/config" "$scratch/cache"
 export HOME="$scratch/home"
 export XDG_DATA_HOME="$scratch/data"
@@ -54,7 +73,7 @@ run_godot() {
 }
 diagnose() {
   local script failures=0
-  for script in core/ai/neat_value.gd core/ai/neat_trial.gd core/ai/neat_population.gd core/ai/neat_fighter_context.gd core/ai/neat_opponent_model.gd core/ai/neat_fighter_selector.gd app/neat_opponent.gd app/neat_checkpoint_health.gd app/neat_arcade.gd app/neat_headless.gd app/neat_arcade_headless.gd tests/neat_smoke.gd tests/neat_loot_smoke.gd; do
+  for script in core/ai/neat_value.gd core/ai/neat_trial.gd core/ai/neat_population.gd core/ai/neat_fighter_context.gd core/ai/neat_opponent_model.gd core/ai/neat_fighter_selector.gd app/neat_opponent.gd app/neat_checkpoint_health.gd app/neat_loot.gd app/neat_arcade.gd app/neat_headless.gd app/neat_arcade_headless.gd tests/neat_smoke.gd tests/neat_loot_smoke.gd; do
     if ! run_godot "$log_dir/check-$(basename "$script" .gd).log" --check-only --script "res://$script"; then
       echo "Failing dependency: $script" >&2
       failures=$((failures + 1))

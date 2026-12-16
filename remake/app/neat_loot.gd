@@ -968,7 +968,11 @@ func fusion_preview_gain(slot: int, power: float, tier: int, baseline: PackedFlo
 	var existing := gear_bonus[slot]
 	var total := 0.0
 	var count := 0
-	for bit in affix_pool_size(tier):
+	# A natural signature roll must unlock at least one new signature if
+	# it rolls more distinct signatures than the item already has.
+	var signature_mask := existing & ~((1 << BASE_AFFIX_COUNT) - 1)
+	var first_bit := BASE_AFFIX_COUNT if signature_affix_count(tier) > _bit_count(signature_mask) else 0
+	for bit in range(first_bit, affix_pool_size(tier)):
 		if (existing & (1 << bit)) != 0:
 			continue
 		total += item_score(slot, power, gear_affix[slot], tier, existing | (1 << bit), gear_set[slot], baseline)

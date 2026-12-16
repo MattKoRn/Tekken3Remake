@@ -119,7 +119,8 @@ unless the promoted item's entire affix pool is already unlocked.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
 gets first priority when affordable. Selection estimates the average gain of
 one missing eligible affix in addition to the power increase, without rolling
-RNG; actual promotions may grant multiple affixes. Between promotions, the budget compares
+RNG; actual promotions may grant multiple affixes. When a new signature is
+guaranteed, the preview averages eligible missing signatures rather than base affixes. Between promotions, the budget compares
 craft and reforge combat gain per material, allows at most two automatic spends,
 and reserves once the bank reaches 65–85% of the cheapest representable fusion
 (75% before 20 live samples). Scarce income starts saving earlier; healthy income
@@ -312,3 +313,7 @@ Godot 4.8 stable with a pinned archive SHA-256. The asset-free Linux helper
 unique scratch project, isolates home and XDG directories, checks script errors
 and requires both success markers. It never opens or copies the normal brain
 or loot save directory. Windows Setup.bat continues to run both smoke tests.
+
+On Linux, the isolated native smoke runner retains its diagnostic log directory
+on failure even if NEAT_LOG_DIR was not set. Successful runs clean up only their
+own temporary diagnostics; explicitly configured log directories are preserved.

@@ -274,6 +274,13 @@ func _run() -> void:
 	var power_only := fusion_preview.item_score(0, promotion_power, fusion_preview.gear_affix[0], 4, 127, -1, fusion_base)
 	var fusion_rng := fusion_preview.rng.state
 	check(fusion_preview.fusion_preview_gain(0, promotion_power, 4, fusion_base) > power_only, "fusion preview values new signature eligibility")
+	fusion_preview.gear_bonus[0] = 0
+	var signature_base := Loot.profile(fusion_preview.gear, fusion_preview.gear_affix, fusion_preview.gear_bonus, fusion_preview.gear_set)
+	var signature_sum := 0.0
+	for bit in range(Loot.BASE_AFFIX_COUNT, Loot.BONUS_NAMES.size()):
+		signature_sum += fusion_preview.item_score(0, promotion_power, fusion_preview.gear_affix[0], 4, 1 << bit, -1, signature_base)
+	check(is_equal_approx(fusion_preview.fusion_preview_gain(0, promotion_power, 4, signature_base), signature_sum / float(Loot.BONUS_NAMES.size() - Loot.BASE_AFFIX_COUNT)), "legendary preview accounts for guaranteed new signature even when base affixes are missing")
+	fusion_preview.gear_bonus[0] = 127
 	check(fusion_preview.best_fusion_slot() >= 0 and fusion_preview.rng.state == fusion_rng and fusion_preview.materials == 200 and fusion_preview.gear_bonus[0] == 127, "fusion selection is non-mutating and RNG-free")
 	fusion_preview.save_error = true
 	check(fusion_preview.best_fusion_slot() == -1, "failed save disables fusion selection")
@@ -861,6 +868,8 @@ func _check_popup() -> void:
 	var consumed: Variant = popup_view.call("handle", continue_key)
 	check(Value.flag(consumed), "offline continue input consumed")
 	check(not popup_view.visible and popup_fixture.pending.is_empty(), "manual continue acknowledges offline report")
+	popup_view.call("_process", 0.0)
+	check(Value.number(popup_view.get("notice_alpha"), -1.0) == 0.0, "expired notice stays hidden after closing report")
 	popup_host.free()
 
 ## In-memory integration fixture. No converted ROM, neural agent or disk save.
