@@ -527,7 +527,7 @@ func _run() -> void:
 	var faster_loss := faster.offline_schedule(260, 0.0, 480)
 	check(Value.integer(faster_loss["losses"], -1) == 1 and faster.offline_penalty_remaining == 300 and faster.offline_carry_duration == 0, "faster new fights preserve old duration and loss cooldown")
 	var legacy_duration := locked._snapshot()
-	legacy_duration["automation"].erase("offline_carry_duration")
+	(legacy_duration["automation"] as Dictionary).erase("offline_carry_duration")
 	check(locked_copy._restore(legacy_duration) and locked_copy.offline_carry_duration == 960 and locked_copy.offline_fight_remaining() == 480, "legacy carry uses saved fight estimate")
 	var bad_duration := locked._snapshot()
 	bad_duration["automation"]["offline_carry_duration"] = 479
