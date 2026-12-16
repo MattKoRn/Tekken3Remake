@@ -11,8 +11,11 @@ const FighterSelector = preload("res://core/ai/neat_fighter_selector.gd")
 const SAVE_NAME := "neat_population_v2.dat"
 # Keep every pre-upgrade brain file read-only; new learning uses a new active file.
 const OLDER_SAVE_NAME := "neat_population_v7.dat"
-const PREVIOUS_SAVE_NAME := "neat_population_v8.dat"
-const ACTIVE_SAVE_NAME := "neat_population_v9.dat"
+const V8_SAVE_NAME := "neat_population_v8.dat"
+const PREVIOUS_SAVE_NAME := "neat_population_v9.dat"
+const ACTIVE_SAVE_NAME := "neat_population_v10.dat"
+# Distinct from a legacy store_var length (bounded below 64 MiB).
+const CHECKPOINT_MAGIC := 0x5441454E
 const MAX_SAVE_BYTES := 64 * 1024 * 1024
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
@@ -103,6 +106,14 @@ var _old_enemy_recovery := false
 var _old_enemy_whiff := false
 var _old_enemy_air := false
 var _old_self_whiff := false
+var _old_self_attack := false
+var _old_self_slot := -1
+var _old_enemy_reaction := false
+var _attack_serial := 0
+var _hit_attack_serial := -1
+var _attack_action := -1
+var _attack_repeat := 0
+var _far_attempts := 0
 var _enemy_attack_rate := 0.0
 var _enemy_guard_rate := 0.0
 var _enemy_attack_age := 120
@@ -195,6 +206,7 @@ func begin_match() -> void:
 	_defense_credit = 0.0
 	_approach_credit = 0.0
 	_passive_frames = 0
+	_far_attempts = 0
 	_health_sum = 0.0
 	_defense_events = 0
 	_decisions = 0
@@ -245,6 +257,13 @@ func _reset_policy() -> void:
 	_last_hit_damage = 0.0
 	_hit_chain.clear()
 	_chain_damage = 0.0
+	_attack_serial = 0
+	_hit_attack_serial = -1
+	_attack_action = -1
+	_attack_repeat = 0
+	_old_self_attack = false
+	_old_self_slot = -1
+	_old_enemy_reaction = false
 	_last_frame_distance = -1
 	_frame_delta = 0.0
 	_slow_attack_rate = 0.0
@@ -319,6 +338,9 @@ func pad(f: FightState) -> int:
 	_old_enemy_whiff = enemy.whiffed != 0
 	_old_enemy_air = enemy.in_air != 0
 	_old_self_whiff = self_f.whiffed != 0
+	_old_self_attack = self_f.attack != 0 or self_f.attack_pending != 0
+	_old_self_slot = self_f.cur_slot
+	_old_enemy_reaction = enemy.in_reaction != 0
 	# Causal rolling observations update every active frame, including during macros.
 	_enemy_attack_rate = lerpf(_enemy_attack_rate, 1.0 if _old_enemy_attack else 0.0, 0.06)
 	_enemy_guard_rate = lerpf(_enemy_guard_rate, 1.0 if enemy.guard != 0 else 0.0, 0.06)
@@ -439,9 +461,14 @@ func pad(f: FightState) -> int:
 		_word |= back
 	if _decision_left == 0 and (_last_word & _word & PadState.FACE_BUTTONS) != 0:
 		# Release only previously held buttons; do not erase a new button edge.
-		_word &= ~(_last_word & PadState.FACE_BUTTONS)
+		_word = release_held_buttons(_word, _last_word)
 	_last_word = _word
 	return _word
+
+## If a different button is pressed, retain its edge and release only overlapping
+## held face bits. Directions and other physical buttons remain intact.
+static func release_held_buttons(word: int, previous: int) -> int:
+	return word & ~(previous & PadState.FACE_BUTTONS)
 
 func observe(f: FightState) -> void:
 	if not _active or f.rounds_played != _old_round or f.replay_playing != 0:
@@ -461,12 +488,24 @@ func observe(f: FightState) -> void:
 	_health_sum += _health(me)
 	# Actual damage retains full credit; only bonus shaping is discounted for spam.
 	score += dealt * 100.0 - taken * 75.0
-	var variety := 1.0 / (1.0 + 0.15 * float(maxi(0, _repeat - 2)))
+	# Attribute a hit to the action that actually started the attack, not a later
+	# decision issued during the move's startup or recovery.
+	var attacking := me.attack != 0 or me.attack_pending != 0
+	if attacking and (not _old_self_attack or me.cur_slot != _old_self_slot):
+		_attack_serial += 1
+		_attack_action = _action
+		_attack_repeat = _repeat
+		if _old_dist > 2000:
+			_far_attempts += 1
+	var variety := 1.0 / (1.0 + 0.15 * float(maxi(0, _attack_repeat - 2)))
 	_last_dealt += dealt
 	_last_taken += taken
 	_learning_reward = clampf(_learning_reward + 5.0 * (dealt - taken), -1.0, 1.0)
 	if taken > 0.0:
 		_last_taken_frame = frames
+		_hit_chain.clear()
+		_chain_damage = 0.0
+		_hit_attack_serial = -1
 	if not _old_self_whiff and me.whiffed != 0 and dealt == 0.0:
 		score -= 0.30
 		_whiff_events += 1
@@ -476,32 +515,38 @@ func observe(f: FightState) -> void:
 		if enemy.counter_hit != 0:
 			score += dealt * 25.0 * variety
 			_counter_events += 1
-		if _old_enemy_recovery or _old_enemy_whiff:
+		if enemy.guarded == 0 and (_old_enemy_recovery or _old_enemy_whiff):
 			score += dealt * 18.0 * variety
 			_punish_events += 1
-		# A chain requires real damage on consecutive decisions while the target
-		# is in hit reaction or airborne; it is never replayed as a script.
-		var chained := frames - _last_hit <= 45 and _last_hit_serial + 1 == _decision_serial and (_old_enemy_air or enemy.juggle_count > 0 or enemy.in_reaction != 0)
-		if chained and not _hit_chain.is_empty():
-			score += dealt * 20.0 * variety
-			_combo_hits += 1
-			if _hit_chain.size() >= Trial.MAX_COMBO_LENGTH:
-				_hit_chain = PackedInt32Array([_last_hit_action])
-				_chain_damage = _last_hit_damage
-			_hit_chain.append(_action)
-			_chain_damage = minf(2.0, _chain_damage + dealt)
-			Trial.remember_combo(_trial_combos, {"actions": _hit_chain.duplicate(), "damage": _chain_damage})
-		elif _last_hit_serial == _decision_serial and not _hit_chain.is_empty():
-			_chain_damage = minf(2.0, _chain_damage + dealt)
+		# A follow-up needs a previously reacting/airborne defender, an actual
+		# new attack and a clean hit; the current hit's reaction is not proof.
+		if enemy.guarded == 0 and _attack_action >= 0:
+			var new_attack := _hit_attack_serial != _attack_serial
+			var chained := new_attack and frames - _last_hit <= 45 and (_old_enemy_reaction or _old_enemy_air) and not _hit_chain.is_empty()
+			if chained:
+				score += dealt * 20.0 * variety
+				_combo_hits += 1
+				if _hit_chain.size() >= Trial.MAX_COMBO_LENGTH:
+					_hit_chain = PackedInt32Array([_last_hit_action])
+					_chain_damage = _last_hit_damage
+				_hit_chain.append(_attack_action)
+				_chain_damage = minf(2.0, _chain_damage + dealt)
+				Trial.remember_combo(_trial_combos, {"actions": _hit_chain.duplicate(), "damage": _chain_damage})
+			elif new_attack or _hit_chain.is_empty():
+				_hit_chain = PackedInt32Array([_attack_action])
+				_chain_damage = dealt
+			else:
+				_chain_damage = minf(2.0, _chain_damage + dealt)
+			_hit_attack_serial = _attack_serial
+			_last_hit_action = _attack_action
+			_last_hit_damage = dealt
 		else:
-			_hit_chain = PackedInt32Array([_action])
-			_chain_damage = dealt
-		_last_hit_serial = _decision_serial
-		_last_hit_action = _action
-		_last_hit_damage = dealt
+			_hit_chain.clear()
+			_chain_damage = 0.0
+			_hit_attack_serial = -1
 		_last_hit = frames
 	var guarding := me.guarded != 0
-	if guarding and not _last_guard and frames - _last_block_frame > 12:
+	if guarding and not _last_guard and _old_enemy_attack and _old_dist < 2000 and frames - _last_block_frame > 12:
 		var credit := minf(0.60, maxf(0.0, 8.0 - _defense_credit))
 		_defense_credit += credit
 		score += credit
@@ -510,7 +555,7 @@ func observe(f: FightState) -> void:
 		_last_block_frame = frames
 	_last_guard = guarding
 	# A nearby attack that actually whiffs while we move and take no damage.
-	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and frames - _last_dodge > 30:
+	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and absi(f.fighter_distance - _old_dist) >= 8 and frames - _last_dodge > 30:
 		var credit := minf(0.35, maxf(0.0, 8.0 - _defense_credit))
 		_defense_credit += credit
 		score += credit
@@ -527,8 +572,7 @@ func observe(f: FightState) -> void:
 	var free_to_act := me.in_reaction == 0 and me.recover_frames == 0 and me.attack == 0 and me.attack_pending == 0 and me.in_air == 0
 	if free_to_act and not _old_enemy_attack and dealt == 0.0 and taken == 0.0 and (_word & PadState.FACE_BUTTONS) == 0 and f.fighter_distance >= _old_dist:
 		_passive_frames += 1
-	if _old_dist > 2000 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
-		score -= 0.015
+	# Distance penalty is assessed per actual far attack, not every held frame.
 	# Survival is intentionally tiny relative to damage and winning.
 	if frames <= 3600:
 		score += 0.001 * _health(me)
@@ -546,6 +590,9 @@ func match_fitness(f: FightState) -> float:
 	var spacing := float(_spacing_frames) / float(maxi(1, frames))
 	fitness += effectiveness * (8.0 * precision + 5.0 * spacing + minf(6.0, float(_combo_hits)))
 	fitness -= minf(5.0, 0.08 * float(_whiff_events))
+	fitness -= minf(6.0, 0.15 * float(_far_attempts))
+	# No-hit movement/defense cannot dominate match outcomes or objective elites.
+	fitness -= (1.0 - effectiveness) * _approach_credit
 	# Prefer converting attack decisions into damage rather than repeated empty inputs.
 	fitness += minf(8.0, 80.0 * _damage_dealt / float(maxi(1, _attack_decisions)))
 	fitness -= minf(12.0, 0.02 * float(maxi(0, _passive_frames - 120)))
@@ -575,8 +622,8 @@ func match_report(f: FightState) -> Dictionary:
 	var rounds := maxf(1.0, float(f.fighters[side].round_wins + f.fighters[1 - side].round_wins))
 	var objectives := PackedFloat32Array([
 		clampf(_damage_dealt / rounds, 0.0, 1.0),
-		clampf(0.7 * (1.0 - _damage_taken / rounds) + minf(0.3, float(_defense_events) / (rounds * 30.0)), 0.0, 1.0),
-		clampf(_health_sum / float(maxi(1, frames)), 0.0, 1.0)])
+		clampf(0.7 * (1.0 - _damage_taken / rounds) + minf(0.3, _defense_credit / (rounds * 20.0)), 0.0, 1.0) * lerpf(0.35, 1.0, clampf(_damage_dealt / rounds, 0.0, 1.0)),
+		clampf(_health_sum / float(maxi(1, frames)), 0.0, 1.0) * lerpf(0.35, 1.0, clampf(_damage_dealt / rounds, 0.0, 1.0))])
 	return {"score": match_fitness(f), "character": clampi(f.fighters[side].char_id, 0, 63),
 		"group": _trial_group, "level": _trial_level, "descriptor": descriptor,
 		"opponent": clampi(f.fighters[1 - side].char_id, 0, 63),
@@ -636,10 +683,7 @@ func record_training_report(report: Dictionary) -> bool:
 func _read(path: String) -> bool:
 	if not FileAccess.file_exists(path):
 		return false
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null or file.get_length() > MAX_SAVE_BYTES:
-		return false
-	var raw: Variant = file.get_var(false)
+	var raw: Variant = _decode_checkpoint(path)
 	if not raw is Dictionary:
 		return false
 	var data: Dictionary = raw as Dictionary
@@ -670,18 +714,10 @@ func _load() -> void:
 	for suffix: String in [".bak", ".tmp"]:
 		if _read(save_path + suffix):
 			persistent = false
-			Log.warning("NEAT: recovered revision-9 checkpoint read-only; saving disabled to preserve existing files")
+			Log.warning("NEAT: recovered revision-10 checkpoint read-only; saving disabled to preserve existing files")
 			return
-	# A missing or corrupt active file must not silently fall back to revision 8
-	# when a newer timestamped revision-9 backup is available.
-	var backups: Array[String] = []
-	for name in DirAccess.get_files_at(save_path.get_base_dir()):
-		if name.begins_with(save_path.get_file() + ".backup-"):
-			backups.append(save_path.get_base_dir().path_join(name))
-	backups.sort_custom(func(a: String, b: String) -> bool:
-		var left := FileAccess.get_modified_time(a)
-		var right := FileAccess.get_modified_time(b)
-		return a > b if left == right else left > right)
+	# A missing or corrupt active file must not silently fall back to an older revision.
+	var backups := _archive_paths(save_path)
 	for backup in backups:
 		if _read(backup):
 			persistent = false
@@ -689,11 +725,11 @@ func _load() -> void:
 			return
 	if not backups.is_empty() or FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak") or FileAccess.file_exists(save_path + ".tmp"):
 		persistent = false
-		Log.error("NEAT: existing revision-9 checkpoint unreadable; saving disabled")
+		Log.error("NEAT: existing revision-10 checkpoint unreadable; saving disabled")
 		return
 	# Prefer the latest prior brain; never silently fall back to an older
 	# generation if a newer version exists but cannot be decoded.
-	for name: String in [PREVIOUS_SAVE_NAME, OLDER_SAVE_NAME]:
+	for name: String in [PREVIOUS_SAVE_NAME, V8_SAVE_NAME, OLDER_SAVE_NAME]:
 		var previous := save_path.get_base_dir().path_join(name)
 		var previous_found := false
 		for suffix: String in ["", ".bak", ".tmp"]:
@@ -701,9 +737,18 @@ func _load() -> void:
 			if FileAccess.file_exists(source):
 				previous_found = true
 				if _read(source):
+					if suffix != "" or FileAccess.file_exists(previous + ".tmp"):
+						persistent = false
+						Log.warning("NEAT: prior checkpoint recovery requires review; saving disabled")
 					Log.info("NEAT: prior brain imported read-only from " + source)
 					return
-		if previous_found:
+		var previous_backups := _archive_paths(previous)
+		for backup in previous_backups:
+			if _read(backup):
+				persistent = false
+				Log.warning("NEAT: prior archived brain recovered read-only: " + backup)
+				return
+		if previous_found or not previous_backups.is_empty():
 			persistent = false
 			Log.error("NEAT: prior checkpoint unreadable; saving disabled")
 			return
@@ -717,7 +762,7 @@ func _load() -> void:
 				Log.info("NEAT: legacy brain imported read-only from " + source)
 				return
 	var v1 := save_path.get_base_dir().path_join(LEGACY_SAVE_NAME)
-	if found or FileAccess.file_exists(v1) or FileAccess.file_exists(v1 + ".bak"):
+	if found or FileAccess.file_exists(v1) or FileAccess.file_exists(v1 + ".bak") or FileAccess.file_exists(v1 + ".tmp"):
 		persistent = false
 		Log.error("NEAT: no compatible legacy checkpoint; saving disabled rather than replacing learned progress")
 
@@ -729,14 +774,27 @@ func _save() -> void:
 		persistent = false
 		Log.error("NEAT: existing pending checkpoint preserved; saving disabled")
 		return
+	var payload := {"version": VERSION, "engine": engine.snapshot(), "difficulty": difficulty,
+		"skill": skill, "play_rng": _rng.state, "arcade_difficulty": arcade_difficulty,
+		"arcade_skill": arcade_skill, "arcade_matches": arcade_matches,
+		"fighter_selector": fighter_selector.snapshot()}
+	var raw := var_to_bytes(payload)
+	if raw.is_empty() or raw.size() > MAX_SAVE_BYTES:
+		persistent = false
+		Log.error("NEAT: checkpoint exceeds safe serialization size; existing files retained")
+		return
+	var compressed := raw.compress(FileAccess.COMPRESSION_ZSTD)
+	if compressed.is_empty() or compressed.size() > MAX_SAVE_BYTES:
+		persistent = false
+		Log.error("NEAT: checkpoint compression failed; existing files retained")
+		return
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file == null:
 		Log.warning("NEAT: could not open checkpoint")
 		return
-	file.store_var({"version": VERSION, "engine": engine.snapshot(), "difficulty": difficulty,
-		"skill": skill, "play_rng": _rng.state, "arcade_difficulty": arcade_difficulty,
-		"arcade_skill": arcade_skill, "arcade_matches": arcade_matches,
-		"fighter_selector": fighter_selector.snapshot()}, false)
+	file.store_32(CHECKPOINT_MAGIC)
+	file.store_32(raw.size())
+	file.store_buffer(compressed)
 	file.flush()
 	var err := file.get_error()
 	file.close()
@@ -769,11 +827,7 @@ func _save() -> void:
 
 ## Validate a serialized checkpoint without mutating the live engine or selector.
 static func _checkpoint_valid(path: String) -> bool:
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null or file.get_length() > MAX_SAVE_BYTES:
-		return false
-	var raw: Variant = file.get_var(false)
-	file.close()
+	var raw: Variant = _decode_checkpoint(path)
 	if not raw is Dictionary:
 		return false
 	var data: Dictionary = raw as Dictionary
@@ -782,3 +836,47 @@ static func _checkpoint_valid(path: String) -> bool:
 	var probe := Population.new(1)
 	var selector_probe := FighterSelector.new()
 	return probe.restore(data["engine"] as Dictionary) and (not data.has("fighter_selector") or selector_probe.restore(data["fighter_selector"]))
+
+
+## Both historical uncompressed and new compressed checkpoints use safe Variant
+## decoding without objects, with a bound on stored and expanded bytes.
+static func _decode_checkpoint(path: String) -> Variant:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return null
+	var length := file.get_length()
+	if length < 4 or length > MAX_SAVE_BYTES + 8:
+		file.close()
+		return null
+	var marker := file.get_32()
+	if marker != CHECKPOINT_MAGIC:
+		file.seek(0)
+		var legacy: Variant = null
+		if marker <= MAX_SAVE_BYTES and marker == length - 4:
+			legacy = file.get_var(false)
+		file.close()
+		return legacy
+	if length <= 8:
+		file.close()
+		return null
+	var expected := file.get_32()
+	if expected <= 0 or expected > MAX_SAVE_BYTES:
+		file.close()
+		return null
+	var compressed := file.get_buffer(length - 8)
+	file.close()
+	var decoded := compressed.decompress(expected, FileAccess.COMPRESSION_ZSTD)
+	if decoded.size() != expected:
+		return null
+	return bytes_to_var(decoded)
+
+static func _archive_paths(path: String) -> Array[String]:
+	var backups: Array[String] = []
+	for name in DirAccess.get_files_at(path.get_base_dir()):
+		if name.begins_with(path.get_file() + ".backup-"):
+			backups.append(path.get_base_dir().path_join(name))
+	backups.sort_custom(func(a: String, b: String) -> bool:
+		var left := FileAccess.get_modified_time(a)
+		var right := FileAccess.get_modified_time(b)
+		return a > b if left == right else left > right)
+	return backups
