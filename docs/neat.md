@@ -43,7 +43,7 @@ godot --path remake -- --neat-arcade
 
 ### Autonomous Arcade
 
-The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run spends five seconds moving the highlight between random unlocked fighters (all available in this isolated training session). A final uniform draw across distinct fighters avoids the last confirmed fighter when possible. Revision 8 treats the roulette fighter as provisional: once the CPU opponent is known at the VS screen, the learned fighter-selection head chooses the fighter for that match, including after wins and losses. Every loss still automatically continues into character select and retries the current ladder stage. There is no automatic retry limit. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently. Visible autoplay keeps simulating when its window loses focus, mutes the entire game mix until focus returns, and hides the statistics overlay by default (F3 or --stats can show it). Ordinary non-NEAT gameplay retains its existing focus behaviour.
+The NEAT network controls player 1 through the actual Arcade menu, character select and ten-stage ladder. Each new run spends five seconds moving the highlight between random unlocked fighters (all available in this isolated training session). A final uniform draw across distinct fighters avoids the last confirmed fighter when possible. Revision 8 treats the roulette fighter as provisional: once the CPU opponent is known at the VS screen, the learned fighter-selection head chooses the fighter for that match, including after wins and losses. Every loss automatically continues into character select and retries the current ladder stage up to four times. After five consecutive defeats (`MAX_CONSECUTIVE_LOSSES`), anti-stuck declines the continue (`Game Over` → `Ranking` → `Menu`) to start a fresh Arcade run from stage 1 without resetting the brain or loot progression; any victory or new run clears the consecutive defeat counter. The original ladder chooses opponents and retains its Ogre/True Ogre sequence. It skips non-combat screens where normal Start is accepted. The original memory card is not read or written; the NEAT population and curriculum are saved independently. Visible autoplay keeps simulating when its window loses focus, mutes the entire game mix until focus returns, and hides the statistics overlay by default (F3 or --stats can show it). Ordinary non-NEAT gameplay retains its existing focus behaviour.
 
 The original COM's difficulty group (0–2) and level (0–9) are set before round initialization based on a persistent curriculum and a small later-stage bonus. The curriculum starts low, or uses a bounded estimate from an existing champion's fitness, then rises with recent wins and falls with losses. Each completed match evaluates the current genome and advances the population; no extra evaluation is counted for Ogre's transformation. Arcade and VS share the version-2 population container, now with revision-3 evolution. Scores across characters, stages and COM difficulties are not directly comparable; balanced evaluation is future work. The upgrade retains legacy node IDs, weights, historical markings and RNG; old fitness scores are invalidated once and the old champion is placed first for reevaluation. The generation counter and curriculum are retained. Close the window to stop. Do not run concurrent NEAT sessions; they share a checkpoint.
 
@@ -514,6 +514,17 @@ merely because its moving average lags. Draws do not change it. Sparse CPU
 generation samples produce smaller curriculum adjustments. Inference sorts only
 computational nodes rather than input nodes already populated. No measured
 speedup or win-rate claim is made.
+
+An append-only five-output locomotion head (`EXTRA_OUTPUT_BASE`, preserving existing
+31-output checkpoints and hidden node IDs) lets the neural network explicitly gate and
+control walking (`FWD`/`BACK`), full ducking (`DOWN`, `d/b` crouch guard, `d/f` crouch
+forward), jumping (`UP`, `u/f` forward jump/hop, `u/b` back jump/hop), and quick
+sidesteps without being drowned out by the 22 attack outputs. Base directional actions
+also enforce Tekken 3's hold thresholds (at least 10 frames to walk, 12 frames for bare
+`DOWN` to enter full crouch, and 11 frames for bare `UP` to launch a jump rather than
+sidestepping), and ducking under or jumping over nearby whiffed attacks receives the
+same bounded evasion credit as stepping out of range. Existing checkpoints load intact
+and offspring automatically seed links into the locomotion outputs during evolution.
 
 Run Setup.bat -NoLaunch after pulling. CI compilation remains unverified where
 logs are unavailable; new native test cases cover recovery entry compilation,

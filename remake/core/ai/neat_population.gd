@@ -36,6 +36,9 @@ const ELO_INITIAL := 1000.0
 const PLASTIC_LIMIT := 0.08
 const MEMORY_LIMIT := 0.9
 const OUTPUTS := 31
+# Append-only locomotion head: gate, horizontal, duck, jump, quick-tap/sidestep.
+const EXTRA_OUTPUT_BASE := 2000000
+const EXTRA_OUTPUTS := 5
 const FIRST_HIDDEN := INPUTS + OUTPUTS
 const SIZE := 24
 const BASE_EDGES := 384
@@ -86,12 +89,20 @@ func _init(seed_value: int = 1, seed_population: bool = true) -> void:
 		ranks[n] = 0.0 if n < INPUTS else 1.0
 	for i in EXTRA_INPUTS:
 		ranks[EXTRA_INPUT_BASE + i] = 0.0
+	for i in EXTRA_OUTPUTS:
+		ranks[EXTRA_OUTPUT_BASE + i] = 1.0
 	if seed_population:
 		for i in SIZE:
 			population.append(_fresh_genome())
 
 static func _input_node(n: int) -> bool:
 	return n < INPUTS or (n >= EXTRA_INPUT_BASE and n < EXTRA_INPUT_BASE + EXTRA_INPUTS)
+
+static func _output_node(n: int) -> bool:
+	return (n >= INPUTS and n < FIRST_HIDDEN) or (n >= EXTRA_OUTPUT_BASE and n < EXTRA_OUTPUT_BASE + EXTRA_OUTPUTS)
+
+static func _hidden_node(n: int) -> bool:
+	return n >= FIRST_HIDDEN and not _input_node(n) and not _output_node(n)
 
 func _fresh_genome() -> Dictionary:
 	var edges: Dictionary = {}
@@ -106,6 +117,7 @@ func _fresh_genome() -> Dictionary:
 		var b := a if i == 0 else rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
 		edges[_mark(a, b)] = [a, b, rng.randf_range(-0.5, 0.5), true]
 	var genome := {"edges": edges, "score": 0.0}
+	_seed_movement(genome)
 	_seed_context(genome)
 	_seed_history(genome)
 	_seed_prediction(genome)
@@ -161,6 +173,41 @@ func _seed_prediction(genome: Dictionary) -> void:
 		if not seen.has(source):
 			var target := rng.randi_range(INPUTS, FIRST_HIDDEN - 1)
 			edges[_mark(source, target)] = [source, target, rng.randf_range(-0.12, 0.12), true, 0.0]
+
+static func has_movement_edges(genome: Dictionary) -> bool:
+	for e: Array in (genome["edges"] as Dictionary).values():
+		var target := Value.integer(e[1])
+		if target >= EXTRA_OUTPUT_BASE and target < EXTRA_OUTPUT_BASE + EXTRA_OUTPUTS and Value.flag(e[3]):
+			return true
+	return false
+
+## Seed append-only movement/duck/jump output links without altering existing weights.
+func _seed_movement(genome: Dictionary) -> void:
+	var edges: Dictionary = genome["edges"]
+	var sources: Array[int] = [8, 2, 3, 5, 7, 20, 31, EXTRA_INPUT_BASE + 7]
+	for i in EXTRA_OUTPUTS:
+		var target := EXTRA_OUTPUT_BASE + i
+		var present := false
+		for e: Array in edges.values():
+			if Value.integer(e[1]) == target:
+				present = true
+				break
+		if present:
+			continue
+		for source: int in sources:
+			if edges.size() >= edge_budget:
+				return
+			if source == 8 or rng.randf() < 0.45:
+				var mark := _mark(source, target)
+				if not edges.has(mark):
+					edges[mark] = [source, target, rng.randf_range(-0.45, 0.45), true, rng.randf_range(-0.02, 0.02)]
+
+static func movement_outputs(memory: Dictionary) -> PackedFloat32Array:
+	var result := PackedFloat32Array()
+	result.resize(EXTRA_OUTPUTS)
+	for i in EXTRA_OUTPUTS:
+		result[i] = Value.number(memory.get(EXTRA_OUTPUT_BASE + i, 0.0))
+	return result
 
 ## Stable, generation-frozen opponents: current peers and previous generation archive.
 ## Never use the live champion, which can change during a parallel worker batch.
@@ -242,7 +289,7 @@ func scheduled_pair(trial_index: int) -> Vector2i:
 static func action_module(action: int) -> int:
 	if action == 2:
 		return 1
-	if action in [0, 1, 3, 4, 25, 26, 27]:
+	if action in [0, 1, 3, 4, 25, 26, 27] or action >= OUTPUTS:
 		return 0
 	if action in [12, 22, 23, 24, 29]:
 		return 3
@@ -281,6 +328,10 @@ func _nodes(edges: Dictionary, include_all_inputs: bool = false, outputs_only: b
 	for n in range(INPUTS if outputs_only else 0, FIRST_HIDDEN):
 		nodes.append(n)
 		seen[n] = true
+	for i in EXTRA_OUTPUTS:
+		var node := EXTRA_OUTPUT_BASE + i
+		nodes.append(node)
+		seen[node] = true
 	if include_all_inputs and not outputs_only:
 		for i in EXTRA_INPUTS:
 			var node := EXTRA_INPUT_BASE + i
@@ -354,7 +405,7 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 	module_count.resize(MODULES)
 	for node: int in genes:
 		var g: Array = genes[node]
-		if g.size() == 7 and node >= FIRST_HIDDEN and memory.has(node):
+		if g.size() == 7 and _hidden_node(node) and memory.has(node):
 			var module := Value.integer(g[5], -1)
 			if module >= 0 and module < MODULES:
 				module_signal[module] += Value.number(memory[node])
@@ -367,7 +418,7 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 	var mod_count := 0
 	for node: int in genes:
 		var gene: Array = genes[node]
-		if node >= FIRST_HIDDEN and Value.number(gene[3]) != 0.0 and memory.has(node):
+		if _hidden_node(node) and Value.number(gene[3]) != 0.0 and memory.has(node):
 			mod_sum += Value.number(gene[3]) * Value.number(memory[node])
 			mod_count += 1
 	var gate := clampf(1.0 + mod_sum / float(maxi(1, mod_count)), 0.0, 2.0)
@@ -398,14 +449,14 @@ func evaluate(genome: Dictionary, features: PackedFloat32Array, memory: Dictiona
 			total += activation * (Value.number(e[2]) + trace)
 			if rate != 0.0:
 				plastic_inputs.append([key, rate * activation])
-		if n < FIRST_HIDDEN and module_mix > 0.0:
-			var m := action_module(n - INPUTS)
+		if _output_node(n) and module_mix > 0.0:
+			var m := action_module(n - INPUTS if n < FIRST_HIDDEN else OUTPUTS)
 			total += module_mix * (module_signal[m] + 0.25 * module_signal[4])
 		var output := activate(Value.integer(gene[0]), (total + Value.number(gene[1])) * Value.number(gene[2]))
 		# Evolved retention gates hidden memory: strong new evidence opens the gate.
-		if n >= FIRST_HIDDEN and retention > 0.0:
+		if _hidden_node(n) and retention > 0.0:
 			output = lerpf(output, Value.number(memory.get(n, 0.0)), retention * (1.0 - absf(output)))
-		if n >= FIRST_HIDDEN and gene.size() == 7:
+		if _hidden_node(n) and gene.size() == 7:
 			var decay := Value.number(gene[4])
 			if decay > 0.0:
 				var prior := Value.number(slow.get(n, 0.0))
@@ -457,11 +508,11 @@ func _mutate(genome: Dictionary) -> void:
 			gene[0] = rng.randi_range(0, 3)
 		gene[1] = clampf(Value.number(gene[1]) + rng.randfn(0.0, 0.12), -2.0, 2.0)
 		gene[2] = clampf(Value.number(gene[2]) + rng.randfn(0.0, 0.15), 0.25, 3.0)
-		if n >= FIRST_HIDDEN and rng.randf() < 0.25:
+		if _hidden_node(n) and rng.randf() < 0.25:
 			gene[3] = clampf(Value.number(gene[3]) + rng.randfn(0.0, 0.3), -1.0, 1.0)
 		if gene.size() == 4:
 			gene.append_array([0.0, -1, 0.0])
-		if n >= FIRST_HIDDEN:
+		if _hidden_node(n):
 			if rng.randf() < 0.30:
 				gene[4] = clampf(Value.number(gene[4]) + rng.randfn(0.0, 0.18), 0.0, 0.995)
 			if rng.randf() < 0.15:
@@ -483,6 +534,8 @@ func _mutate(genome: Dictionary) -> void:
 				e[2] = clampf(Value.number(e[2]) + shift, -5.0, 5.0)
 		if rng.randf() < minf(0.045, 0.012 * local_rate):
 			e[3] = not Value.flag(e[3])
+	if not has_movement_edges(genome):
+		_seed_movement(genome)
 	if edges.size() < edge_budget and rng.randf() < minf(0.65, 0.25 * growth):
 		var nodes := _nodes(edges, true)
 		var targets: Array[int] = []
@@ -824,11 +877,13 @@ func _prune(genome: Dictionary) -> void:
 	var reachable: Dictionary = {}
 	for n in range(INPUTS, FIRST_HIDDEN):
 		reachable[n] = true
+	for i in EXTRA_OUTPUTS:
+		reachable[EXTRA_OUTPUT_BASE + i] = true
 	# Modulators affect outputs indirectly through learning, even without an
 	# ordinary forward path to an output neuron.
 	var genes: Dictionary = genome.get("node_genes", {})
 	for n: int in genes:
-		if n >= FIRST_HIDDEN and (Value.number((genes[n] as Array)[3]) != 0.0 or ((genes[n] as Array).size() == 7 and Value.integer((genes[n] as Array)[5], -1) >= 0)):
+		if _hidden_node(n) and (Value.number((genes[n] as Array)[3]) != 0.0 or ((genes[n] as Array).size() == 7 and Value.integer((genes[n] as Array)[5], -1) >= 0)):
 			reachable[n] = true
 	var changed := true
 	while changed:
@@ -1174,6 +1229,8 @@ func restore(data: Dictionary) -> bool:
 	var saved_ranks: Dictionary = (data["ranks"] as Dictionary).duplicate(true)
 	for i in EXTRA_INPUTS:
 		saved_ranks[EXTRA_INPUT_BASE + i] = 0.0
+	for i in EXTRA_OUTPUTS:
+		saved_ranks[EXTRA_OUTPUT_BASE + i] = 1.0
 	for n in FIRST_HIDDEN:
 		if not saved_ranks.has(n):
 			return false
@@ -1270,7 +1327,7 @@ func restore(data: Dictionary) -> bool:
 		if not g.get("node_genes", {}) is Dictionary:
 			return false
 		var genes: Dictionary = g.get("node_genes", {})
-		if genes.size() > OUTPUTS + 2 * MAX_EDGES:
+		if genes.size() > OUTPUTS + EXTRA_OUTPUTS + 2 * MAX_EDGES:
 			return false
 		for node: Variant in genes:
 			if not node is int or not saved_ranks.has(node) or _input_node(Value.integer(node)) or not genes[node] is Array:
@@ -1283,12 +1340,12 @@ func restore(data: Dictionary) -> bool:
 				var attention := Value.number(gene[6], NAN)
 				if not is_finite(decay) or decay < 0.0 or decay > 0.995 or not gene[5] is int or Value.integer(gene[5]) < -1 or Value.integer(gene[5]) >= MODULES or not is_finite(attention) or absf(attention) > 1.0:
 					return false
-				if Value.integer(node) < FIRST_HIDDEN and (decay != 0.0 or Value.integer(gene[5]) != -1):
+				if _output_node(Value.integer(node)) and (decay != 0.0 or Value.integer(gene[5]) != -1):
 					return false
 			var bias := Value.number(gene[1], NAN)
 			var response := Value.number(gene[2], NAN)
 			var mod := Value.number(gene[3], NAN)
-			if not is_finite(bias) or absf(bias) > 2.0 or not is_finite(response) or response < 0.25 or response > 3.0 or not is_finite(mod) or absf(mod) > 1.0 or (Value.integer(node) < FIRST_HIDDEN and mod != 0.0):
+			if not is_finite(bias) or absf(bias) > 2.0 or not is_finite(response) or response < 0.25 or response > 3.0 or not is_finite(mod) or absf(mod) > 1.0 or (_output_node(Value.integer(node)) and mod != 0.0):
 				return false
 		var edges: Dictionary = g["edges"] as Dictionary
 		if edges.size() > saved_budget:
@@ -1367,6 +1424,8 @@ func restore(data: Dictionary) -> bool:
 			if not _has_context(genome):
 				_seed_context(genome)
 			_seed_history(genome)
+			if not has_movement_edges(genome):
+				_seed_movement(genome)
 		for genome in archive:
 			genome["score"] = -1.0e20
 		for donor: Dictionary in character_archive.values():

@@ -47,6 +47,7 @@ func _run() -> void:
 	_check_corrupt_checkpoints()
 	_check_pending_recovery()
 	_check_polish()
+	_check_locomotion()
 	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
@@ -150,6 +151,13 @@ func _run() -> void:
 	check(arcade.agent.arcade_matches == 60, "curriculum counts results")
 	check(Arcade.com_parameters(-1.0, -9) == Vector2i(0, 0), "COM minimum bounds")
 	check(Arcade.com_parameters(2.0, 100) == Vector2i(2, 9), "COM maximum bounds")
+	var streak := 0
+	for i in Arcade.MAX_CONSECUTIVE_LOSSES - 1:
+		streak = Arcade.next_consecutive_losses(streak, false)
+		check(not Arcade.should_restart_run(streak), "defeats below anti-stuck limit continue current stage")
+	streak = Arcade.next_consecutive_losses(streak, false)
+	check(Arcade.should_restart_run(streak), "reaching consecutive defeat limit triggers new Arcade run")
+	check(Arcade.next_consecutive_losses(streak, true) == 0 and not Arcade.should_restart_run(0), "victory resets consecutive defeat streak")
 	if failures == 0:
 		print("NEAT smoke checks passed")
 	quit(0 if failures == 0 else 1)
@@ -1001,3 +1009,67 @@ func _check_polish() -> void:
 		if not Population._input_node(node):
 			expected.append(node)
 	check(pop._nodes(original_edges, false, true) == expected, "inference-only node ordering matches filtered original")
+
+
+func _check_locomotion() -> void:
+	var pop := Population.new(314)
+	check(Population.has_movement_edges(pop.current()), "fresh genomes seed append-only locomotion links")
+	var pruned_genome := {"edges": {
+		0: [8, Population.EXTRA_OUTPUT_BASE, 1.0, true],
+		1: [8, Population.EXTRA_OUTPUT_BASE + 2, 1.0, true]}}
+	pop._prune(pruned_genome)
+	check((pruned_genome["edges"] as Dictionary).size() == 2, "pruning preserves locomotion output links")
+	var walk_fwd := Opponent.locomotion_command(PackedFloat32Array([0.8, 0.7, 0.0, 0.0, 0.0]), 4)
+	check(walk_fwd.x == 1 and walk_fwd.y >= 10, "locomotion decodes sustained forward walk")
+	var crouch_guard := Opponent.locomotion_command(PackedFloat32Array([0.8, -0.7, 0.8, 0.0, 0.0]), 4)
+	check(crouch_guard.x == (2 | PadState.DOWN) and crouch_guard.y >= 12, "locomotion decodes diagonal crouch guard")
+	var full_duck := Opponent.locomotion_command(PackedFloat32Array([0.8, 0.0, 0.8, 0.0, 0.0]), 4)
+	check(full_duck.x == PadState.DOWN and full_duck.y >= 12, "locomotion holds bare DOWN long enough for full crouch")
+	var full_jump := Opponent.locomotion_command(PackedFloat32Array([0.8, 0.0, 0.0, 0.8, 0.0]), 4)
+	check(full_jump.x == PadState.UP and full_jump.y >= 11, "locomotion holds bare UP long enough to jump")
+	var fwd_jump := Opponent.locomotion_command(PackedFloat32Array([0.8, 0.7, 0.0, 0.8, 0.0]), 4)
+	check(fwd_jump.x == (1 | PadState.UP) and fwd_jump.y >= 11, "locomotion decodes forward jump")
+	var sidestep := Opponent.locomotion_command(PackedFloat32Array([0.8, 0.0, 0.0, 0.8, 0.9]), 4)
+	check(sidestep.x == PadState.UP and sidestep.y <= 5, "locomotion tap selector preserves quick sidestep")
+	var hop := Opponent.locomotion_command(PackedFloat32Array([0.8, 0.7, 0.0, 0.8, 0.9]), 4)
+	check(hop.x == (1 | PadState.UP) and hop.y >= 6 and hop.y <= 8, "locomotion tap selector decodes short forward hop")
+	check(Opponent.movement_phase_frames(3, 4) >= 12 and Opponent.movement_phase_frames(4, 4) >= 11 and Opponent.movement_phase_frames(25, 2) == 2, "base duck and jump actions sustain Tekken hold thresholds without altering dashes")
+
+	var agent := Opponent.new(true, 315, false)
+	var fight := FightState.new(FightTables.new(), RuleSet.original())
+	fight.round_state = RoundState.FIGHT
+	fight.fighter_distance = 1000
+	fight.fighters[1].screen_x = 100
+	fight.fighters[0].screen_x = 200
+	for fighter in fight.fighters:
+		fighter.health_max = 1000
+		fighter.health = 1000
+	# Neural duck (diagonal crouch guard: DOWN | LEFT when facing right).
+	agent.engine.current()["edges"] = {
+		0: [8, Population.EXTRA_OUTPUT_BASE, 4.0, true],
+		1: [8, Population.EXTRA_OUTPUT_BASE + 1, -4.0, true],
+		2: [8, Population.EXTRA_OUTPUT_BASE + 2, 4.0, true]}
+	agent.begin_match()
+	for i in 12:
+		check(agent.pad(fight) == (PadState.DOWN | PadState.LEFT), "neural controller holds crouch guard")
+	# Neural forward jump (UP | RIGHT when facing right).
+	agent.engine.current()["edges"] = {
+		0: [8, Population.EXTRA_OUTPUT_BASE, 4.0, true],
+		1: [8, Population.EXTRA_OUTPUT_BASE + 1, 4.0, true],
+		2: [8, Population.EXTRA_OUTPUT_BASE + 3, 4.0, true]}
+	agent.begin_match()
+	for i in 11:
+		check(agent.pad(fight) == (PadState.UP | PadState.RIGHT), "neural controller holds forward jump")
+	# Ducking under a nearby whiffed attack earns evasion credit without horizontal displacement.
+	agent.engine.current()["edges"] = {
+		0: [8, Population.EXTRA_OUTPUT_BASE, 4.0, true],
+		1: [8, Population.EXTRA_OUTPUT_BASE + 2, 4.0, true]}
+	agent.begin_match()
+	fight.fighters[0].attack = 1
+	fight.fighters[0].whiffed = 0
+	agent.pad(fight)
+	fight.fighters[1].state = StateBit.CROUCHING
+	fight.fighters[0].whiffed = 1
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._defense_events == 1, "ducking under a nearby whiffed attack earns evasion credit")

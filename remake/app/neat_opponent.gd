@@ -151,6 +151,7 @@ var _last_dealt := 0.0
 var _last_taken := 0.0
 var _last_dodge := -1000
 var _action := 0
+var _override_raw := -1
 var _last_hit := -1000
 var _last_guard := false
 var _active := false
@@ -274,6 +275,7 @@ func begin_match() -> void:
 	_trial_level = 0
 	_decision_left = 0
 	_action = 0
+	_override_raw = -1
 	_last_hit = -1000
 	_last_guard = false
 	_active = false
@@ -289,6 +291,7 @@ func _reset_policy() -> void:
 	_decision_left = 0
 	_phase = 0
 	_action = 0
+	_override_raw = -1
 	_last_word = 0
 	_prior_distance = -1
 	_repeat = 0
@@ -435,7 +438,7 @@ func pad(f: FightState) -> int:
 	_opponent_model.observe(_old_enemy_attack, _old_enemy_recovery, enemy.guard != 0, enemy.cur_slot, float(_old_dist) / 3500.0, _frame_delta, _enemy_attack_age, enemy_onset)
 	if _decision_left <= 0:
 		var phases := ACTIONS[_action] as Array
-		if _phase + 1 < phases.size():
+		if _override_raw < 0 and _phase + 1 < phases.size():
 			_phase += 1
 		else:
 			var delta := 0.0 if _prior_distance < 0 else clampf(float(_old_dist - _prior_distance) / 350.0, -1.0, 1.0)
@@ -505,28 +508,39 @@ func pad(f: FightState) -> int:
 			for i in range(1, ACTIONS.size()):
 				if outputs[i] > outputs[_action]:
 					_action = i
+			var base_phase := Population.phase_frames(genome, outputs[ACTIONS.size()])
+			_override_raw = -1
+			var move_cmd := locomotion_command(Population.movement_outputs(_memory), base_phase) if Population.has_movement_edges(genome) else Vector2i(-1, 0)
+			if move_cmd.x >= 0:
+				_override_raw = move_cmd.x
+				_action = locomotion_action_index(_override_raw)
 			# Combo archives are observational only: the policy chooses every attack.
 			if not training and _rng.randf() < lerpf(0.40, 0.02, difficulty):
+				_override_raw = -1
 				_action = _rng.randi_range(0, ACTIONS.size() - 1)
 			if _histogram.size() == ACTIONS.size():
 				_histogram[_action] += 1.0
 			_decisions += 1
 			if previous != _action:
 				_action_switches += 1
-			if (Value.integer((ACTIONS[_action] as Array)[0]) & PadState.FACE_BUTTONS) != 0:
+			var first_raw := _override_raw if _override_raw >= 0 else Value.integer((ACTIONS[_action] as Array)[0])
+			if (first_raw & PadState.FACE_BUTTONS) != 0:
 				_attack_decisions += 1
 			_repeat = _repeat + 1 if previous == _action else 0
 			_phase = 0
-			_phase_length = Population.phase_frames(genome, outputs[ACTIONS.size()])
+			_phase_length = move_cmd.y if _override_raw >= 0 else movement_phase_frames(_action, base_phase)
 			if not training:
-				_phase_length = clampi(roundi(float(_phase_length) * lerpf(2.0, 0.75, difficulty)), 2, 16)
+				if _override_raw >= 0:
+					_phase_length = move_cmd.y
+				else:
+					_phase_length = movement_phase_frames(_action, clampi(roundi(float(base_phase) * lerpf(2.0, 0.75, difficulty)), 2, 16))
 			_prior_distance = _old_dist
 			_last_dealt = 0.0
 			_last_taken = 0.0
 		_decision_left = _phase_length
 	_decision_left -= 1
 	var sequence := ACTIONS[_action] as Array
-	var raw := Value.integer(sequence[_phase])
+	var raw := _override_raw if _override_raw >= 0 else Value.integer(sequence[_phase])
 	var forward := PadState.RIGHT if self_f.screen_x < enemy.screen_x else PadState.LEFT
 	var back := PadState.LEFT if forward == PadState.RIGHT else PadState.RIGHT
 	_word = raw & ~3
@@ -539,6 +553,63 @@ func pad(f: FightState) -> int:
 		_word = release_held_buttons(_word, _last_word)
 	_last_word = _word
 	return _word
+
+## Tekken 3 requires sustained holds to walk smoothly, enter full crouch
+## (>= 11f on bare DOWN) or launch a full jump (>= 9f on bare UP); short
+## bare UP/DOWN presses only trigger sidesteps.
+static func movement_phase_frames(action_index: int, base_phase: int) -> int:
+	match action_index:
+		1, 2:
+			return maxi(base_phase, 10)
+		3:
+			return maxi(base_phase, 12)
+		4:
+			return maxi(base_phase, 11)
+		_:
+			return base_phase
+
+## Decode append-only locomotion outputs [gate, horizontal, duck, jump, tap]
+## into Vector2i(relative_raw_pad, hold_frames), or Vector2i(-1, 0) when inactive.
+static func locomotion_command(move_out: PackedFloat32Array, base_phase: int) -> Vector2i:
+	if move_out.size() < Population.EXTRA_OUTPUTS or move_out[0] <= 0.0:
+		return Vector2i(-1, 0)
+	var raw := 0
+	if move_out[1] > 0.25:
+		raw |= 1
+	elif move_out[1] < -0.25:
+		raw |= 2
+	var duck := move_out[2]
+	var jump := move_out[3]
+	if jump > 0.15 and jump > duck:
+		raw |= PadState.UP
+	elif duck > 0.15:
+		raw |= PadState.DOWN
+	if raw == 0:
+		return Vector2i(-1, 0)
+	var quick_tap := move_out[4] > 0.35
+	var hold := maxi(base_phase, 10)
+	if (raw & PadState.UP) != 0:
+		if (raw & 3) == 0 and quick_tap:
+			hold = clampi(base_phase, 3, 5)
+		elif (raw & 3) != 0 and quick_tap:
+			hold = clampi(base_phase, 6, 8)
+		else:
+			hold = maxi(base_phase, 11)
+	elif (raw & PadState.DOWN) != 0:
+		if (raw & 3) == 0 and quick_tap:
+			hold = clampi(base_phase, 3, 5)
+		else:
+			hold = maxi(base_phase, 12)
+	return Vector2i(raw, hold)
+
+static func locomotion_action_index(raw: int) -> int:
+	if (raw & PadState.UP) != 0:
+		return 4
+	if (raw & PadState.DOWN) != 0:
+		return 3
+	if (raw & 2) != 0:
+		return 2
+	return 1
 
 ## If a different button is pressed, retain its edge and release only overlapping
 ## held face bits. Directions and other physical buttons remain intact.
@@ -657,8 +728,11 @@ func observe(f: FightState) -> void:
 		_last_block_frame = frames
 		_last_defensive_opening = frames
 	_last_guard = guarding
-	# A nearby attack that actually whiffs while we move and take no damage.
-	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and (_word & PadState.DIRECTIONS) != 0 and absi(f.fighter_distance - _old_dist) >= 8 and frames - _last_dodge > 30:
+	# A nearby attack that actually whiffs while we move, duck or jump without taking damage.
+	var evaded := ((_word & PadState.DIRECTIONS) != 0 and absi(f.fighter_distance - _old_dist) >= 8) \
+		or ((me.state & StateBit.CROUCHING) != 0 and (_word & PadState.DOWN) != 0) \
+		or (me.in_air != 0 and me.in_reaction == 0)
+	if _old_enemy_attack and not _old_enemy_whiff and enemy.whiffed != 0 and taken == 0.0 and _old_dist < 1800 and evaded and frames - _last_dodge > 30:
 		var credit := minf(0.35, maxf(0.0, 8.0 - _defense_credit))
 		_defense_credit += credit
 		score += credit

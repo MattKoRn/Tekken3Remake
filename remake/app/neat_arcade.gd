@@ -7,7 +7,11 @@ const Loot = preload("res://app/neat_loot.gd")
 var loot: Loot
 const SELECT_FRAMES := 5 * 60
 const ROULETTE_INTERVAL := 6
+const MAX_CONSECUTIVE_LOSSES := 5
 var agent: Opponent
+var consecutive_losses := 0
+var run_resets := 0
+var _abandon_run := false
 var rng := RandomNumberGenerator.new()
 var _pulse_frame := 0
 var _selection := -1
@@ -83,6 +87,12 @@ static func watchdog_next(steps: int, completed: bool, paused: bool) -> int:
 	if completed:
 		return 0
 	return steps if paused else mini(WATCHDOG_STOP_STEPS, steps + 1)
+
+static func next_consecutive_losses(current: int, won: bool) -> int:
+	return 0 if won else mini(MAX_CONSECUTIVE_LOSSES, current + 1)
+
+static func should_restart_run(losses: int) -> bool:
+	return losses >= MAX_CONSECUTIVE_LOSSES
 
 func watchdog_stalled() -> bool:
 	return watchdog_steps >= WATCHDOG_STOP_STEPS or watchdog_phase_blocked
@@ -200,6 +210,10 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 		GameFlow.State.MENU:
 			_live = false
 			_reset_selection()
+			if _abandon_run:
+				run_resets += 1
+			consecutive_losses = 0
+			_abandon_run = false
 			if g.sub == 1:
 				for i in g.menu.entries.size():
 					if g.menu.entries[i].entry.mode == GameMode.ARCADE:
@@ -269,10 +283,15 @@ func pads(g: GameFlow, physical: PackedInt32Array) -> PackedInt32Array:
 						if physical[0] & PadState.START:
 							word = PadState.START
 					MatchFlow.Sub.CONTINUE_START, MatchFlow.Sub.CONTINUE:
-						# The original Continue path returns to character select when
-						# character_change is set, retaining the current ladder stage.
-						g.region.character_change = 1
-						word = _pulse(PadState.START)
+						if _abandon_run:
+							# Decline continue after repeated defeats to reach Game Over
+							# and start a fresh Arcade run from stage 1.
+							word = _pulse(PadState.CROSS)
+						else:
+							# The original Continue path returns to character select when
+							# character_change is set, retaining the current ladder stage.
+							g.region.character_change = 1
+							word = _pulse(PadState.START)
 					MatchFlow.Sub.OGRE:
 						word = _pulse(PadState.START)
 	# Use the standard physical pad mapping; the automated session has its own fresh card.
@@ -298,6 +317,11 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 				var enemy := g.fight.fighters[1]
 				loot.observe_combat(health_fraction(player.health, player.health_max), health_fraction(enemy.health, enemy.health_max))
 			completed = agent.finish(g.fight)
+			if completed:
+				consecutive_losses = next_consecutive_losses(consecutive_losses, won)
+				if should_restart_run(consecutive_losses):
+					_abandon_run = true
+					Log.info("NEAT Arcade: anti-stuck triggered after %d consecutive defeats on stage %d; starting a new Arcade run" % [consecutive_losses, g.region.fight_index + 1])
 			if completed and (agent.persistent or (loot.path.is_empty() and not loot.save_error)):
 				loot.record_result(won, maxf(1.0, float(active_match_steps) / 60.0))
 			_live = false
@@ -334,4 +358,4 @@ func after_step(g: GameFlow, _prior_sub: int, _prior_state: int) -> void:
 		_apply_com(g)
 
 func status() -> String:
-	return agent.status() + " | group %d level %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + " | cost %.0f%%" % (loot.economy_factor() * 100.0) + " | reforge %d | pity %d/%d | loss %d | assist %+.2f" % [loot.reforged, loot.dry_wins, loot.pity_target(), loot.loss_streak, loot.combat_assist()] + (" | HEALTH CHECK" if health_warned else "") + (" | WATCHDOG " + watchdog_diagnostic if watchdog_warned else "") + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")
+	return agent.status() + " | group %d level %d | defeats %d/%d | resets %d | loot %s | mats %d | auto craft %d | fusion %d | win %.0f%%" % [_group, _level, consecutive_losses, MAX_CONSECUTIVE_LOSSES, run_resets, Loot.format_power(Loot.mean_power(loot.gear)), loot.materials, loot.auto_crafted, loot.fused, loot.recent_win_rate * 100.0] + " | build " + loot.strategy_name() + " | boss %.0f%% (%d)" % [loot.boss_win_rate * 100.0, loot.boss_matches] + " | cost %.0f%%" % (loot.economy_factor() * 100.0) + " | reforge %d | pity %d/%d | loss %d | assist %+.2f" % [loot.reforged, loot.dry_wins, loot.pity_target(), loot.loss_streak, loot.combat_assist()] + (" | HEALTH CHECK" if health_warned else "") + (" | WATCHDOG " + watchdog_diagnostic if watchdog_warned else "") + (" | " + loot.reward_summary if not loot.reward_summary.is_empty() else "")
