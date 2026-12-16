@@ -112,7 +112,7 @@ Mythic equipment can be automatically reforged: add one useful missing affix
 Costs are 18 + 3 per rarity index before the economy discount. At most one
 reforge per automation transaction, sharing the craft quota and fusion reserve. Live drops
 favor the weaker of two randomly sampled slots with 25–60% probability, based
-on the gap between mean and weakest power; both live and offline
+on the gap between mean and weakest power;
 live normal drop bases are anchored to the selected slot, with at most +0.50
 log-power of catch-up from the build mean, and a level/stage power floor plus a
 small stage bonus. Live drought adds up to +0.12 inside the catch-up cap.
