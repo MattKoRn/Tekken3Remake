@@ -254,6 +254,19 @@ func _run() -> void:
 		check(fusion_bonus.fusion_mask(127, 3) == 127, "full base pool cannot gain an ineligible signature")
 		var legendary_mask := fusion_bonus.fusion_mask(127, 4)
 		check((legendary_mask & 127) == 127 and (legendary_mask & ~127) != 0, "legendary promotion preserves base affixes and adds signature")
+	var fusion_preview := Loot.new(9901)
+	fusion_preview.quiet = true
+	fusion_preview.gear_rarity[0] = 3
+	fusion_preview.gear_bonus[0] = 127
+	fusion_preview.add_materials(200)
+	var fusion_base := Loot.profile(fusion_preview.gear, fusion_preview.gear_affix, fusion_preview.gear_bonus, fusion_preview.gear_set)
+	var promotion_power := Loot.log10(Loot.RARITY_FACTORS[4] / Loot.RARITY_FACTORS[3])
+	var power_only := fusion_preview.item_score(0, promotion_power, fusion_preview.gear_affix[0], 4, 127, -1, fusion_base)
+	var fusion_rng := fusion_preview.rng.state
+	check(fusion_preview.fusion_preview_gain(0, promotion_power, 4, fusion_base) > power_only, "fusion preview values new signature eligibility")
+	check(fusion_preview.best_fusion_slot() >= 0 and fusion_preview.rng.state == fusion_rng and fusion_preview.materials == 200 and fusion_preview.gear_bonus[0] == 127, "fusion selection is non-mutating and RNG-free")
+	fusion_preview.save_error = true
+	check(fusion_preview.best_fusion_slot() == -1, "failed save disables fusion selection")
 	var craft_guard := Loot.new(9033)
 	craft_guard.quiet = true
 	craft_guard.add_materials(100)
@@ -427,6 +440,8 @@ func _run() -> void:
 	check(Value.integer(report_merge.pending["slot"], -1) == 1 and Value.integer(report_merge.pending["best_tier"], -1) == 4, "equal-power report prefers rarer drop")
 	report_merge.merge_report({"wins": 1, "losses": 0, "materials_earned": 1, "materials_spent": 0, "slot": 2, "best": 1.9, "best_tier": 6})
 	check(Value.integer(report_merge.pending["slot"], -1) == 1 and Value.flag(report_merge.pending.get("materials_partial", false)) and Value.flag(report_merge.pending.get("offline_sim_partial", false)), "stronger power wins and partial flags stay sticky")
+	report_merge.merge_report({"wins": 2, "losses": 1, "elite_wins": 1, "elite_losses": 0, "world_wins": 0, "world_losses": 1})
+	check(Loot.has_boss_breakdown(report_merge.pending) and Value.flag(report_merge.pending.get("boss_breakdown_partial", false)) and Value.integer(report_merge.pending["elite_wins"], -1) == 1, "legacy report keeps known boss counts marked partial")
 	var report_copy := Loot.new(9402)
 	check(report_copy._restore(report_merge._snapshot()) and report_copy.pending == report_merge.pending, "merged report metadata survives restore")
 	var first := carry.offline_schedule(240, 1.0, 480)

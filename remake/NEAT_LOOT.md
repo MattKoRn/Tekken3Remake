@@ -117,7 +117,9 @@ one tier, retaining all its affixes and set and adding a bonus roll and power.
 If the roll adds no new affix, fusion picks one missing eligible affix at random
 unless the promoted item's entire affix pool is already unlocked.
 Divine remains the top rarity but power has no designed tier ceiling. Fusion
-gets first priority when affordable. Between promotions, the budget compares
+gets first priority when affordable. Selection estimates the average gain of
+one missing eligible affix in addition to the power increase, without rolling
+RNG; actual promotions may grant multiple affixes. Between promotions, the budget compares
 craft and reforge combat gain per material, allows at most two automatic spends,
 and reserves once the bank reaches 65–85% of the cheapest representable fusion
 (75% before 20 live samples). Scarce income starts saving earlier; healthy income
@@ -189,7 +191,9 @@ fight duration. Class counts are sampled conditional on simulated wins/losses,
 so the scheduler remains efficient without inventing additional encounters.
 Separate class/slot/rarity groups preserve reward floors and salvage totals.
 Lifetime elite/world victories and report wins/losses are persisted; legacy
-boss totals remain intact and are not retroactively classified.
+boss totals remain intact and are not retroactively classified. Merged reports
+with missing historical class counts label the displayed elite/world totals
+as known counts rather than complete totals.
 Crossing a twenty-win upgrade-drought boundary without drops guarantees one
 ordinary drop. Zero wins give no new item or automated spending. The offline
 pity drought carries across claims. Reports include simulated losses, total

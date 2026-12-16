@@ -319,7 +319,7 @@ func _draw_equipment() -> void:
 				budget = "SAVE " + str(maxi(0, reserve - loot.materials))
 			else:
 				budget = "RESERVE %d%%" % roundi(loot.reserve_fraction() * 100.0)
-		_label(budget, 182, 392, 162, 13, 10, MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
+		_label("SAVE ERROR" if loot.save_error else budget, 182, 392, 162, 13, 10, GOLD if loot.save_error else MUTED, HORIZONTAL_ALIGNMENT_RIGHT)
 	else:
 		_label("Temporary gear for the current opponent", 24, 379, 320, 23, 11, MUTED, HORIZONTAL_ALIGNMENT_CENTER)
 	var craft_label := "OPPONENT GEAR"
@@ -411,8 +411,9 @@ func _draw_report() -> void:
 		_pair("SPENT", _report_count(d, "materials_spent"), 333, 188, 156)
 	else:
 		_label("Gross material totals incomplete", 24, 333, 320, 17, 10, MUTED)
-	if d.has("elite_wins") and d.has("world_wins"):
-		_section("ELITE W/L " + _report_count(d, "elite_wins") + "/" + _report_count(d, "elite_losses") + " | WORLD W/L " + _report_count(d, "world_wins") + "/" + _report_count(d, "world_losses"), 354)
+	if Loot.has_boss_breakdown(d):
+		var prefix := "KNOWN " if Value.flag(d.get("boss_breakdown_partial", false)) else ""
+		_section(prefix + "ELITE W/L " + _report_count(d, "elite_wins") + "/" + _report_count(d, "elite_losses") + " | WORLD W/L " + _report_count(d, "world_wins") + "/" + _report_count(d, "world_losses"), 354)
 	else:
 		_section("BEST DROP FOUND", 354)
 	var slot := Value.integer(d.get("slot", -1), -1)

@@ -960,8 +960,24 @@ func best_craft_slot() -> int:
 			best_value = value
 	return best
 
+## Score the power gain plus a conservative one-new-affix estimate.
+## The actual roll can add several bits. Average the possible single-bit
+## gains without consuming RNG or pretending to know the next random roll.
+func fusion_preview_gain(slot: int, power: float, tier: int, baseline: PackedFloat64Array) -> float:
+	var existing := gear_bonus[slot]
+	var total := 0.0
+	var count := 0
+	for bit in affix_pool_size(tier):
+		if (existing & (1 << bit)) != 0:
+			continue
+		total += item_score(slot, power, gear_affix[slot], tier, existing | (1 << bit), gear_set[slot], baseline)
+		count += 1
+	if count == 0:
+		return item_score(slot, power, gear_affix[slot], tier, existing, gear_set[slot], baseline)
+	return total / float(count)
+
 func best_fusion_slot() -> int:
-	if materials < ceili(36.0 * economy_factor()) or gear_rarity.count(6) == SLOTS.size():
+	if save_error or materials < ceili(36.0 * economy_factor()) or gear_rarity.count(6) == SLOTS.size():
 		return -1
 	var best := -1
 	var best_value := 0.0
@@ -974,8 +990,7 @@ func best_fusion_slot() -> int:
 		var power := gear[slot] + log10(RARITY_FACTORS[tier] / RARITY_FACTORS[tier - 1])
 		if not is_finite(power) or power <= gear[slot]:
 			continue
-		var value := item_score(slot, power, gear_affix[slot], tier,
-			gear_bonus[slot], gear_set[slot], baseline) * slot_weight(slot, average) / float(fusion_cost(slot))
+		var value := fusion_preview_gain(slot, power, tier, baseline) * slot_weight(slot, average) / float(fusion_cost(slot))
 		if best < 0 or value > best_value + 0.00000001 or (absf(value - best_value) <= 0.00000001 and slot_is_weaker(slot, best)):
 			best = slot
 			best_value = value
@@ -1660,6 +1675,9 @@ func offline(seconds: int) -> Dictionary:
 		"rare_drops": rare_drops, "best_tier": best_tier, "materials_earned": materials_earned,
 		"materials_spent": bank_before_auto - materials, "win_carry": offline_win_carry}
 
+static func has_boss_breakdown(report: Dictionary) -> bool:
+	return report.has("elite_wins") and report.has("elite_losses") and report.has("world_wins") and report.has("world_losses")
+
 func merge_report(report: Dictionary) -> void:
 	if pending.is_empty():
 		# A short restart may advance fractional fight time or pay cooldown
@@ -1676,6 +1694,8 @@ func merge_report(report: Dictionary) -> void:
 		pending["materials_partial"] = true
 	if not pending.has("losses") or not report.has("losses") or Value.flag(report.get("offline_sim_partial", false)):
 		pending["offline_sim_partial"] = true
+	if not has_boss_breakdown(pending) or not has_boss_breakdown(report) or Value.flag(report.get("boss_breakdown_partial", false)):
+		pending["boss_breakdown_partial"] = true
 	for key: String in ["seconds", "wins", "losses", "penalty_seconds", "penalty_paid", "drops", "upgrades", "discarded", "materials", "rare_drops", "boss_drops", "elite_wins", "elite_losses", "world_wins", "world_losses", "pity_rewards", "crafts", "fusions", "reforges", "materials_earned", "materials_spent"]:
 		var old_value := Value.integer(pending.get(key, 0), 0)
 		var new_value := Value.integer(report.get(key, 0), 0)
