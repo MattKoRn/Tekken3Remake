@@ -4,6 +4,7 @@ const Population = preload("res://core/ai/neat_population.gd")
 const Value = preload("res://core/ai/neat_value.gd")
 const Trial = preload("res://core/ai/neat_trial.gd")
 const FighterContext = preload("res://core/ai/neat_fighter_context.gd")
+const OpponentModel = preload("res://core/ai/neat_opponent_model.gd")
 const Arcade = preload("res://app/neat_arcade.gd")
 const Opponent = preload("res://app/neat_opponent.gd")
 const RealtimeClock = preload("res://app/neat_realtime_clock.gd")
@@ -36,6 +37,7 @@ func _initialize() -> void:
 	_check_advanced_neat()
 	_check_revision_five()
 	_check_revision_six()
+	_check_revision_seven()
 	var a := Population.new(12345)
 	var b := Population.new(12345)
 	var input := PackedFloat32Array()
@@ -498,3 +500,118 @@ func _check_revision_six() -> void:
 	var bad_edge: Array = bad_edges.values()[0]
 	bad_edge[4] = 1.0
 	check(not restored.restore(malformed), "invalid per-edge plasticity rejected")
+
+func _check_revision_seven() -> void:
+	var p := Population.new(700)
+	check(Population.EXTENDED_FEATURE_COUNT == 252 and p.edge_budget == 384, "append-only predictive ABI and initial budget")
+	var model := OpponentModel.new()
+	var untouched := OpponentModel.new()
+	for i in 60:
+		model.observe(false, false, false, 0, 0.2, 0.3, 30)
+		model.observe(true, false, false, 1, 0.2, 0.3, 0)
+		model.observe(false, true, false, 1, 0.2, 0.3, 10)
+		model.observe(true, false, false, 2, 0.2, 0.3, 0)
+	model.observe(false, false, false, 2, 0.2, 0.3, 30)
+	var prediction := model.features()
+	check(prediction[0] > 0.5 and prediction[5] > 0.8 and prediction[3] > 0.0, "predictor learns attack onset, motion and follow-up buckets")
+	check(untouched.features()[0] == 0.0, "opponent model is controller local")
+	model.break_sequence()
+	model.observe(false, false, false, 0, 0.2, 0.3, 30)
+	check(model.features()[0] > 0.5, "learned tendencies survive round boundaries")
+	model.reset()
+	check(model.features()[0] == 0.0, "opponent model resets between matches")
+	var features := PackedFloat32Array()
+	features.resize(Population.EXTENDED_FEATURE_COUNT)
+	features[Population.FEATURE_COUNT] = 1.0
+	var predictive := {"edges": {0: [Population.PREDICTION_BASE, Population.INPUTS, 1.0, true]}}
+	check(p.evaluate(predictive, features)[0] > 0.7, "prediction can drive an evolved edge")
+	check(p.evaluate(predictive, features.slice(0, Population.FEATURE_COUNT))[0] == 0.0, "240-channel inference remains supported")
+	var hidden := Population.FIRST_HIDDEN
+	p.ranks[hidden] = 0.5
+	var memory: Dictionary = {}
+	var modular := {"edges": {0: [8, hidden, 1.0, true], 1: [hidden, Population.INPUTS, 1.0, true]},
+		"score": 0.0, "module_mix": 0.8, "node_genes": {hidden: [0, 0.0, 1.0, 0.0, 0.95, 0, 0.8]}}
+	features[8] = 1.0
+	for i in 40:
+		p.evaluate(modular, features, memory)
+	var carry: Dictionary = memory["long_memory"]
+	features[8] = 0.0
+	check(p.evaluate(modular, features, {"long_memory": carry})[0] > 0.1, "slow neuron memory survives recurrent reset")
+	check(p.evaluate(modular, features)[0] == 0.0, "slow memory isolated between controllers")
+	var grouped := {"edges": {0: [8, hidden, 1.0, true]}, "score": 0.0, "module_mix": 1.0, "node_genes": {hidden: [0, 0.0, 1.0, 0.0, 0.0, 0, 0.0]}}
+	features[8] = 1.0
+	memory.clear()
+	p.evaluate(grouped, features, memory)
+	check(p.evaluate(grouped, features, memory)[0] > 0.5, "hidden module informs movement output")
+	var attentive := {"edges": {0: [2, Population.INPUTS, 1.0, true]}, "node_genes": {Population.INPUTS: [0, 0.0, 1.0, 0.0, 0.0, -1, 1.0]}}
+	features[2] = 1.0
+	check(p.evaluate(attentive, features)[0] > tanh(1.0), "attention changes sensory influence")
+	var parent := p.current().duplicate(true)
+	parent["mutation_rate"] = 1.8
+	parent["growth_rate"] = 0.6
+	parent["weight_sigma"] = 1.3
+	var child := p._cross(parent, parent)
+	check(is_equal_approx(Value.number(child["growth_rate"]), 0.6) and is_equal_approx(Value.number(child["mutation_rate"]), 1.8), "adaptive mutation genes inherited")
+	var ranked: Array[Dictionary] = [
+		{"selection_metrics": PackedFloat32Array([1, 0, 1, 0, 1, 1])},
+		{"selection_metrics": PackedFloat32Array([0, 1, 0, 1, 1, 1])},
+		{"selection_metrics": PackedFloat32Array([0, 0, 0, 0, 0, 0])}]
+	check(Trial.pareto_fronts(ranked) == PackedInt32Array([0, 0, 1]), "distinct nondominated specialists survive ranking")
+	p.generation = 3
+	p.matchup_reference = {1: [24, 0.0], 2: [24, 0.8]}
+	check(p.scheduled_pair(0) == Vector2i(0, 1), "frozen curriculum prioritizes hard matchup")
+	p.matchup_stats = {2: [24, 0.0]}
+	check(p.scheduled_pair(0) == Vector2i(0, 1), "live observations cannot change the generation schedule")
+	p.edge_budget = 448
+	var restored := Population.new(701)
+	check(restored.restore(p.snapshot()) and restored.snapshot() == p.snapshot(), "expanded budget and curriculum persist")
+	var invalid := p.snapshot().duplicate(true)
+	invalid["edge_budget"] = Population.MAX_EDGES + 1
+	check(not restored.restore(invalid), "invalid budget rejected")
+	var old := Population.new(702)
+	for genome in old.population:
+		var edges: Dictionary = genome["edges"]
+		for key: Variant in edges.keys():
+			var edge: Array = edges[key]
+			if Value.integer(edge[0]) >= Population.PREDICTION_BASE:
+				edges.erase(key)
+	for i in Population.PREDICTION_INPUTS:
+		old.ranks.erase(Population.PREDICTION_BASE + i)
+	old.generation = 17
+	old.cursor = 2
+	old.champion = old.current().duplicate(true)
+	old.champion_score = 42.0
+	var report := {"score": 10.0, "character": 0, "group": 0, "level": 0, "descriptor": PackedFloat32Array(), "objectives": PackedFloat32Array([0.2, 0.3, 0.4]), "combos": [], "outcome": 0.5}
+	var behavior := PackedFloat32Array()
+	behavior.resize(Trial.ACTIONS)
+	report["descriptor"] = behavior
+	check(old.record_trial(report), "legacy partial trial fixture")
+	var legacy := old.snapshot().duplicate(true)
+	legacy["revision"] = 6
+	for key: String in ["edge_budget", "matchup_stats", "matchup_reference", "rival_stats", "rival_reference"]:
+		legacy.erase(key)
+	check(restored.restore(legacy), "revision six imported")
+	check(restored.generation == 17 and restored.cursor == 2 and restored.pending_trials == old.pending_trials and restored.champion == old.champion and restored.population == old.population and restored.rng.state == old.rng.state, "revision six generation, trials, RNG, weights and champion preserved")
+	_check_revision_seven_file(legacy)
+
+func _check_revision_seven_file(legacy: Dictionary) -> void:
+	var directory := OS.get_user_data_dir().path_join("neat_rev7_test_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	check(DirAccess.make_dir_recursive_absolute(directory) == OK, "revision seven fixture directory")
+	var old_path := directory.path_join(Opponent.SAVE_NAME)
+	var file := FileAccess.open(old_path, FileAccess.WRITE)
+	if file == null:
+		check(false, "legacy checkpoint fixture")
+		return
+	file.store_var({"version": 2, "engine": legacy}, false)
+	file.close()
+	var before := FileAccess.get_file_as_bytes(old_path)
+	var agent := Opponent.new(true, 123, false)
+	agent.save_path = directory.path_join(Opponent.ACTIVE_SAVE_NAME)
+	agent.persistent = true
+	agent._load()
+	check(agent.persistent and agent.engine.generation == 17, "legacy brain loaded read-only")
+	agent._save()
+	check(FileAccess.file_exists(agent.save_path) and FileAccess.get_file_as_bytes(old_path) == before, "new checkpoint saves without changing original bytes")
+	DirAccess.remove_absolute(agent.save_path)
+	DirAccess.remove_absolute(old_path)
+	DirAccess.remove_absolute(directory)

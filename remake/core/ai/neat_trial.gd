@@ -77,7 +77,11 @@ static func report_valid(raw: Variant) -> bool:
 		return false
 	if not descriptor_valid(r.get("descriptor")) or not vector_valid(r.get("objectives"), OBJECTIVES):
 		return false
+	if r.has("opponent") and (not r["opponent"] is int or Value.integer(r["opponent"]) < 0 or Value.integer(r["opponent"]) >= 64):
+		return false
 	if r.has("peer") and not r["peer"] is bool:
+		return false
+	if r.has("peer_style") and (not Value.flag(r.get("peer", false)) or not r["peer_style"] is int or Value.integer(r["peer_style"]) < 0 or Value.integer(r["peer_style"]) >= 64):
 		return false
 	if r.has("peer_elo"):
 		var peer_elo := Value.number(r["peer_elo"], NAN)
@@ -162,3 +166,58 @@ static func remember_combo(bank: Array, candidate: Dictionary) -> void:
 	bank.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Value.number(a["damage"]) > Value.number(b["damage"]))
 	if bank.size() > COMBO_LIMIT:
 		bank.pop_back()
+
+## Matchup outcome history is bounded, and only the frozen copy schedules trials.
+static func matchups_valid(raw: Variant, limit: int = ROSTER_SIZE * ROSTER_SIZE) -> bool:
+	if not raw is Dictionary:
+		return false
+	var data: Dictionary = raw
+	if data.size() > limit:
+		return false
+	for key: Variant in data:
+		if not key is int or Value.integer(key) < 0 or Value.integer(key) >= limit or not data[key] is Array:
+			return false
+		var entry: Array = data[key]
+		if entry.size() != 2 or not entry[0] is int or Value.integer(entry[0]) < 1 or Value.integer(entry[0]) > 200:
+			return false
+		var rate := Value.number(entry[1], NAN)
+		if not is_finite(rate) or rate < 0.0 or rate > 1.0:
+			return false
+	return true
+
+static func dominates(a: PackedFloat32Array, b: PackedFloat32Array) -> bool:
+	var strict := false
+	for i in a.size():
+		if a[i] < b[i]:
+			return false
+		if a[i] > b[i]:
+			strict = true
+	return strict
+
+## Exact nondominated sorting. Old partially evaluated generations may lack
+## metrics; fall back to scalar selection until all comparable reports exist.
+static func pareto_fronts(genomes: Array[Dictionary]) -> PackedInt32Array:
+	var result := PackedInt32Array()
+	result.resize(genomes.size())
+	for genome in genomes:
+		if not vector_valid(genome.get("selection_metrics"), 6):
+			return result
+	var remaining: Array[int] = []
+	for i in genomes.size():
+		remaining.append(i)
+	var rank := 0
+	while not remaining.is_empty():
+		var front: Array[int] = []
+		for i in remaining:
+			var dominated := false
+			for j in remaining:
+				if i != j and dominates(genomes[j]["selection_metrics"], genomes[i]["selection_metrics"]):
+					dominated = true
+					break
+			if not dominated:
+				front.append(i)
+		for i in front:
+			result[i] = rank
+			remaining.erase(i)
+		rank += 1
+	return result

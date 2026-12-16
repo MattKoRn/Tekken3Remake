@@ -27,7 +27,7 @@ Old installer-generated shortcuts for this installation are removed. Original ga
 Do not move or delete the installation folder without rerunning setup. No administrator
 access is requested by the scripts themselves; package installers may prompt for elevation.
 Keep your converted game assets private. Do not run multiple NEAT instances concurrently:
-they share the same checkpoint. Running Setup.bat again refreshes shortcuts without extracting the ROM or importing unchanged project inputs. The conversion manifest and required core files are checked; no ROM, Python or FFmpeg is needed again for valid converted data. Import cache metadata is checked against project inputs and the selected Godot executable; missing, changed or outdated inputs trigger a new import. The first run after an update may need a smoke test; subsequent unchanged runs reuse its successful result. The asset checks are not a byte-by-byte integrity audit. To intentionally replace the ROM conversion use `Setup.bat -ForceConvert`; to rebuild the editor import use `Setup.bat -ForceImport`; to refresh shortcuts without launching the game use `Setup.bat -NoLaunch`. It does not automatically download updates; pull master or extract a new source copy first.
+they share the same active checkpoint. Running Setup.bat again refreshes shortcuts without extracting the ROM or importing unchanged project inputs. The conversion manifest and required core files are checked; no ROM, Python or FFmpeg is needed again for valid converted data. Import cache metadata is checked against project inputs and the selected Godot executable; missing, changed or outdated inputs trigger a new import. The first run after an update may need a smoke test; subsequent unchanged runs reuse its successful result. The asset checks are not a byte-by-byte integrity audit. To intentionally replace the ROM conversion use `Setup.bat -ForceConvert`; to rebuild the editor import use `Setup.bat -ForceImport`; to refresh shortcuts without launching the game use `Setup.bat -NoLaunch`. It does not automatically download updates; pull master or extract a new source copy first.
 
 ## Setup troubleshooting
 
@@ -167,8 +167,8 @@ initial genome is used instead. This does not guarantee a strong or balanced opp
 
 ## Persistent memory
 
-A versioned, object-free Godot binary checkpoint `Documents/Tekken3/neat_population_v2.dat`
-contains population, innovations, topology ranks, champion, generation, cursor, RNG and
+Before revision 7, the versioned, object-free Godot binary checkpoint `Documents/Tekken3/neat_population_v2.dat`
+contained population, innovations, topology ranks, champion, generation, cursor, RNG and
 adaptive difficulty. Its backup and temporary write file are in the same folder. Setup passes
 the Windows known Documents path (including redirected Documents); direct launches use the OS
 Documents directory. Parallel VS job snapshots and results are also stored there.
@@ -177,8 +177,7 @@ On first persistent launch, legacy checkpoints (both v1 and v2, primary and back
 from the old Godot user data directory if no corresponding Documents checkpoint exists.
 Existing Documents saves are never overwritten by migration. Originals are retained for safety;
 a migration marker prevents old saves from being resurrected after an intentional reset.
-Version 1 is archived only and is not compatible with version 2. To reset, close all NEAT modes
-and move the Documents v2 primary and backup away, leaving the migration marker.
+Version 1 is archived only and is not compatible with version 2. Do not remove any checkpoint during an upgrade. Revision 7 reads the old checkpoint without replacing it; see the revision-7 section below.
 A closed or reset unfinished match is evaluated again from its beginning.
 
 ## Validation
@@ -216,3 +215,73 @@ The persistent 4×4×4 MAP-Elites archive retains the best observed fitness in a
 Headless VS schedules 21 VS character IDs (0–20; excludes Tekken Force-only enemies), rotates controlled sides and enables Mokujin's available style pool. Every genome receives the same three ordered character pairs per generation. All 420 ordered non-mirror pairs appear in 140 generations, with the checkpoint seed determining the starting offset; the next cycle reverses sides. This is population-wide coverage, not 420 matches per individual. Arcade roulette is unchanged. Revision 5 saves retain the frozen champion and inherited weights; training genomes are reevaluated with the new reward trait. The 240-input/31-output ABI and setup shortcuts remain unchanged.
 
 Added smoke checks cover signed reward plasticity, isolation, modulation, tempo, Elo, MAP checkpoint persistence, schedule coverage and invalid learning rates. Actual match simulation and learning effectiveness require Godot and converted assets.
+
+## Revision 7: predictive, modular and self-adapting evolution
+
+Revision 7 adds twelve causal opponent-model channels after the original 240, for 252
+controller inputs and the unchanged 31 outputs. Existing 32/42/220/232/240-input
+networks remain valid, and the previous input IDs and meanings do not change.
+Each controller estimates next-frame attack-onset tendency, recovery and guarding,
+signed closing motion, and eight hashed next-attack-slot transition tendencies from
+observed state, distance and attack age. The estimates are bounded heuristics, not
+calibrated probabilities or access to future commands. The model survives rounds
+but breaks its transition sequence at round boundaries; it resets for each match.
+
+Training offspring can acquire new predictive links, three independently inherited
+mutation multipliers (0.25–3x), and optional seven-field neuron genes. The new neuron
+fields encode slow retention (0–0.995), hidden module membership (-1 or one of five
+groups), and signed attention (-1 to +1). Modules aggregate previous hidden
+activations and send bounded learned signals to movement, defense, attacks,
+combination-action and tactical/tempo outputs; this is a modular recurrent graph,
+not five independently trained policies. Attention scales sensory edges using
+current observations and previous module activations. Slow traces survive round
+boundaries and reset per match. All of these features default to the old behavior
+for legacy policies. Existing recurrent activation and temporary plasticity
+continue to be controller-local; inherited weights do not change during inference.
+
+Competitive VS retains its three-trial budget and generation-frozen peers. It
+alternates historical champions with MAP-Elites behavioral rivals, periodically
+selects a high-rated exemplar, and prefers empirically difficult measured niches
+when sufficient data exists. Bounded matchup and rival-niche win histories are
+saved, with frozen references used by workers. Every fourth generation's CPU trial
+may revisit a weak observed non-mirror matchup; the other trials use the original
+rotating schedule. The baseline full-roster schedule remains available, but the
+targeted substitutions mean exact 420-pair coverage per 140 generations is no
+longer guaranteed. Arcade roulette is unchanged. This curriculum does not create
+custom mid-fight save states or guarantee balanced cross-mode comparisons.
+
+Selection uses nondominated fronts across damage, defense, punishment, successful
+combo frequency, worst-trial outcome (robustness proxy), and win rate. Species
+parent pools, crossover priority and reproductive weights use front rank, with
+scalar score as a secondary signal. The scalar champion is still retained; older
+incomplete generations lacking the new metrics fall back to scalar selection.
+The connection budget starts at 384 and can grow by 64, up to 768, at four-generation
+intervals when the best score improves and the best graph uses at least 85% of
+capacity. Expansion is not guaranteed. Soft offspring compaction and a bounded
+complexity cost discourage unnecessary connections; the enlarged cap can increase
+simulation CPU/memory costs and checkpoint size.
+
+### Brain preservation and Windows setup
+
+The active revision-7 checkpoint is **Documents/Tekken3/neat_population_v7.dat**
+(still schema 2 internally). On the first compatible launch the old v2 primary,
+backup or pending file is read without modifying it, then future completed-match
+saves use the new filename. Revision-6 populations resume with their generation,
+cursor, partial reports, RNG, historical markings, weights, champions and archives
+intact. New genes are introduced through ordinary breeding, not forced migration.
+Older revisions retain the earlier compatibility migration behavior in memory
+(including reevaluation); all original files remain untouched. Invalid or
+unsupported old data disables saving instead of initializing over it. If an
+existing active revision-7 file cannot load, recovery from its backup/pending copy
+is read-only and automatic saving is disabled until the user resolves the files.
+Normal healthy revision-7 saves update that new active checkpoint and its backup.
+Keep all legacy and current files when updating. Do not run multiple writers.
+
+The existing Setup.bat, Setup.vbs and desktop shortcuts remain the entry points;
+no additional installation is required. Stop training before pulling master and
+rerun Setup.bat to refresh the import/smoke-test cache. The smoke suite includes
+predictive ABI, causal model isolation, memory and module behavior, attention,
+mutation inheritance, Pareto fronts, frozen curriculum, budget validation, revision-6
+resume and byte-for-byte legacy checkpoint preservation using isolated fixtures.
+Real match simulations and learning-strength benchmarks are still required to
+establish performance improvements.

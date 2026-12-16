@@ -6,7 +6,11 @@ const Population = preload("res://core/ai/neat_population.gd")
 const Value = preload("res://core/ai/neat_value.gd")
 const Trial = preload("res://core/ai/neat_trial.gd")
 const FighterContext = preload("res://core/ai/neat_fighter_context.gd")
+const OpponentModel = preload("res://core/ai/neat_opponent_model.gd")
 const SAVE_NAME := "neat_population_v2.dat"
+# Revision 7 uses its own writable checkpoint; all pre-upgrade files stay untouched.
+const ACTIVE_SAVE_NAME := "neat_population_v7.dat"
+const MAX_SAVE_BYTES := 64 * 1024 * 1024
 const LEGACY_SAVE_NAME := "neat_population.dat"
 var save_path := ""
 const VERSION := 2
@@ -77,6 +81,7 @@ var _trial_group := 1
 var _trial_level := 0
 var _decision_left := 0
 var _memory: Dictionary = {}
+var _opponent_model := OpponentModel.new()
 var _learning_reward := 0.0
 var _round_balance := 0
 var _phase := 0
@@ -123,7 +128,7 @@ func _init(train: bool, seed_value: int, save_enabled: bool) -> void:
 			Log.error("NEAT: Documents/Tekken3 could not be prepared; persistence disabled")
 			persistent = false
 		else:
-			save_path = directory.path_join(SAVE_NAME)
+			save_path = directory.path_join(ACTIVE_SAVE_NAME)
 			_load()
 			Log.info("NEAT checkpoint: " + save_path)
 
@@ -170,6 +175,7 @@ static func migrate_saves(directory: String, old_directory: String) -> bool:
 	return ok
 
 func begin_match() -> void:
+	_opponent_model.reset()
 	frames = 0
 	score = 0.0
 	_histogram = PackedFloat32Array()
@@ -270,12 +276,16 @@ func pad(f: FightState) -> int:
 		var balance: int = int(own.round_wins) - int(rival.round_wins)
 		var mix := Value.number(_policy().get("reward_mix", 0.0))
 		var carried: Dictionary = {}
+		var long_memory: Dictionary = (_memory.get("long_memory", {}) as Dictionary).duplicate(true)
 		if _seen_round >= 0 and mix > 0.0:
 			Population.reinforce(_memory, clampf(_learning_reward + float(balance - _round_balance), -1.0, 1.0), mix)
 			var traces: Dictionary = _memory.get("plastic_traces", {})
 			for key: Variant in traces:
 				carried[key] = 0.5 * Value.number(traces[key])
 		_reset_policy()
+		_opponent_model.break_sequence()
+		if not long_memory.is_empty():
+			_memory["long_memory"] = long_memory
 		if not carried.is_empty():
 			_memory["plastic_traces"] = carried
 		_round_balance = balance
@@ -316,6 +326,7 @@ func pad(f: FightState) -> int:
 	_enemy_recovery_rate = lerpf(_enemy_recovery_rate, 1.0 if _old_enemy_recovery else 0.0, 0.04)
 	_enemy_attack_age = 0 if _old_enemy_attack and not _enemy_was_attacking else mini(120, _enemy_attack_age + 1)
 	_enemy_was_attacking = _old_enemy_attack
+	_opponent_model.observe(_old_enemy_attack, _old_enemy_recovery, enemy.guard != 0, enemy.cur_slot, float(_old_dist) / 3500.0, _frame_delta, _enemy_attack_age)
 	if _decision_left <= 0:
 		var phases := ACTIONS[_action] as Array
 		if _phase + 1 < phases.size():
@@ -374,6 +385,7 @@ func pad(f: FightState) -> int:
 				_enemy_repeat_rate, _enemy_switch_rate, _enemy_approach_rate, _enemy_retreat_rate,
 				_enemy_crouch_rate, _enemy_whiff_rate, _enemy_recovery_rate, float(_enemy_attack_interval) / 120.0])
 			features = FighterContext.append_to(features, self_f, enemy, history)
+			features.append_array(_opponent_model.features())
 			_previous_delta = delta
 			var genome := _policy()
 			var outputs := engine.evaluate(genome, features, _memory, _learning_reward)
@@ -543,6 +555,7 @@ func match_report(f: FightState) -> Dictionary:
 		clampf(_health_sum / float(maxi(1, frames)), 0.0, 1.0)])
 	return {"score": match_fitness(f), "character": clampi(f.fighters[side].char_id, 0, 63),
 		"group": _trial_group, "level": _trial_level, "descriptor": descriptor,
+		"opponent": clampi(f.fighters[1 - side].char_id, 0, 63),
 		"objectives": objectives, "combos": _trial_combos.duplicate(true),
 		"outcome": 1.0 if f.match_result == side + 1 else (0.5 if f.match_result == 3 else 0.0)}
 
@@ -575,8 +588,8 @@ func record_arcade_result(won: float) -> void:
 func status() -> String:
 	if arcade_training:
 		return "NEAT Arcade | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | COM %d%% | matches %d" % [engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, arcade_difficulty * 100.0, arcade_matches]
-	return "NEAT %s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx | Elo %.0f | niches %d" % [
-		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale, Population.rating(engine.current()), engine.style_map.size()]
+	return "NEAT %s | gen %d | genome %d/%d | trial %d/%d | fitness %.1f | difficulty %.0f%% | species %d | mutation %.2fx | Elo %.0f | niches %d | edge budget %d" % [
+		"training" if training else "play", engine.generation, engine.cursor + 1, engine.population.size(), engine.pending_trials.size(), Trial.MATCHES, score, difficulty * 100.0, engine.species_count, engine.mutation_scale, Population.rating(engine.current()), engine.style_map.size(), engine.edge_budget]
 
 ## Only the coordinator calls this; evaluation workers never write checkpoints.
 func record_training_report(report: Dictionary) -> bool:
@@ -590,7 +603,7 @@ func _read(path: String) -> bool:
 	if not FileAccess.file_exists(path):
 		return false
 	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null or file.get_length() > 16 * 1024 * 1024:
+	if file == null or file.get_length() > MAX_SAVE_BYTES:
 		return false
 	var raw: Variant = file.get_var(false)
 	if not raw is Dictionary:
@@ -608,16 +621,33 @@ func _read(path: String) -> bool:
 	_rng.state = Value.integer(data.get("play_rng", _rng.state))
 	return true
 
+## Import legacy checkpoints read-only, including their backup or pending copy.
+## A new active file is created only after a valid restore or on a clean install.
 func _load() -> void:
 	if _read(save_path):
 		return
-	if _read(save_path + ".bak"):
-		Log.warning("NEAT: recovered backup checkpoint")
-	elif FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak"):
-		# Never replace an existing checkpoint with a fresh population just
-		# because this version cannot read it.
+	for suffix: String in [".bak", ".tmp"]:
+		if _read(save_path + suffix):
+			persistent = false
+			Log.warning("NEAT: recovered revision-7 checkpoint read-only; saving disabled to preserve existing files")
+			return
+	if FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak") or FileAccess.file_exists(save_path + ".tmp"):
 		persistent = false
-		Log.error("NEAT: existing checkpoint could not be loaded; saving disabled to preserve brain files")
+		Log.error("NEAT: existing revision-7 checkpoint unreadable; saving disabled")
+		return
+	var legacy := save_path.get_base_dir().path_join(SAVE_NAME)
+	var found := false
+	for suffix: String in ["", ".bak", ".tmp"]:
+		var source := legacy + suffix
+		if FileAccess.file_exists(source):
+			found = true
+			if _read(source):
+				Log.info("NEAT: legacy brain imported read-only from " + source)
+				return
+	var v1 := save_path.get_base_dir().path_join(LEGACY_SAVE_NAME)
+	if found or FileAccess.file_exists(v1) or FileAccess.file_exists(v1 + ".bak"):
+		persistent = false
+		Log.error("NEAT: no compatible legacy checkpoint; saving disabled rather than replacing learned progress")
 
 func _save() -> void:
 	var temp := save_path + ".tmp"
@@ -641,7 +671,7 @@ func _save() -> void:
 		# Keep a known valid backup rather than replacing it with a corrupt primary.
 		var primary := FileAccess.open(save_path, FileAccess.READ)
 		var prior: Variant = null
-		if primary != null and primary.get_length() <= 16 * 1024 * 1024:
+		if primary != null and primary.get_length() <= MAX_SAVE_BYTES:
 			prior = primary.get_var(false)
 			primary.close()
 		var valid := false
@@ -655,8 +685,8 @@ func _save() -> void:
 				Log.warning("NEAT: backup rotation failed; keeping primary")
 				return
 		else:
-			if DirAccess.remove_absolute(path) != OK:
-				Log.warning("NEAT: could not replace invalid primary")
-				return
+			persistent = false
+			Log.error("NEAT: invalid active checkpoint retained; saving disabled")
+			return
 	if DirAccess.rename_absolute(pending, path) != OK:
 		Log.warning("NEAT: checkpoint rename failed; backup retained")

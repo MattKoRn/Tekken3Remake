@@ -93,7 +93,7 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 		peer.begin_match()
 	setup.seed = (seed_value + trial_index * 104729) & 0x7FFFFFFF
 	# Identical roster/seed schedule for every genome in a generation.
-	var pair := Trial.benchmark_pair(agent.engine.rng.seed, agent.engine.generation, trial_index)
+	var pair := agent.engine.scheduled_pair(trial_index)
 	setup.chars[agent.side] = pair.x
 	setup.chars[1 - agent.side] = pair.y
 	setup.unlocked = (1 << Trial.ROSTER_SIZE) - 1
@@ -115,6 +115,9 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 			report["peer"] = peer != null
 			if peer != null:
 				report["peer_elo"] = Population.rating(peer_genome)
+				var cell := Population.style_cell(peer_genome.get("descriptor", PackedFloat32Array()))
+				if cell >= 0:
+					report["peer_style"] = cell
 			return report
 		if sim.exit_requested:
 			break
