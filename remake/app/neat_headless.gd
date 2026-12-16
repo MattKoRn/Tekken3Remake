@@ -100,9 +100,9 @@ func _evaluate(agent: Opponent, seed_value: int, trial_index: int) -> Dictionary
 	var sim := FightSimulation.new(content, setup, RuleSet.original())
 	agent.begin_match()
 	var clock := RealtimeClock.new()
+	var pads := PackedInt32Array([0, 0])
 	for i in MAX_STEPS:
 		clock.wait_for_step()
-		var pads := PackedInt32Array([0, 0])
 		pads[agent.side] = agent.pad(sim.fight)
 		if peer != null:
 			pads[peer.side] = peer.pad(sim.fight)
