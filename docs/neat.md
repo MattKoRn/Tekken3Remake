@@ -481,3 +481,39 @@ Regression fixtures use isolated synthetic data, never the user's brain files.
 Native Godot compilation and Windows installer execution still require actual runtime
 validation. Run `Setup.bat -NoLaunch` and inspect the original Godot diagnostic log
 if it fails.
+
+
+### Revision 11 maintenance: recovery inspection and combat/evolution polish
+
+No checkpoint version bump. Setup adds **Tekken 3 NEAT Checkpoint Recovery** to the
+desktop. It opens a read-only report identifying the selected compatible checkpoint,
+generation, cursor, pending trials, Arcade matches and up to 12 recent filenames.
+It never migrates, promotes, edits or removes a checkpoint. Other files are listed,
+not individually validated. Launchers validate installation stamps, changed scripts
+and the converted manifest, then run the read-only preflight under the existing
+exclusive session lock. A blocked preflight prevents training. Unrecognized
+checkpoint revisions and interrupted migration staging files fail closed rather
+than starting a fresh population. Existing files require manual review in that case.
+
+Counter-hit shaping is paid once per observed attack and excludes guarded hits and
+trades. Confirmed defensive openings can yield a capped follow-up bonus within
+24 frames (maximum 6 points per match). Actual repeated move identity is the
+motion bank plus move slot, independent of neural input choice; empty repeated
+attack penalties apply per whiff, not per held frame. Raw damage rewards remain.
+Combo records preserve the highest observed damage and add optional bounded
+sample/mean metadata; ranking uses both peak and mean. Evidence counts are
+aggregated observations, not a calibrated combo success rate. Old combo records
+without metadata remain valid. The existing four-entry archive limit remains.
+
+Each generation with space receives one gently perturbed champion descendant
+(up to four enabled weight changes, each at most 0.2), preserving the parent and
+ordinary elite policies. Difficulty cannot rise after a loss or fall after a win
+merely because its moving average lags. Draws do not change it. Sparse CPU
+generation samples produce smaller curriculum adjustments. Inference sorts only
+computational nodes rather than input nodes already populated. No measured
+speedup or win-rate claim is made.
+
+Run Setup.bat -NoLaunch after pulling. CI compilation remains unverified where
+logs are unavailable; new native test cases cover recovery entry compilation,
+move identity, combo statistics, difficulty direction, gentle offspring and
+inference ordering.

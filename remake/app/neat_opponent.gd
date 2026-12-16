@@ -193,6 +193,9 @@ static func save_directory() -> String:
 static func migrate_saves(directory: String, old_directory: String) -> bool:
 	if DirAccess.make_dir_recursive_absolute(directory) != OK:
 		return false
+	if has_migration_staging(directory):
+		Log.warning("NEAT: interrupted brain migration requires manual review; all files retained")
+		return false
 	var marker := directory.path_join(".neat_migrated")
 	if FileAccess.file_exists(marker):
 		return true
@@ -224,6 +227,14 @@ static func migrate_saves(directory: String, old_directory: String) -> bool:
 	var ok := file.get_error() == OK
 	file.close()
 	return ok
+
+static func has_migration_staging(directory: String) -> bool:
+	if not DirAccess.dir_exists_absolute(directory):
+		return false
+	for name: String in DirAccess.get_files_at(directory):
+		if name.begins_with("neat_population") and name.ends_with(".migration.tmp"):
+			return true
+	return false
 
 func begin_match() -> void:
 	_opponent_model.reset()
@@ -839,6 +850,10 @@ func _read(path: String) -> bool:
 ## Import legacy checkpoints read-only, including their backup or pending copy.
 ## A new active file is created only after a valid restore or on a clean install.
 func _load() -> void:
+	if has_migration_staging(save_path.get_base_dir()):
+		persistent = false
+		Log.error("NEAT: interrupted brain migration retained; saving disabled")
+		return
 	if _read(save_path):
 		if FileAccess.file_exists(save_path + ".tmp"):
 			persistent = false
@@ -908,6 +923,13 @@ func _load() -> void:
 	if found or FileAccess.file_exists(v1) or FileAccess.file_exists(v1 + ".bak") or FileAccess.file_exists(v1 + ".tmp"):
 		persistent = false
 		Log.error("NEAT: no compatible legacy checkpoint; saving disabled rather than replacing learned progress")
+		return
+	if DirAccess.dir_exists_absolute(save_path.get_base_dir()):
+		for name: String in DirAccess.get_files_at(save_path.get_base_dir()):
+			if name.begins_with("neat_population") and name.contains(".dat"):
+				persistent = false
+				Log.error("NEAT: unrecognized checkpoint retained; saving disabled: " + name)
+				return
 
 ## Caller has already loaded a valid primary and disabled persistence.
 func _consider_pending(primary: String) -> void:

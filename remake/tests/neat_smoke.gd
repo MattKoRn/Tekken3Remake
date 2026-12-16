@@ -21,6 +21,8 @@ func _initialize() -> void:
 	check(headless != null and headless.can_instantiate(), "headless entry point compiles")
 	var arcade_headless := load("res://app/neat_arcade_headless.gd") as GDScript
 	check(arcade_headless != null and arcade_headless.can_instantiate(), "headless Arcade entry point compiles")
+	var health_script := load("res://app/neat_checkpoint_health.gd") as GDScript
+	check(health_script != null and health_script.can_instantiate(), "read-only checkpoint inspector compiles")
 	check(RealtimeClock.remaining_usec(-1, 0) == 0, "first step can run immediately")
 	check(RealtimeClock.remaining_usec(100000, 100000) == 16667, "normal speed frame interval")
 	check(RealtimeClock.remaining_usec(100000, 110000) == 6667, "wait remaining frame time")
@@ -35,6 +37,7 @@ func _initialize() -> void:
 	_check_balance_events()
 	_check_corrupt_checkpoints()
 	_check_pending_recovery()
+	_check_polish()
 	_check_arcade_curriculum()
 	_check_trial_evolution()
 	_check_fighter_context()
@@ -940,3 +943,39 @@ func _check_pending_recovery() -> void:
 	for name in DirAccess.get_files_at(directory):
 		DirAccess.remove_absolute(directory.path_join(name))
 	DirAccess.remove_absolute(directory)
+
+
+func _check_polish() -> void:
+	var move := Vector2i(4, 20)
+	check(Opponent.next_attack_repeat(move, move, 2) == 3, "repeat uses observed move identity")
+	check(Opponent.next_attack_repeat(move, Vector2i(5, 20), 20) == 1, "different motion bank resets streak")
+	check(Opponent.next_attack_repeat(move, move, 255) == 255, "move streak bounded")
+	check(is_equal_approx(Population.progress_difficulty(0.5, 0.8, 0.0, 0.1, 0.03), 0.5), "loss cannot raise difficulty despite smoothed prior wins")
+	check(is_equal_approx(Population.progress_difficulty(0.5, 0.2, 1.0, 0.1, 0.03), 0.5), "win cannot lower difficulty despite smoothed prior losses")
+	check(is_equal_approx(Population.progress_difficulty(0.5, 0.8, 0.5, 0.1, 0.03), 0.5), "draw leaves difficulty unchanged")
+	var bank: Array[Dictionary] = []
+	Trial.remember_combo(bank, {"actions": PackedInt32Array([5, 6]), "damage": 0.8})
+	Trial.remember_combo(bank, {"actions": PackedInt32Array([5, 6]), "damage": 0.2})
+	var combo: Dictionary = bank[0]
+	check(bank.size() == 1 and Value.integer(combo["samples"]) == 2 and is_equal_approx(Value.number(combo["damage"]), 0.8) and is_equal_approx(Value.number(combo["mean_damage"]), 0.5), "combo keeps peak and average observation")
+	check(Trial.combo_valid(combo) and not Trial.combo_valid({"actions": PackedInt32Array([5, 6]), "damage": 0.2, "mean_damage": 0.8}), "combo statistics validated")
+	var pop := Population.new(118)
+	var parent := pop.current()
+	var original := parent.duplicate(true)
+	var child := pop._gentle_offspring(parent)
+	var original_edges: Dictionary = original["edges"]
+	var child_edges: Dictionary = child["edges"]
+	var differences := 0
+	for key: int in original_edges:
+		var old_edge: Array = original_edges[key]
+		var new_edge: Array = child_edges[key]
+		if not is_equal_approx(Value.number(old_edge[2]), Value.number(new_edge[2])):
+			differences += 1
+		check(absf(Value.number(old_edge[2]) - Value.number(new_edge[2])) <= 0.200001 and old_edge[3] == new_edge[3], "gentle descendant preserves topology and bounds weight change")
+	check(parent == original and child_edges.size() == original_edges.size() and differences <= 4, "gentle descendant leaves parent unchanged")
+	var all_nodes := pop._nodes(original_edges)
+	var expected: Array[int] = []
+	for node: int in all_nodes:
+		if not Population._input_node(node):
+			expected.append(node)
+	check(pop._nodes(original_edges, false, true) == expected, "inference-only node ordering matches filtered original")

@@ -347,7 +347,7 @@ function Show-NeatScriptChecks([string]$Executable, [string]$ProjectPath) {
     $scripts = @(
         'core/ai/neat_value.gd','core/ai/neat_trial.gd','core/ai/neat_population.gd',
         'core/ai/neat_fighter_context.gd','core/ai/neat_opponent_model.gd','core/ai/neat_fighter_selector.gd',
-        'app/neat_realtime_clock.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_arcade.gd',
+        'app/neat_realtime_clock.gd','app/neat_loot.gd','app/neat_opponent.gd','app/neat_checkpoint_health.gd','app/neat_arcade.gd',
         'presentation/screens/neat_loot_view.gd','app/game.gd','app/neat_arcade_headless.gd','app/neat_headless.gd',
         'core/combat/combat.gd','core/fight/fight_state.gd','core/fight/fight_simulation.gd',
         'platform/save_store.gd','app/dev_options.gd','tests/neat_smoke.gd','tests/neat_loot_smoke.gd'
@@ -609,7 +609,8 @@ try {
         @{ Name = 'Tekken 3 NEAT Arcade Auto-Play'; Mode = ' -Graphical' },
         @{ Name = 'Tekken 3 NEAT Headless Auto-Play'; Mode = '' },
         @{ Name = 'Tekken 3 NEAT Competitive Training'; Mode = ' -Competitive' },
-        @{ Name = 'Tekken 3 NEAT Stop Training'; Mode = ' -Stop' }
+        @{ Name = 'Tekken 3 NEAT Stop Training'; Mode = ' -Stop' },
+        @{ Name = 'Tekken 3 NEAT Checkpoint Recovery'; Mode = ' -Recovery' }
     )
     foreach ($link in $links) {
         $shortcut = $shell.CreateShortcut((Join-Path $desktop ($link.Name + '.lnk')))
@@ -635,7 +636,7 @@ try {
             }
         }
     }
-    Write-Host 'Setup complete. Arcade, Headless, Competitive and Stop Training shortcuts refreshed (no runtime terminal).'
+    Write-Host 'Setup complete. Arcade, Headless, Competitive, Stop Training and Checkpoint Recovery shortcuts refreshed (no runtime terminal).'
     if (-not $NoLaunch) {
         Write-Host 'Starting autonomous NEAT Arcade with hidden supervisor...'
         Start-Process -FilePath $scriptHost -ArgumentList ($launchArguments + ' -Graphical') -WorkingDirectory $project

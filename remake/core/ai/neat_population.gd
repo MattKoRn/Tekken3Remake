@@ -912,7 +912,9 @@ func _gentle_offspring(parent: Dictionary) -> Dictionary:
 		enabled[index] = enabled[i]
 		enabled[i] = mark
 		var edge: Array = edges[mark]
-		edge[2] = clampf(Value.number(edge[2]) + clampf(rng.randfn(0.0, 0.08), -0.2, 0.2), -5.0, 5.0)
+		var weight := Value.number(edge[2])
+		if absf(weight) <= 5.0:
+			edge[2] = clampf(weight + clampf(rng.randfn(0.0, 0.08), -0.2, 0.2), -5.0, 5.0)
 	return child
 
 func _style_elite(style: int) -> Dictionary:
