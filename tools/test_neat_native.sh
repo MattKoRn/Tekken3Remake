@@ -54,7 +54,7 @@ run_godot() {
 }
 diagnose() {
   local script failures=0
-  for script in core/ai/neat_value.gd core/ai/neat_trial.gd core/ai/neat_population.gd core/ai/neat_fighter_context.gd core/ai/neat_opponent_model.gd core/ai/neat_fighter_selector.gd app/neat_opponent.gd app/neat_arcade.gd app/neat_headless.gd app/neat_arcade_headless.gd tests/neat_smoke.gd tests/neat_loot_smoke.gd; do
+  for script in core/ai/neat_value.gd core/ai/neat_trial.gd core/ai/neat_population.gd core/ai/neat_fighter_context.gd core/ai/neat_opponent_model.gd core/ai/neat_fighter_selector.gd app/neat_opponent.gd app/neat_checkpoint_health.gd app/neat_arcade.gd app/neat_headless.gd app/neat_arcade_headless.gd tests/neat_smoke.gd tests/neat_loot_smoke.gd; do
     if ! run_godot "$log_dir/check-$(basename "$script" .gd).log" --check-only --script "res://$script"; then
       echo "Failing dependency: $script" >&2
       failures=$((failures + 1))
@@ -74,4 +74,13 @@ if ! run_godot "$log_dir/loot.log" --script res://tests/neat_loot_smoke.gd || ! 
   diagnose
   exit 1
 fi
-echo "Both native NEAT smoke tests passed in isolated scratch directories."
+# A fresh recovery report must not create or alter any brain file.
+mkdir -p "$scratch/recovery"
+if ! run_godot "$log_dir/health.log" --quit-after 120 --script res://app/neat_checkpoint_health.gd -- "--neat-save-dir=$scratch/recovery" || ! grep -Fq 'NEAT_HEALTH_OK:' "$log_dir/health.log"; then
+  exit 1
+fi
+if [[ -n "$(find "$scratch/recovery" -mindepth 1 -print -quit)" ]]; then
+  echo "Read-only checkpoint inspection wrote into the fixture directory" >&2
+  exit 1
+fi
+echo "Both native NEAT smoke tests and read-only recovery preflight passed in isolated scratch directories."

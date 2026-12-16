@@ -189,6 +189,12 @@ func _check_controller() -> void:
 	fight.fight_clock += 1
 	agent.observe(fight)
 	check(agent.score > 12.0, "damage and counter-hit rewarded")
+	var counter_events := agent._counter_events
+	agent.pad(fight)
+	fight.fighters[0].health = 850
+	fight.fight_clock += 1
+	agent.observe(fight)
+	check(agent._counter_events == counter_events, "same observed attack cannot farm counter-hit events")
 	agent._passive_frames = 120
 	var baseline := agent.match_fitness(fight)
 	agent._passive_frames = 10000

@@ -86,19 +86,20 @@ try {
         if ($changed -or (Get-Item -LiteralPath (Join-Path $Project 'project.godot')).LastWriteTimeUtc -gt $verifiedAt) { throw 'Scripts changed after validation. Run Setup.bat -NoLaunch.' }
     }
     $healthLog = Join-Path $logFolder ('checkpoint-health-' + [Guid]::NewGuid().ToString('N') + '.log')
-    $healthArgs = @('--headless','--path','.','--rendering-method','gl_compatibility','--log-file',$healthLog,'--script','res://app/neat_checkpoint_health.gd','--',"--neat-save-dir=$SaveFolder")
+    $healthArgs = @('--headless','--path','.','--rendering-method','gl_compatibility','--quit-after','120','--log-file',$healthLog,'--script','res://app/neat_checkpoint_health.gd','--',"--neat-save-dir=$SaveFolder")
     if (-not $Recovery) { $healthArgs += '--neat-health-only' }
     $ErrorActionPreference = 'Continue'
     $healthOutput = @(& $Godot @healthArgs 2>&1 | ForEach-Object { "$_" })
     $healthCode = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     $healthText = $healthOutput -join [Environment]::NewLine
+    $outputLog = $healthLog + '.output.log'
+    [IO.File]::WriteAllText($outputLog, $healthText)
     $healthOK = ($healthCode -eq 0 -and $healthText -match 'NEAT_HEALTH_OK:' -and $healthText -notmatch 'SCRIPT ERROR:|Parse Error:|Compile Error:')
     if ($Recovery -or -not $healthOK) {
-        if (Test-Path -LiteralPath $healthLog -PathType Leaf) {
-            Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\notepad.exe') -ArgumentList ('"' + $healthLog + '"')
-        }
-        Show-Notice ("Checkpoint inspection " + $(if ($healthOK) { 'completed.' } else { 'blocked training.' }) + "`nNo brain files changed.`nReport: " + $healthLog) $(if ($healthOK) { 64 } else { 48 })
+        $report = if (Test-Path -LiteralPath $healthLog -PathType Leaf) { $healthLog } else { $outputLog }
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\notepad.exe') -ArgumentList ('"' + $report + '"')
+        Show-Notice ("Checkpoint inspection " + $(if ($healthOK) { 'completed.' } else { 'blocked training.' }) + "`nNo brain files changed.`nReport: " + $report) $(if ($healthOK) { 64 } else { 48 })
         exit $(if ($healthOK) { 0 } else { 2 })
     }
     # Only this session's token can stop it.
