@@ -1077,7 +1077,9 @@ static func rpg_progress_text(xp: float) -> String:
 	if rank >= 1.0e12:
 		return "--"
 	var steps := rank / RPG_LEVEL_STEP
-	return "%d%%" % clampi(floori((steps - floorf(steps + 1.0e-9)) * 100.0), 0, 99)
+	var fraction := clampf(steps - floorf(steps + 1.0e-9), 0.0, 1.0)
+	# Convert logarithmic progress to the fraction of XP actually earned this level.
+	return "%d%%" % clampi(floori((pow(1.1, fraction) - 1.0) * 1000.0), 0, 99)
 
 static func rpg_level_power(xp: float) -> float:
 	var rank := rpg_rank(xp)
