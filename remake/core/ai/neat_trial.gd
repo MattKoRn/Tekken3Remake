@@ -186,6 +186,8 @@ static func matchups_valid(raw: Variant, limit: int = ROSTER_SIZE * ROSTER_SIZE)
 	return true
 
 static func dominates(a: PackedFloat32Array, b: PackedFloat32Array) -> bool:
+	if a.size() != b.size() or a.is_empty():
+		return false
 	var strict := false
 	for i in a.size():
 		if a[i] < b[i]:
@@ -206,22 +208,38 @@ static func pareto_fronts(genomes: Array[Dictionary]) -> PackedInt32Array:
 		if not vector_valid(raw, 6):
 			return result
 		metrics.append(raw as PackedFloat32Array)
-	var remaining: Array[int] = []
-	for i in genomes.size():
-		remaining.append(i)
+	# Compare each pair once; peel fronts using domination counts.
+	var counts := PackedInt32Array()
+	counts.resize(metrics.size())
+	var outgoing: Array[PackedInt32Array] = []
+	for i in metrics.size():
+		outgoing.append(PackedInt32Array())
+	for i in metrics.size():
+		for j in range(i + 1, metrics.size()):
+			if dominates(metrics[i], metrics[j]):
+				var targets: PackedInt32Array = outgoing[i]
+				targets.append(j)
+				outgoing[i] = targets
+				counts[j] += 1
+			elif dominates(metrics[j], metrics[i]):
+				var targets: PackedInt32Array = outgoing[j]
+				targets.append(i)
+				outgoing[j] = targets
+				counts[i] += 1
+	var front: Array[int] = []
+	for i in metrics.size():
+		if counts[i] == 0:
+			front.append(i)
 	var rank := 0
-	while not remaining.is_empty():
-		var front: Array[int] = []
-		for i in remaining:
-			var dominated := false
-			for j in remaining:
-				if i != j and dominates(metrics[j], metrics[i]):
-					dominated = true
-					break
-			if not dominated:
-				front.append(i)
+	while not front.is_empty():
+		var next: Array[int] = []
 		for i in front:
 			result[i] = rank
-			remaining.erase(i)
+			var targets: PackedInt32Array = outgoing[i]
+			for j in targets:
+				counts[j] -= 1
+				if counts[j] == 0:
+					next.append(j)
+		front = next
 		rank += 1
 	return result
