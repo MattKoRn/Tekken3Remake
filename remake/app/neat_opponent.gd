@@ -506,7 +506,7 @@ func observe(f: FightState) -> void:
 		_defense_credit += credit
 		score += credit
 		_defense_events += 1
-		_learning_reward = clampf(_learning_reward + 0.08, -1.0, 1.0)
+		_learning_reward = clampf(_learning_reward + 0.08 * credit / 0.60, -1.0, 1.0)
 		_last_block_frame = frames
 	_last_guard = guarding
 	# A nearby attack that actually whiffs while we move and take no damage.
@@ -515,7 +515,7 @@ func observe(f: FightState) -> void:
 		_defense_credit += credit
 		score += credit
 		_defense_events += 1
-		_learning_reward = clampf(_learning_reward + 0.05, -1.0, 1.0)
+		_learning_reward = clampf(_learning_reward + 0.05 * credit / 0.35, -1.0, 1.0)
 		_last_dodge = frames
 	if _repeat >= 4 and (_word & PadState.FACE_BUTTONS) != 0 and dealt == 0.0:
 		score -= minf(0.04, 0.004 * float(_repeat))
@@ -663,13 +663,31 @@ func _read(path: String) -> bool:
 ## A new active file is created only after a valid restore or on a clean install.
 func _load() -> void:
 	if _read(save_path):
+		if FileAccess.file_exists(save_path + ".tmp"):
+			persistent = false
+			Log.warning("NEAT: pending checkpoint retained; saving disabled until manually reviewed")
 		return
 	for suffix: String in [".bak", ".tmp"]:
 		if _read(save_path + suffix):
 			persistent = false
 			Log.warning("NEAT: recovered revision-9 checkpoint read-only; saving disabled to preserve existing files")
 			return
-	if FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak") or FileAccess.file_exists(save_path + ".tmp"):
+	# A missing or corrupt active file must not silently fall back to revision 8
+	# when a newer timestamped revision-9 backup is available.
+	var backups: Array[String] = []
+	for name in DirAccess.get_files_at(save_path.get_base_dir()):
+		if name.begins_with(save_path.get_file() + ".backup-"):
+			backups.append(save_path.get_base_dir().path_join(name))
+	backups.sort_custom(func(a: String, b: String) -> bool:
+		var left := FileAccess.get_modified_time(a)
+		var right := FileAccess.get_modified_time(b)
+		return a > b if left == right else left > right)
+	for backup in backups:
+		if _read(backup):
+			persistent = false
+			Log.warning("NEAT: recovered timestamped checkpoint read-only: " + backup)
+			return
+	if not backups.is_empty() or FileAccess.file_exists(save_path) or FileAccess.file_exists(save_path + ".bak") or FileAccess.file_exists(save_path + ".tmp"):
 		persistent = false
 		Log.error("NEAT: existing revision-9 checkpoint unreadable; saving disabled")
 		return
@@ -735,7 +753,8 @@ func _save() -> void:
 	if FileAccess.file_exists(save_path):
 		# Keep a known valid backup rather than replacing it with a corrupt primary.
 		if _checkpoint_valid(save_path):
-			if FileAccess.file_exists(backup) or DirAccess.copy_absolute(path, backup) != OK or FileAccess.get_sha256(path) != FileAccess.get_sha256(backup):
+			var digest := FileAccess.get_sha256(path)
+			if digest.is_empty() or FileAccess.file_exists(backup) or DirAccess.copy_absolute(path, backup) != OK or digest != FileAccess.get_sha256(backup):
 				persistent = false
 				Log.warning("NEAT: checkpoint backup failed; keeping primary and pending files")
 				return
